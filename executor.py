@@ -1,0 +1,142 @@
+"""Bash delegation: run ralph.sh with proper environment setup."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from harness.discovery import find_workspace_root
+
+
+def run_ralph(
+    templates_dir: Path,
+    runtime_dir: Path,
+    project_dir: Path,
+    tool: str = "claude",
+    max_iter: int = 10,
+    manifest: Path | None = None,
+    phase: int | None = None,
+    no_overseer: bool = False,
+) -> int:
+    """Execute ralph.sh with proper environment variables."""
+    workspace_root = find_workspace_root(runtime_dir)
+    if workspace_root is None:
+        workspace_root = project_dir
+
+    env = os.environ.copy()
+    env["RALPH_TEMPLATES_DIR"] = str(templates_dir)
+    env["RALPH_RUNTIME_DIR"] = str(runtime_dir)
+    env["PROJECT_DIR"] = str(project_dir)
+    env["WORKSPACE_ROOT"] = str(workspace_root)
+    env["TOOL"] = tool
+
+    # Prefer the templates dir ralph.sh
+    ralph_sh = templates_dir / "ralph.sh"
+    if not ralph_sh.exists():
+        print(f"error: ralph.sh not found in {templates_dir}", file=sys.stderr)
+        return 1
+
+    cmd: list[str] = ["bash", str(ralph_sh)]
+    if manifest:
+        cmd.extend(["--manifest", str(manifest)])
+    else:
+        cmd.extend(["--tool", tool])
+        if phase is not None:
+            cmd.extend(["--phase", str(phase)])
+        if no_overseer:
+            cmd.append("--no-overseer")
+        cmd.append(str(max_iter))
+
+    sys.stdout.flush()
+    sys.stderr.flush()
+    proc = subprocess.Popen(
+        cmd,
+        env=env,
+        cwd=str(project_dir),
+        stdout=sys.stdout,
+        stderr=sys.stderr,
+    )
+    return proc.wait()
+
+
+def run_bootstrap(templates_dir: Path, runtime_dir: Path, project_dir: Path) -> int:
+    """Run bootstrap checks via ralph-state.sh or custom logic."""
+    ralph_state = templates_dir / "ralph-state.sh"
+    if ralph_state.exists():
+        env = os.environ.copy()
+        env["RALPH_TEMPLATES_DIR"] = str(templates_dir)
+        env["RALPH_RUNTIME_DIR"] = str(runtime_dir)
+        env["PROJECT_DIR"] = str(project_dir)
+        env["WORKSPACE_ROOT"] = str(find_workspace_root(runtime_dir) or project_dir)
+        proc = subprocess.run(
+            ["bash", str(ralph_state), "--bootstrap"],
+            env=env,
+            cwd=str(project_dir),
+            capture_output=True,
+            text=True,
+        )
+        print(proc.stdout)
+        if proc.returncode != 0:
+            print(proc.stderr, file=sys.stderr)
+        return proc.returncode
+
+    # Minimal built-in bootstrap
+    print("Running built-in bootstrap...")
+    deps = ["claude", "jq", "tmux", "node", "docker"]
+    missing: list[str] = []
+    for dep in deps:
+        if shutil.which(dep) is None:
+            missing.append(dep)
+    if missing:
+        print(f"Missing dependencies: {', '.join(missing)}")
+        return 1
+    print("All core dependencies found.")
+    return 0
+
+
+def run_recover(templates_dir: Path, runtime_dir: Path, project_dir: Path) -> int:
+    """Trigger recovery mode."""
+    ralph_recovery = templates_dir / "ralph-recovery.sh"
+    if not ralph_recovery.exists():
+        print(f"error: ralph-recovery.sh not found in {templates_dir}", file=sys.stderr)
+        return 1
+
+    env = os.environ.copy()
+    env["RALPH_TEMPLATES_DIR"] = str(templates_dir)
+    env["RALPH_RUNTIME_DIR"] = str(runtime_dir)
+    env["PROJECT_DIR"] = str(project_dir)
+    env["WORKSPACE_ROOT"] = str(find_workspace_root(runtime_dir) or project_dir)
+
+    proc = subprocess.run(
+        ["bash", str(ralph_recovery)],
+        env=env,
+        cwd=str(project_dir),
+        stdout=sys.stdout,
+        stderr=sys.stderr,
+    )
+    return proc.returncode
+
+
+def run_sync(templates_dir: Path, _runtime_dir: Path, project_dir: Path) -> int:
+    """Sync .ralph/ templates to project .ralph/."""
+    target = project_dir / ".ralph"
+    if target.exists():
+        # Simple rsync-like copy
+        import shutil
+        for item in templates_dir.iterdir():
+            dest = target / item.name
+            if item.is_dir():
+                if dest.exists():
+                    shutil.rmtree(dest)
+                shutil.copytree(item, dest)
+            else:
+                shutil.copy2(item, dest)
+        print(f"Synced {templates_dir} -> {target}")
+        return 0
+    # No target .ralph/ in project — copy entire dir
+    shutil.copytree(templates_dir, target)
+    print(f"Copied {templates_dir} -> {target}")
+    return 0

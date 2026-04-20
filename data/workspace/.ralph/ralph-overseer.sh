@@ -1,0 +1,143 @@
+#!/bin/bash
+# ralph-overseer.sh — Thin bash wrapper for monitoring daemon
+# Delegates detection logic to Python overseer library
+# Usage: bash ralph-overseer.sh [--project-name NAME] [--check-interval SECONDS] [--auto-heal]
+
+set -eo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Directory resolution: find templates dir with both bash scripts and Python lib
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/resolve.sh"
+RALPH_TEMPLATES_DIR="$(_ralph_resolve_templates "$SCRIPT_DIR")"
+export RALPH_TEMPLATES_DIR
+
+# Source signal utilities
+source "$RALPH_TEMPLATES_DIR/ralph-state.sh"
+
+# Parse args
+PROJECT_NAME=""
+CHECK_INTERVAL=30
+AUTO_HEAL=false
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --project-name|--project-name=*) PROJECT_NAME="${1#*=}"; [ "$PROJECT_NAME" = "$1" ] && { PROJECT_NAME="$2"; shift; }; shift ;;
+    --check-interval|--check-interval=*) CHECK_INTERVAL="${1#*=}"; [ "$CHECK_INTERVAL" = "$1" ] && { CHECK_INTERVAL="$2"; shift; }; shift ;;
+    --auto-heal) AUTO_HEAL=true; shift ;;
+    *) shift ;;
+  esac
+done
+
+# Auto-detect project
+if [ -z "$PROJECT_NAME" ]; then
+  TMUX_SESSION="${TMUX:-}"
+  [ -n "$TMUX_SESSION" ] && PROJECT_NAME="${TMUX_SESSION##*ralph-}"
+fi
+[ -z "$PROJECT_NAME" ] && { echo "[overseer] ERROR: Cannot detect project. Use --project-name NAME."; exit 1; }
+
+# Detect project dir
+PARENT_DIR="$(dirname "$RALPH_TEMPLATES_DIR")"
+if [ -d "$PARENT_DIR/.git" ] || [ -f "$PARENT_DIR/package.json" ] || [ -d "$PARENT_DIR/backend" ] || [ -d "$PARENT_DIR/frontend" ]; then
+  PROJECT_DIR="$PARENT_DIR"
+else
+  WORKSPACE_ROOT="$(dirname "$PARENT_DIR")"
+  [ -n "$PROJECT_NAME" ] && [ -d "$WORKSPACE_ROOT/projects/$PROJECT_NAME" ] && \
+    PROJECT_DIR="$WORKSPACE_ROOT/projects/$PROJECT_NAME"
+  PROJECT_DIR="${PROJECT_DIR:-$WORKSPACE_ROOT}"
+fi
+
+RALPH_DIR="$PROJECT_DIR/.ralph"
+STATE_FILE="$RALPH_DIR/session-state.json"
+PRD_FILE="$RALPH_DIR/prd.json"
+PROGRESS_FILE="$RALPH_DIR/progress.txt"
+OVERSEER_STATUS="$RALPH_DIR/overseer-status.json"
+OVERSEER_LOG="$RALPH_DIR/overseer.log"
+ACTION_SIGNAL="$RALPH_DIR/.overseer-action"
+
+echo "[overseer] Watching project: $PROJECT_NAME"
+echo "[overseer] Check interval: ${CHECK_INTERVAL}s, auto-heal: $AUTO_HEAL"
+
+log() { echo "[$(date +%H:%M:%S)] $1" | tee -a "$OVERSEER_LOG"; }
+
+# Init overseer status
+python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" overseer_init_status "$OVERSEER_STATUS" --input \
+  "{\"project\":\"$PROJECT_NAME\",\"auto_heal\":$AUTO_HEAL}" >/dev/null 2>&1
+
+OVERSEER_START=$(date +%s)
+OVERSEER_MAX_SECONDS=7200
+CHECK_COUNT=0
+PREV_PENDING_COUNT=999
+SPIN_COUNT=0
+
+while true; do
+  NOW=$(date +%s)
+  ELAPSED=$((NOW - OVERSEER_START))
+  if [ "$ELAPSED" -ge "$OVERSEER_MAX_SECONDS" ]; then
+    log "Overseer reached max lifetime (${ELAPSED}s) — exiting"; rm -f "$ACTION_SIGNAL"; exit 0
+  fi
+
+  if ! tmux has-session -t "ralph-${PROJECT_NAME}" 2>/dev/null; then
+    log "Ralph session not found — waiting 60s"; sleep 60
+    if ! tmux has-session -t "ralph-${PROJECT_NAME}" 2>/dev/null; then
+      log "Ralph session gone — overseer exiting"; rm -f "$ACTION_SIGNAL"; exit 0
+    fi
+    log "Ralph session restored"
+  fi
+
+  if [ ! -f "$STATE_FILE" ]; then sleep "$CHECK_INTERVAL"; continue; fi
+
+  # --- Run detectors via Python ---
+
+  # Stuck story
+  alert=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" overseer_detect_stuck_story "$STATE_FILE" \
+    --input "{\"prd_path\":\"$PRD_FILE\"}" 2>/dev/null)
+  if [ "$alert" != "null" ] && [ -n "$alert" ]; then
+    log "  ALERT: $alert"
+  fi
+
+  # Spinning
+  spin_result=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" overseer_detect_spinning "$STATE_FILE" \
+    --input "{\"prev_pending_count\":$PREV_PENDING_COUNT,\"spin_count\":$SPIN_COUNT}" 2>/dev/null)
+  if [ -n "$spin_result" ]; then
+    SPIN_COUNT=$(echo "$spin_result" | python3 -c "import sys,json; print(json.load(sys.stdin).get('spin_count',0))" 2>/dev/null || echo "$SPIN_COUNT")
+  fi
+
+  # Timeout escalation
+  alert=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" overseer_detect_timeout_escalation "$STATE_FILE" 2>/dev/null)
+  if [ "$alert" != "null" ] && [ -n "$alert" ] && [ "$AUTO_HEAL" = true ]; then
+    story_id=$(echo "$alert" | python3 -c "import sys,json; print(json.load(sys.stdin).get('target',''))" 2>/dev/null)
+    new_timeout=$(echo "$alert" | python3 -c "import sys,json; print(json.load(sys.stdin).get('value','900'))" 2>/dev/null)
+    if [ -n "$story_id" ] && [ -n "$new_timeout" ]; then
+      _ralph_write_signal "$ACTION_SIGNAL" "TIMEOUT_OVERRIDE|$story_id|$new_timeout"
+      log "  AUTO: Timeout override for $story_id → ${new_timeout}s"
+    fi
+  fi
+
+  # Memory pressure
+  mem_result=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" overseer_detect_memory_pressure 2>/dev/null || echo '{"free_mb":-1}')
+  FREE_MB=$(echo "$mem_result" | python3 -c "import sys,json; print(json.load(sys.stdin).get('free_mb',-1))" 2>/dev/null || echo "-1")
+  if [ "$FREE_MB" != "-1" ] && [ -n "$FREE_MB" ] && [ "$AUTO_HEAL" = true ]; then
+    if [ "$FREE_MB" -lt 100 ] 2>/dev/null; then
+      log "  AUTO: Emergency memory cleanup (${FREE_MB}MB free)"
+      rm -rf "$PROJECT_DIR/backend/dist" "$PROJECT_DIR/frontend/.vite" "$PROJECT_DIR/frontend/dist" 2>/dev/null || true
+    elif [ "$FREE_MB" -lt 200 ] 2>/dev/null; then
+      log "  WARN: Memory critically low: ${FREE_MB}MB"
+      rm -rf "$PROJECT_DIR/backend/dist" "$PROJECT_DIR/frontend/.vite" 2>/dev/null || true
+    fi
+  fi
+
+  # Update pending count for next spin check
+  PREV_PENDING_COUNT=$(jq '.pendingStories | length' "$STATE_FILE" 2>/dev/null || echo "999")
+
+  # Periodic status dump
+  CHECK_COUNT=$((CHECK_COUNT + 1))
+  if [ "$((CHECK_COUNT % 5))" -eq 0 ]; then
+    status=$(jq -r '.session.status // "?"' "$STATE_FILE" 2>/dev/null)
+    iter=$(jq -r '.session.currentIteration // 0' "$STATE_FILE" 2>/dev/null)
+    story=$(jq -r '.currentStory.id // "none"' "$STATE_FILE" 2>/dev/null)
+    log "Status: $status | Iteration: $iter | Story: $story | Mem: ${FREE_MB}MB"
+  fi
+
+  sleep "$CHECK_INTERVAL"
+done

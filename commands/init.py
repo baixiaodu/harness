@@ -1,0 +1,92 @@
+"""harness init — initialize a full harness workspace."""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import sys
+from pathlib import Path
+
+from harness.colors import error, info, ok, warn
+from harness.discovery import find_workspace
+
+
+def _get_builtin_template() -> Path:
+    """Return the path to the built-in workspace template."""
+    harness_pkg = Path(__file__).parent.parent
+    template = harness_pkg / "data" / "workspace"
+    if not template.is_dir():
+        raise RuntimeError(f"Built-in workspace template not found at {template}")
+    return template
+
+
+def _copy_template(src: Path, dst: Path, force: bool = False) -> None:
+    """Recursively copy src to dst, optionally overwriting."""
+    if dst.exists() and not force:
+        # Skip if already exists (for files)
+        return
+    if src.is_dir():
+        if dst.exists() and force:
+            shutil.rmtree(dst)
+        if not dst.exists():
+            shutil.copytree(src, dst)
+    else:
+        if dst.exists() and force:
+            dst.unlink()
+        shutil.copy2(src, dst)
+
+
+def register_init(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = subparsers.add_parser("init", help="Initialize a harness workspace")
+    parser.add_argument("path", nargs="?", default=".", help="Target directory (default: current)")
+    parser.add_argument("--template", help="Custom workspace template (directory path or git URL)")
+    parser.add_argument("--force", action="store_true", help="Overwrite existing files")
+    parser.set_defaults(func=handle_init)
+
+
+def handle_init(args: argparse.Namespace) -> int:
+    target = Path(args.path).resolve()
+    force = args.force
+
+    # Check if target already looks like a workspace
+    if not force and (target / ".ralph").is_dir() and (target / "IDENTITY.md").is_file():
+        print(error(f"Target {target} already looks like a harness workspace."), file=sys.stderr)
+        print(info("Use --force to overwrite, or 'harness sync' to update."), file=sys.stderr)
+        return 1
+
+    # Determine source template
+    if args.template:
+        src = Path(args.template)
+        if not src.is_dir():
+            print(error(f"Template directory not found: {args.template}"), file=sys.stderr)
+            return 1
+    else:
+        try:
+            src = _get_builtin_template()
+        except RuntimeError as e:
+            print(error(str(e)), file=sys.stderr)
+            return 1
+
+    print(info(f"Initializing harness workspace at {target}"))
+    print(info(f"Using template: {src}"))
+
+    target.mkdir(parents=True, exist_ok=True)
+
+    # Copy all template contents
+    for item in src.iterdir():
+        dest = target / item.name
+        try:
+            _copy_template(item, dest, force=force)
+        except Exception as e:
+            print(warn(f"Skipped {item.name}: {e}"))
+
+    print()
+    print(ok(f"Harness workspace initialized at {target}"))
+    print()
+    print("Next steps:")
+    print(f"  cd {target}")
+    print(f"  harness new my-app        # Create a new project")
+    print(f"  harness doctor            # Check dependencies")
+    print()
+
+    return 0

@@ -1,0 +1,85 @@
+# Step 9, 10, 11: Verify + Launch + Memory
+
+## Step 9: Verify CLAUDE.md Rules
+
+Verify `projects/$PROJECT_NAME/.ralph/CLAUDE.md` contains required `##` headings:
+
+```bash
+REQUIRED_SECTIONS="1:1 Iteration-to-Story Design Reference Protocol Browser QA for UI Stories Visual Fidelity Check Quality Gate Per Story"
+CLAUDE_MD="projects/$PROJECT_NAME/.ralph/CLAUDE.md"
+MISSING=()
+for section in $REQUIRED_SECTIONS; do
+  grep -q "## .*$section" "$CLAUDE_MD" || MISSING+=("$section")
+done
+if [ ${#MISSING[@]} -gt 0 ]; then
+  echo "[implement] Missing sections: ${MISSING[*]} — re-running Step 1 sync"
+  # Re-run Step 1 sync, then re-verify once
+fi
+```
+
+Do NOT append content — only verify. Missing sections mean Step 1 sync was incomplete.
+
+## Step 10: Launch Ralph in tmux
+
+**Runtime CWD guard** — verify PROJECT_DIR is a git repo before launch:
+
+```bash
+PROJECT_DIR="projects/$PROJECT_NAME"
+[ -d "$PROJECT_DIR/.git" ] || { echo "FATAL: $PROJECT_DIR is not a git repo"; exit 1; }
+```
+
+**Dynamic iteration limit:**
+
+```bash
+if [ "$MODE" = "multi" ]; then
+  MAX_ITER=20
+else
+  STORY_COUNT=$(jq '.userStories | length' "$PROJECT_DIR/.ralph/prd.json")
+  if [ "$STORY_COUNT" -le 4 ]; then MAX_ITER=10
+  elif [ "$STORY_COUNT" -le 7 ]; then MAX_ITER=15
+  else MAX_ITER=20; fi
+fi
+```
+
+**Launch:**
+
+```bash
+SESSION_NAME="ralph-${PROJECT_NAME}"
+WORKSPACE_ROOT="$(pwd)"
+RALPH_CMD=".ralph/ralph.sh --tool claude"
+[ "$MODE" = "multi" ] && RALPH_CMD="$RALPH_CMD --manifest $MANIFEST_FILE"
+RALPH_CMD="$RALPH_CMD $MAX_ITER 2>&1 | tee ralph-\$(date +%Y%m%d-%H%M).log"
+
+if [ -d /home/sandbox ]; then
+  tmux new-session -d -s "$SESSION_NAME" -c "$PROJECT_DIR" \
+    "export WORKSPACE_ROOT=${WORKSPACE_ROOT}; export HOME=/home/sandbox; $RALPH_CMD"
+else
+  tmux new-session -d -s "$SESSION_NAME" -c "$PROJECT_DIR" \
+    "export WORKSPACE_ROOT=${WORKSPACE_ROOT}; $RALPH_CMD"
+fi
+
+sleep 2
+tmux has-session -t "$SESSION_NAME" 2>/dev/null || {
+  echo "FATAL: tmux session failed to start for task #${TASK_ID}"
+  exit 1
+}
+echo "[implement] OP: Launched Ralph in tmux '$SESSION_NAME' for task #${TASK_ID} \"${ITEM_TITLE}\""
+```
+
+## Step 11: Memory Protocol
+
+Append to `projects/$PROJECT_NAME/memory/$(date +%Y-%m-%d).md`:
+
+```markdown
+## Implement — HH:MM UTC
+- **Result**: OP | NO-OP | SKIP | FATAL
+- **Item**: #<TASK_ID> "<title>" (or "none")
+- **Action**: [Ralph launched / skipped / no items / FATAL: <reason>]
+- **Duration**: ~Xs
+- **Observation**: [one sentence]
+```
+
+Report:
+- `HEARTBEAT_OK` — skip/no-op
+- `HEARTBEAT_OK — Ralph launched for task #<TASK_ID>` — op
+- `[implement] FATAL: <reason>` — fatal

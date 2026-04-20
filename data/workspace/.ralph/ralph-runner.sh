@@ -1,0 +1,77 @@
+#!/bin/bash
+# ralph-runner.sh — Tool invocation for ralph.sh
+# Sourced by ralph.sh. Provides run_tool_iteration().
+#
+# Inputs (env vars, set by caller):
+#   TOOL                  — "amp" or "claude"
+#   RALPH_TEMPLATES_DIR   — path to templates dir
+#   PROJECT_DIR           — project working directory
+#   RALPH_RUNTIME_DIR     — runtime state dir
+#   WORKSPACE_ROOT        — workspace root
+#   TIMEOUT_CMD           — timeout binary (or "")
+#   CURRENT_TIMEOUT       — seconds
+#
+# Outputs (set in caller's env after return):
+#   EXIT_CODE             — exit code of the tool
+#   OUTPUT                — stdout+stderr of the tool
+
+run_tool_iteration() {
+  EXIT_CODE=0
+
+  if [[ "$TOOL" == "amp" ]]; then
+    OUTPUT=$(cat "$RALPH_TEMPLATES_DIR/prompt.md" | amp --dangerously-allow-all 2>&1) || EXIT_CODE=$?
+    return
+  fi
+
+  # Claude: run from PROJECT_DIR so file ops target the right place
+  if [ -n "$PROJECT_DIR" ]; then
+    cd "$PROJECT_DIR"
+    echo "  [ralph] Working directory: $(pwd)"
+  else
+    cd "$(dirname "$RALPH_RUNTIME_DIR")"
+  fi
+
+  local prompt_file
+  prompt_file=$(mktemp /tmp/ralph-prompt-XXXXXX.md)
+
+  # Read current agent from session state (handoff support)
+  local current_agent
+  current_agent=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" get_current_agent "$RALPH_RUNTIME_DIR/session-state.json" 2>/dev/null || echo "coding")
+
+  # Assemble prompt via Python (Lost-in-the-Middle optimization + context history + agent-specific prompt)
+  python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" assemble_prompt "$RALPH_RUNTIME_DIR" \
+    --input "{\"templates_dir\":\"$RALPH_TEMPLATES_DIR\",\"project_dir\":\"$PROJECT_DIR\",\"workspace_root\":\"$WORKSPACE_ROOT\",\"agent\":\"$current_agent\"}" \
+    > "$prompt_file" 2>/dev/null || {
+    # Fallback to manual assembly if Python fails
+    {
+      echo "# Project Context (auto-injected by ralph.sh)"
+      echo ""
+      echo "**PROJECT_NAME**: $(basename "$PROJECT_DIR" 2>/dev/null || echo 'unknown')"
+      echo "**PROJECT_DIR**: $PROJECT_DIR"
+      echo "**WORKSPACE_ROOT**: $WORKSPACE_ROOT"
+      echo ""
+      echo "---"
+      echo ""
+      cat "$RALPH_TEMPLATES_DIR/CLAUDE.md"
+      echo ""
+      echo "---"
+      echo ""
+      cat "$RALPH_TEMPLATES_DIR/prompt.md"
+    } > "$prompt_file"
+  }
+
+  local out_file
+  out_file=$(mktemp /tmp/ralph-iter-XXXXXX.out)
+
+  if [ -n "$TIMEOUT_CMD" ]; then
+    $TIMEOUT_CMD $CURRENT_TIMEOUT \
+      claude --dangerously-skip-permissions --no-session-persistence \
+      --print "$(< "$prompt_file")" > "$out_file" 2>&1 || EXIT_CODE=$?
+  else
+    claude --dangerously-skip-permissions --no-session-persistence \
+      --print "$(< "$prompt_file")" > "$out_file" 2>&1 || EXIT_CODE=$?
+  fi
+
+  OUTPUT=$(cat "$out_file" 2>/dev/null || echo "")
+  rm -f "$prompt_file" "$out_file"
+}

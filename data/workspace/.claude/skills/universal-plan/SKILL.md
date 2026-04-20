@@ -1,0 +1,352 @@
+---
+name: universal-plan
+description: |
+  Universal requirement decomposition — analyzes ANY requirement (feature, bug, refactor, perf, docs, infra)
+  and generates a structured implementation plan with task breakdown, dependency graph, and execution routing.
+  Framework-agnostic, tech-stack-aware, adaptive phase planning.
+  TRIGGER when: user says "plan", "拆解", "拆分任务", "设计方案", "给我个计划",
+  or asks to break down ANY requirement before implementation.
+  ALSO TRIGGER: when user describes a feature/bug/refactor without asking to implement immediately.
+---
+
+# Universal Requirement Decomposition
+
+Analyze any requirement and produce a structured, actionable implementation plan.
+
+## Core Rule
+
+**This skill is PLANNING ONLY. It must NEVER write code, create files, or spawn execution agents.**
+The sole output is a plan document + a confirmation question. Execution happens via `/implement` skill after explicit user approval.
+
+## Git Repository Rule (CRITICAL)
+
+**All git operations run inside `projects/$PROJECT_NAME/` — NEVER at the workspace root.**
+
+## Decision Flow
+
+```
+User Requirement (any format)
+    │
+    ▼
+┌─────────────────────────────────────────┐
+│ Step 1: Requirement Classification      │
+│ Detect type: Feature / Bug / Refactor   │
+│ / Performance / Docs / Infra / Mixed    │
+└─────────────────────────────────────────┘
+    │
+    ▼
+┌─────────────────────────────────────────┐
+│ Step 2: Context Discovery               │
+│ Detect tech stack, existing patterns    │
+└─────────────────────────────────────────┘
+    │
+    ▼
+┌─────────────────────────────────────────┐
+│ Step 3: Atomic Decomposition            │
+│ Break into smallest verifiable units    │
+└─────────────────────────────────────────┘
+    │
+    ▼
+┌─────────────────────────────────────────┐
+│ Step 4: Dependency Analysis             │
+│ Build directed graph, find parallelism  │
+└─────────────────────────────────────────┘
+    │
+    ▼
+┌─────────────────────────────────────────┐
+│ Step 5: Phase Routing                   │
+│ Select template → adapt to scope        │
+│ See: internals/phase-templates.md       │
+└─────────────────────────────────────────┘
+    │
+    ▼
+┌─────────────────────────────────────────┐
+│ Step 6: Generate Plan                   │
+│ Output plan with budget management      │
+└─────────────────────────────────────────┘
+    │
+    ▼
+┌─────────────────────────────────────────┐
+│ HARD STOP: Wait for User Confirmation   │
+│ Do NOT proceed to implementation        │
+└─────────────────────────────────────────┘
+```
+
+## Step 1: Requirement Classification
+
+Analyze the user's input to determine the primary type:
+
+| Type | Keywords / Patterns | Phase Template |
+|------|---------------------|----------------|
+| **Feature** | "add", "support", "new", "implement" | `feature` (adaptive phases) |
+| **Bug** | "fix", "bug", "error", "crash" | `bug` (diagnose → fix → verify) |
+| **Refactor** | "refactor", "rewrite", "clean up" | `refactor` (analyze → migrate → verify) |
+| **Performance** | "slow", "optimize", "cache", "latency" | `performance` (benchmark → optimize) |
+| **Documentation** | "doc", "README", "guide" | `docs` (audit → write → review) |
+| **Infrastructure** | "CI/CD", "docker", "deploy", "config" | `infra` (design → implement → validate) |
+| **Mixed** | Multiple types in one request | `mixed` (decompose into sub-plans) |
+
+**Rules:**
+- Default to `feature` if ambiguous
+- "fix" + "refactor" → classify as `bug` (fix first)
+- "optimize" + "rewrite" → classify as `refactor` with perf targets
+
+## Step 2: Context Discovery
+
+Before planning, gather project context:
+
+```bash
+# Detect tech stack
+ls projects/$PROJECT_NAME/package.json 2>/dev/null && cat projects/$PROJECT_NAME/package.json | grep -E '"dependencies"|"devDependencies"' -A 20
+ls projects/$PROJECT_NAME/backend/package.json 2>/dev/null
+ls projects/$PROJECT_NAME/frontend/package.json 2>/dev/null
+
+# Detect existing patterns
+find projects/$PROJECT_NAME -name "*.ts" -o -name "*.vue" -o -name "*.tsx" | head -20
+ls projects/$PROJECT_NAME/src/ 2>/dev/null || ls projects/$PROJECT_NAME/frontend/src/ 2>/dev/null
+```
+
+## Step 3: Atomic Decomposition
+
+Break the requirement into **atomic tasks** — the smallest unit of work that can be independently completed and verified.
+
+**Each atomic task must have:**
+- **ID**: `AT-NNN`
+- **Type**: `backend` | `frontend` | `integration` | `test` | `config` | `docs`
+- **Description**: One sentence, action-oriented
+- **Inputs**: Dependencies from other tasks
+- **Outputs**: Artifacts produced
+- **Verification**: How to verify it's done
+- **Complexity**: `S` (1-2h) | `M` (2-4h) | `L` (4-8h) | `XL` (1-2d)
+
+**Heuristics:**
+- One API endpoint = one task
+- One DB entity = one task
+- One UI screen = one task
+- One reusable component = one task
+- If a task has "and" in description → split it
+
+**Example:**
+```
+"Add user authentication with JWT"
+├── [AT-001] Create User entity
+├── [AT-002] Password hashing utility
+├── [AT-003] POST /auth/register endpoint
+├── [AT-004] POST /auth/login endpoint
+├── [AT-005] JWT generation/validation
+├── [AT-006] Auth middleware
+├── [AT-007] Login UI page
+├── [AT-008] Register UI page
+├── [AT-009] Auth state management
+└── [AT-010] E2E test: full auth flow
+```
+
+## Step 4: Dependency Analysis
+
+Build a dependency graph to determine execution order and parallelization.
+
+### Dependency Types
+
+| Type | Notation | Meaning |
+|------|----------|---------|
+| **Hard** | A → B | B cannot start until A completes |
+| **Soft** | A ~~> B | B can start with mocks/stubs |
+| **Parallel** | A \| B | A and B can run simultaneously |
+| **Mutual** | A <> B | Must be done together (atomic) |
+
+### Rules
+
+- Database schema tasks are always hard dependencies for API tasks
+- API contracts are hard dependencies for frontend tasks
+- UI components can be built in parallel if they don't share state
+- E2E tests depend on all integration points being ready
+
+## Step 5: Phase Routing
+
+Select phase template based on requirement type and complexity.
+
+**Adaptive rules:**
+- Small feature (≤5 atomic tasks): Single phase
+- Medium feature (6-15 tasks): 4-5 phases
+- Large feature (>15 tasks): Full 7 phases
+
+**Available templates:** `feature`, `bug`, `refactor`, `performance`, `docs`, `infra`
+
+→ **Full template definitions:** `internals/phase-templates.md`
+
+## Step 6: Generate Plan
+
+### Context Budget Management
+
+Before generating the plan, assess context window usage:
+
+```
+Current Context Usage Estimate:
+├── System prompt: ~2K tokens
+├── Tool schemas: ~3K tokens
+├── Memory files: ~1K tokens
+├── Conversation history: ~X tokens
+└── Available for plan: ~{remaining} tokens
+```
+
+**Context compression rules (trigger when >70% usage):**
+
+| Priority | Action | What happens |
+|----------|--------|-------------|
+| P0 | Keep intact | System prompt, current user message, tool schemas |
+| P1 | Summarize | Earlier conversation turns → bullet-point summary |
+| P2 | Compress | Tool call details older than 5 turns → result only |
+| P3 | Archive | Completed analysis steps → conclusion only |
+| P4 | Evict | Oldest tool calls → "[Tool result archived]" |
+
+**Never compress:**
+- Current requirement being planned
+- Dependency graph (needed for phase routing)
+- Atomic task list (core output)
+- User's last 3 messages
+
+### Output Structure
+
+```markdown
+# Implementation Plan: {Requirement Summary}
+
+## Overview
+- **Type**: {Feature | Bug | Refactor | Performance | Docs | Infra | Mixed}
+- **Scope**: {Brief description}
+- **Total Atomic Tasks**: N
+- **Estimated Duration**: {Sum of complexities}
+- **Tech Stack**: {Detected from project}
+- **Risk Level**: {Low | Medium | High}
+
+## Context
+- **Project**: $PROJECT_NAME
+- **Backend**: {framework + language}
+- **Frontend**: {framework + language}
+- **Database**: {type}
+- **Key Conventions**: {list relevant patterns}
+
+## Atomic Tasks
+
+### [AT-001] {Task Title}
+- **Type**: {backend|frontend|integration|test|config|docs}
+- **Complexity**: {S|M|L|XL}
+- **Description**: {One sentence}
+- **Inputs**: {Dependencies}
+- **Outputs**: {Artifacts produced}
+- **Verification**: {How to verify}
+- **Acceptance Criteria**:
+  1. {Criterion 1}
+  2. {Criterion 2}
+
+## Dependency Graph
+
+```text
+{ASCII diagram or list format}
+```
+
+## Phase Breakdown
+
+### Phase 1: {Title}
+**Tasks**: AT-XXX, AT-YYY, ...
+**Goal**: {One sentence}
+**Deliverable**: {What completes this phase}
+**Parallelizable**: Yes/No
+
+## Risk Assessment
+
+| Risk | Likelihood | Impact | Mitigation |
+|------|-----------|--------|------------|
+| {Description} | Low/Med/High | Low/Med/High | {Action} |
+
+## Verification Strategy
+
+### Unit Tests
+- {What to unit test}
+
+### Integration Tests
+- {What to integration test}
+
+### E2E Tests (if applicable)
+- {Critical user journey}
+
+## Rollback Plan
+- {How to revert if things go wrong}
+```
+
+### Phase Assignment Rules
+
+1. **Foundation first**: DB schema, shared types → Phase 1 or 2
+2. **API before UI**: Backend endpoints before frontend pages
+3. **Parallel maximization**: No-dependency tasks → same phase
+4. **Testing co-located**: Tests in same phase as feature, or next phase
+5. **Integration last**: Only after all components built
+6. **Polish at end**: Docs, cleanup → final phase
+
+## HARD STOP: Wait for Confirmation
+
+**CRITICAL: After outputting the plan, STOP. Do NOT write code. Do NOT spawn agents. Do NOT create files.**
+
+Required behavior:
+1. Output the complete plan (as shown in Step 6)
+2. Ask: "Confirm this plan, or would you like to modify it?"
+3. Wait for user response
+4. If user requests changes → revise the plan, then ask again
+5. Only after explicit user confirmation ("go ahead", "looks good", "start"):
+   - Generate `projects/.ralph/phases/manifest.json`
+   - Generate `projects/.ralph/phases/phase-N-plan.md` for each phase
+   - Trigger `/implement`
+
+**Violation: If the model writes code, creates files, or spawns agents before user confirmation, it has NOT followed this skill.**
+
+## Phase Orchestration
+
+After user confirmation:
+1. Generate `manifest.json` + `phase-N-plan.md` files
+2. `/implement` detects manifest → launches Ralph in multi-phase mode
+3. Ralph executes phases sequentially
+
+→ **Execution details, loop protection, concurrency control:** `internals/execution.md`
+
+## Memory Protocol
+
+**Log** — append to `projects/$PROJECT_NAME/memory/YYYY-MM-DD.md`:
+
+```markdown
+## Universal-Plan — HH:MM UTC
+- **Result**: Plan generated for {type} — N atomic tasks, M phases
+- **Action**: Awaiting user confirmation before /implement
+- **Observation**: [one sentence about complexity or risk]
+```
+
+## Special Cases
+
+### Mixed Requirements
+
+When a request contains multiple types (e.g., "fix this bug and refactor the module"):
+1. Decompose into separate sub-plans
+2. Order by dependency: bug fix before refactor
+3. Generate a combined manifest with phases from all sub-plans
+
+### Vague Requirements
+
+When the requirement is unclear or underspecified:
+1. Identify ambiguity points
+2. Make reasonable assumptions
+3. **Explicitly list assumptions** in the plan
+4. Ask user to confirm assumptions before proceeding
+
+### No Existing Project
+
+If no project exists at `projects/$PROJECT_NAME/`:
+1. Ask user for project name
+2. Suggest using `/create-project` skill first
+3. Do NOT generate a plan without a target project
+
+## Internal Modules
+
+| Module | Path | Contents |
+|--------|------|----------|
+| Phase Templates | `internals/phase-templates.md` | 6 phase templates + assignment rules |
+| Execution | `internals/execution.md` | Manifest format, loop protection, concurrency |
+| Security | `internals/security.md` | Permission matrix, sensitive ops, planning-phase guards |
+| Efficiency | `internals/efficiency.md` | Prompt caching, tool batching, model routing, token budget |

@@ -1,0 +1,483 @@
+#!/bin/bash
+# Multi-phase Ralph runner with God's Eye overseer
+# Reads phases/manifest.json, runs each phase sequentially
+# Launches overseer in background for continuous monitoring
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# --- Directory resolution: separate templates from runtime state ---
+# Walk up looking for a directory that has BOTH ralph-state.sh AND lib/cli.py.
+# Handles multi-project layouts where bash scripts live at projects/<name>/.ralph/
+# but the Python library is shared at workspace/.ralph/lib/.
+# Use the shared resolution function
+source "$SCRIPT_DIR/lib/resolve.sh"
+RALPH_TEMPLATES_DIR="$(_ralph_resolve_templates "$SCRIPT_DIR")"
+
+# Runtime directory = wherever prd.json lives (project-specific .ralph/)
+if [ -f "$SCRIPT_DIR/prd.json" ] && [ "$SCRIPT_DIR" != "$RALPH_TEMPLATES_DIR" ]; then
+  RALPH_RUNTIME_DIR="$SCRIPT_DIR"
+else
+  RALPH_RUNTIME_DIR="$SCRIPT_DIR"
+fi
+
+export RALPH_TEMPLATES_DIR RALPH_RUNTIME_DIR
+
+MANIFEST="$RALPH_TEMPLATES_DIR/phases/manifest.json"
+PRD_FILE="$RALPH_RUNTIME_DIR/prd.json"
+PROGRESS_FILE="$RALPH_RUNTIME_DIR/progress.txt"
+STATE_FILE="$RALPH_RUNTIME_DIR/session-state.json"
+OVERSEER_PID=""
+PROJECT_NAME="$(basename "$(dirname "$(dirname "$RALPH_RUNTIME_DIR")")")"
+export PROJECT_NAME
+
+# Source state management from templates
+source "$RALPH_TEMPLATES_DIR/ralph-state.sh"
+
+if [ ! -f "$MANIFEST" ]; then
+  echo "ERROR: No phases/manifest.json found. Running single-phase mode."
+  exec bash "$RALPH_TEMPLATES_DIR/ralph.sh" "$@"
+  exit $?
+fi
+
+# --- Launch God's Eye overseer ---
+
+launch_overseer() {
+  local project_dir
+  project_dir="$(dirname "$(dirname "$RALPH_RUNTIME_DIR")")"
+  local project_name
+  project_name=$(basename "$project_dir")
+
+  # If project_name is "workspace" (we're at workspace/.ralph/), derive from PRD or manifest
+  if [ "$project_name" = "workspace" ]; then
+    # Try to extract project name from the active prd.json branch or first phase's pages
+    if [ -f "$PRD_FILE" ]; then
+      BRANCH=$(jq -r '.branchName // ""' "$PRD_FILE" 2>/dev/null || echo "")
+      # branchName is like "feat/001-desc" or "agent/project-name" — extract project from agent branch
+      if [[ "$BRANCH" == agent/* ]]; then
+        project_name="${BRANCH#agent/}"
+      fi
+    fi
+    # Fallback: find first project with .ralph/prd.json
+    if [ "$project_name" = "workspace" ]; then
+      for candidate in "$project_dir"/projects/*/; do
+        if [ -f "$candidate/.ralph/prd.json" ]; then
+          project_name=$(basename "$candidate")
+          break
+        fi
+      done
+    fi
+  fi
+
+  echo ""
+  echo "=== Launching God's Eye Overseer ==="
+  echo "  Project: $project_name"
+  echo "  Logging: $project_name/.ralph/overseer.log"
+  echo "  Status:  $project_name/.ralph/overseer-status.json"
+  echo ""
+
+  # Launch in background
+  nohup bash "$RALPH_TEMPLATES_DIR/ralph-overseer.sh" \
+    --project-name "$project_name" \
+    --check-interval 30 \
+    --auto-heal \
+    > "$RALPH_RUNTIME_DIR/overseer-output.log" 2>&1 &
+  OVERSEER_PID=$!
+  echo "  Overseer PID: $OVERSEER_PID"
+  echo "=================================="
+  echo ""
+}
+
+cleanup_overseer() {
+  if [ -n "$OVERSEER_PID" ] && kill -0 "$OVERSEER_PID" 2>/dev/null; then
+    echo ""
+    echo "  [overseer] Stopping overseer (PID: $OVERSEER_PID)"
+    kill "$OVERSEER_PID" 2>/dev/null || true
+    wait "$OVERSEER_PID" 2>/dev/null || true
+    echo "  [overseer] Overseer stopped"
+  fi
+}
+
+trap cleanup_overseer EXIT INT TERM
+
+# --- Pre-flight ---
+
+TOTAL_PHASES=$(jq '.totalPhases' "$MANIFEST" 2>/dev/null || echo "0")
+echo "=== Multi-phase Ralph Runner ==="
+echo "Total phases: $TOTAL_PHASES"
+
+# Start the overseer
+launch_overseer
+
+# Resume from last completed phase (survives process death)
+LAST_COMPLETED=$(jq '.lastCompletedPhase // 0' "$MANIFEST" 2>/dev/null || echo "0")
+PHASE_NUM=$((LAST_COMPLETED + 1))
+
+if [ "$LAST_COMPLETED" -gt 0 ]; then
+  echo "  Resuming from phase $PHASE_NUM (phase $LAST_COMPLETED previously completed)"
+fi
+
+# --- Generate initial ROADMAP.md (before first phase runs) ---
+
+ROADMAP_DIR="$(dirname "$(dirname "$MANIFEST")")"
+TMP_ROADMAP="${ROADMAP_DIR}/ROADMAP.md.tmp"
+if [ -d "$ROADMAP_DIR" ]; then
+  jq -r --arg project "$PROJECT_NAME" \
+        --argjson last_completed "$(jq '.lastCompletedPhase // 0' "$MANIFEST")" \
+        --argjson current_phase "$(jq '.currentPhase // 1' "$MANIFEST")" '
+    "# Roadmap — \(.planTitle)\n\n" +
+    "## Overview\n\n" +
+    "| Field | Value |\n|-------|-------|\n" +
+    "| Project | \($project) |\n" +
+    "| Total Phases | \(.totalPhases) |\n" +
+    "| Execution | Ralph autonomous agent loop (tmux-based) |\n" +
+    "| Strategy | Phase-by-phase sequential, each phase = independent feature branch |\n\n" +
+    "## Phase Status\n\n" +
+    "| # | Title | Branch | Status | Stories |\n" +
+    "|---|-------|--------|--------|---------|\n" +
+    (.phases | map(
+      if .number <= $last_completed then
+        "| \(.number) | \(.title) | `\(.branchName)` | Done | — |"
+      elif .number == $current_phase then
+        "| \(.number) | \(.title) | `\(.branchName)` | In Progress | — |"
+      else
+        "| \(.number) | \(.title) | `\(.branchName)` | Pending | — |"
+      end
+    ) | join("\n")) +
+    "\n\n*Auto-generated by ralph-phases.sh — do not edit manually.*\n"
+  ' "$MANIFEST" > "$TMP_ROADMAP" && mv "$TMP_ROADMAP" "${ROADMAP_DIR}/ROADMAP.md"
+  echo "  [roadmap] Generated initial ROADMAP.md in project root"
+fi
+
+# Use while-loop so dynamically added sub-phases (from auto-split) are visited
+while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
+  PHASE_PRD="$RALPH_RUNTIME_DIR/phases/phase-${PHASE_NUM}-prd.json"
+  PHASE_PLAN="$RALPH_RUNTIME_DIR/phases/phase-${PHASE_NUM}-plan.md"
+
+  # --- On-demand PRD conversion ---
+  # P0 Safety: Never overwrite a manually edited prd.json.
+  # Only auto-convert if: (a) prd.json doesn't exist, OR
+  # (b) plan.md is newer than prd.json (plan was updated).
+  CONVERSION_NEEDED=false
+  if [ ! -f "$PHASE_PRD" ]; then
+    CONVERSION_NEEDED=true
+  elif [ -f "$PHASE_PLAN" ] && [ "$PHASE_PLAN" -nt "$PHASE_PRD" ]; then
+    CONVERSION_NEEDED=true
+    echo "  [phase-$PHASE_NUM] plan.md is newer than prd.json — regenerating"
+  fi
+
+  if [ "$CONVERSION_NEEDED" = true ] && [ -f "$PHASE_PLAN" ]; then
+    echo "  [phase-$PHASE_NUM] Converting phase plan → prd.json (on-demand)"
+
+    python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" convert_plan_to_prd "$PHASE_PLAN" \
+      --input "{\"phase_num\":$PHASE_NUM,\"total_phases\":$TOTAL_PHASES,\"project_name\":\"$PROJECT_NAME\"}" \
+      > "$PHASE_PRD" 2>/dev/null
+
+    STORY_COUNT=$(jq '.userStories | length' "$PHASE_PRD" 2>/dev/null || echo "0")
+    if [ "$STORY_COUNT" -gt 0 ] 2>/dev/null; then
+      echo "  [phase-$PHASE_NUM] Generated prd.json: $STORY_COUNT stories"
+    else
+      echo "  [phase-$PHASE_NUM] WARNING: No stories extracted from plan — skipping"
+      continue
+    fi
+  elif [ -f "$PHASE_PRD" ]; then
+    echo "  [phase-$PHASE_NUM] Using existing prd.json (manually edited or previously generated)"
+  fi
+
+  if [ ! -f "$PHASE_PRD" ]; then
+    echo "WARNING: phase-${PHASE_NUM}-prd.json not found"
+
+    # Recovery: If previous phase completed but next phase has no PRD,
+    # generate a minimal skeleton from manifest so the loop doesn't
+    # silently skip. The skeleton has 0 stories, so Ralph will COMPLETE
+    # immediately — the implement skill must regenerate a proper PRD.
+    if [ -f "$MANIFEST" ]; then
+      M_PHASE=$(jq --arg n "$PHASE_NUM" '.phases[] | select(.number == ($n|tonumber))' "$MANIFEST" 2>/dev/null || echo "")
+      if [ -n "$M_PHASE" ]; then
+        M_TITLE=$(echo "$M_PHASE" | jq -r '.title // "Phase '"$PHASE_NUM"'"')
+        M_BRANCH=$(echo "$M_PHASE" | jq -r '.branchName // "agent/'"$PROJECT_NAME"'"')
+        M_DESC=$(echo "$M_PHASE" | jq -r '.description // ""')
+
+        echo "  [recovery] Generating skeleton prd.json from manifest for phase $PHASE_NUM"
+        jq -n --arg title "$M_TITLE" \
+               --arg branch "$M_BRANCH" \
+               --arg desc "$M_DESC" \
+               --argjson num "$PHASE_NUM" \
+               --argjson total "$TOTAL_PHASES" \
+          '{
+            title: $title,
+            branchName: $branch,
+            description: $desc,
+            userStories: [
+              {
+                "id": "US-GEN-001",
+                "title": "Generate user stories for this phase",
+                "description": ("Phase: " + $title + "\nDescription: " + $desc + "\n\nAction: Read the project context, understand the phase scope, and update this prd.json with concrete user stories. Then mark this story as passes:true so the next iteration picks up real work."),
+                "acceptanceCriteria": [
+                  "Update prd.json with at least one concrete user story",
+                  "Each story has: id, title, description, acceptanceCriteria, priority, passes:false",
+                  "Mark this US-GEN story as passes:true after adding stories"
+                ],
+                "priority": 0,
+                "passes": false
+              }
+            ],
+            phase: $num,
+            totalPhases: $total
+          }' > "$PHASE_PRD" 2>/dev/null
+
+        echo "  [recovery] Skeleton created with self-generating story: $PHASE_PRD"
+        cp "$PHASE_PRD" "$PRD_FILE"
+        PHASE_TITLE="$M_TITLE"
+        PHASE_BRANCH="$M_BRANCH"
+
+        # Fall through to the phase execution block below
+      else
+        echo "  [recovery] No manifest entry for phase $PHASE_NUM — skipping"
+        continue
+      fi
+    else
+      continue
+    fi
+  fi
+
+  PHASE_TITLE=$(jq -r '.title' "$PHASE_PRD")
+  PHASE_BRANCH=$(jq -r '.branchName' "$PHASE_PRD")
+
+  echo ""
+  echo "============================================================"
+  echo "  Phase $PHASE_NUM/$TOTAL_PHASES: $PHASE_TITLE"
+  echo "  Branch: $PHASE_BRANCH"
+  echo "============================================================"
+
+  # --- Archive previous phase's prd.json before overwriting ---
+  # Prevents cross-phase contamination: if Phase 1 failed and left prd.json,
+  # copying Phase 2's PRD on top would lose Phase 1's state.
+  if [ -f "$PRD_FILE" ] && [ -s "$PRD_FILE" ]; then
+    PREV_PHASE_NUM=$(jq -r '.phase // empty' "$PRD_FILE" 2>/dev/null || echo "")
+    if [ -n "$PREV_PHASE_NUM" ] && [ "$PREV_PHASE_NUM" != "$PHASE_NUM" ]; then
+      PREV_ARCHIVE="$RALPH_RUNTIME_DIR/archives/$(date +%Y-%m-%d)/phase-${PREV_PHASE_NUM}-leftover"
+      mkdir -p "$PREV_ARCHIVE"
+      cp "$PRD_FILE" "$PREV_ARCHIVE/prd.json"
+      [ -f "$PROGRESS_FILE" ] && cp "$PROGRESS_FILE" "$PREV_ARCHIVE/progress.txt"
+      echo "  [archive] Saved Phase $PREV_PHASE_NUM leftover before overwriting with Phase $PHASE_NUM"
+    fi
+  fi
+
+  # Copy phase PRD to active prd.json
+  cp "$PHASE_PRD" "$PRD_FILE"
+
+  # Reset progress for this phase
+  echo "# Ralph Progress Log - Phase $PHASE_NUM: $PHASE_TITLE" > "$PROGRESS_FILE"
+  echo "Started: $(date)" >> "$PROGRESS_FILE"
+  echo "Branch: $PHASE_BRANCH" >> "$PROGRESS_FILE"
+  echo "---" >> "$PROGRESS_FILE"
+
+  # Run Ralph for this phase
+  state_set_phase "$STATE_FILE" "$PHASE_NUM" "$TOTAL_PHASES" "$PHASE_TITLE"
+  echo "  Phase context updated in session state"
+
+  # Infrastructure and complex phases need more iterations
+  if [ "$PHASE_NUM" -le 2 ]; then
+    MAX_ITER=25  # Auth and infra phases need more iterations
+  elif [ "$PHASE_NUM" -le 5 ]; then
+    MAX_ITER=20  # Page implementation phases
+  else
+    MAX_ITER=15  # Integration and QA phases
+  fi
+  echo "  Max iterations for phase $PHASE_NUM: $MAX_ITER"
+
+  # Run Ralph — retry loop: if phase completes but next PRD needs generation,
+  # the outer while-loop will regenerate and re-run. If ralph.sh exits cleanly
+  # with all stories done, we advance. If it hits max-iterations with pending
+  # stories, the auto-split logic below handles it.
+  set +e
+  bash "$RALPH_TEMPLATES_DIR/ralph.sh" --tool claude $MAX_ITER
+  PHASE_EXIT=$?
+  set -e
+
+  # Check overseer for skipped stories
+  # Alerts are written by overseer to PROJECT_DIR/.ralph/.alerts
+  ALERT_FILE="$PROJECT_DIR/.ralph/.alerts"
+  if [ -f "$ALERT_FILE" ]; then
+    SKIPPED_COUNT=$(grep -c "|stuck_story\||spinning\||story_too_large" "$ALERT_FILE" 2>/dev/null || echo "0")
+    if [ "$SKIPPED_COUNT" -gt 0 ] 2>/dev/null; then
+      echo "  [overseer] $SKIPPED_COUNT story(ies) were auto-skipped — review before merging"
+    fi
+  fi
+
+  if [ $PHASE_EXIT -eq 0 ]; then
+    echo "Phase $PHASE_NUM completed successfully!"
+  else
+    echo "Phase $PHASE_NUM completed with exit code $PHASE_EXIT (may have hit max iterations)"
+
+    # --- Phase exhaustion auto-split (Layer 4 Recovery) ---
+    # Check if there are still pending stories
+    PENDING_COUNT=$(jq '[.userStories[] | select(.passes == false)] | length' "$PRD_FILE" 2>/dev/null || echo "0")
+
+    if [ "$PENDING_COUNT" -gt 0 ] 2>/dev/null; then
+      echo "  [phase-exhaust] $PENDING_COUNT stories still pending after phase $PHASE_NUM"
+
+      # Write phase-failure.json for implement to detect on next run
+      PENDING_STORIES_JSON=$(jq -c '[.userStories[] | select(.passes == false) | {id, title}]' "$PRD_FILE" 2>/dev/null || echo "[]")
+
+      cat > "$RALPH_RUNTIME_DIR/phases/phase-failure-${PHASE_NUM}.json" << PHASE_EOF
+{
+  "phase": $PHASE_NUM,
+  "title": "$PHASE_TITLE",
+  "exitCode": $PHASE_EXIT,
+  "pendingStories": $PENDING_STORIES_JSON,
+  "pendingCount": $PENDING_COUNT,
+  "timestamp": "$(date -u +"%Y-%m-%dT%H:%M:%S+08:00")",
+  "recommendation": "$([ "$PENDING_COUNT" -le 3 ] && echo "split_remaining" || echo "redefine_prd")"
+}
+PHASE_EOF
+
+      # If ≤3 stories remaining, auto-split them into individual sub-phases
+      if [ "$PENDING_COUNT" -le 3 ] 2>/dev/null; then
+        echo "  [phase-exhaust] Auto-splitting $PENDING_COUNT remaining stories into sub-phases"
+
+        for story_idx in $(seq 0 $((PENDING_COUNT - 1))); do
+          STORY_ID=$(jq -r ".[$story_idx].id" <<< "$PENDING_STORIES_JSON" 2>/dev/null)
+          STORY_TITLE=$(jq -r ".[$story_idx].title" <<< "$PENDING_STORIES_JSON" 2>/dev/null)
+
+          # Create a single-story sub-phase PRD
+          SUB_PHASE_NUM=$((TOTAL_PHASES + story_idx + 1))
+          jq --arg id "$STORY_ID" \
+             --arg title "$STORY_TITLE" \
+             --arg branch "$PHASE_BRANCH" \
+             --argjson num "$SUB_PHASE_NUM" \
+             --argjson total "$((TOTAL_PHASES + PENDING_COUNT))" \
+             '{
+               title: ("Auto-split: " + $title),
+               branchName: $branch,
+               userStories: [.userStories[] | select(.id == $id) | . + {passes: false}],
+               phase: $num,
+               totalPhases: $total
+             }' "$PRD_FILE" > "$RALPH_RUNTIME_DIR/phases/phase-${SUB_PHASE_NUM}-prd.json" 2>/dev/null || true
+
+          echo "  [phase-exhaust] Created sub-phase $SUB_PHASE_NUM: $STORY_ID"
+        done
+
+        # Update manifest to include new sub-phases
+        jq --argjson total "$((TOTAL_PHASES + PENDING_COUNT))" '.totalPhases = $total' \
+          "$MANIFEST" > "${MANIFEST}.tmp" && mv "${MANIFEST}.tmp" "$MANIFEST" 2>/dev/null || true
+
+        echo "  [phase-exhaust] Updated manifest: total phases now $((TOTAL_PHASES + PENDING_COUNT))"
+      else
+        echo "  [phase-exhaust] Too many pending stories ($PENDING_COUNT) — recommend redefining PRD with smaller stories"
+      fi
+    fi
+  fi
+
+  # Mark phase as completed in manifest (survives process death)
+  # CRITICAL: Exclude US-FINAL stories from the completion check.
+  # US-FINAL is always last and handles archive/branch/CI — if it hasn't run yet,
+  # we still want to advance to the next phase. The next phase's US-FINAL will
+  # create its own feature branch with all previous phases' work included.
+  PENDING_NON_FINAL=$(jq '[.userStories[] | select(.passes == false and (.id | startswith("US-FINAL") | not))] | length' "$PRD_FILE" 2>/dev/null || echo "999")
+
+  # --- Phase issue detection (P1-5) ---
+  # Warn if phase appears complete but has pending non-US-FINAL stories
+  PHASE_ISSUE=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" overseer_detect_phase_issue "$STATE_FILE" \
+    --input "{\"manifest_path\":\"$MANIFEST\"}" 2>/dev/null || echo '{}')
+  if echo "$PHASE_ISSUE" | jq -e '.type' > /dev/null 2>&1; then
+    echo "  [overseer] Phase issue: $(echo "$PHASE_ISSUE" | jq -r '.detail')"
+    echo "$(echo "$PHASE_ISSUE" | jq -r '.at // ""')|$(echo "$PHASE_ISSUE" | jq -r '.type')|$(echo "$PHASE_ISSUE" | jq -r '.target')|$(echo "$PHASE_ISSUE" | jq -r '.detail')" \
+      >> "$RALPH_RUNTIME_DIR/.alerts" 2>/dev/null || true
+  fi
+
+  if [ "$PENDING_NON_FINAL" -eq 0 ] 2>/dev/null; then
+    # --- Archive current phase artifacts before advancing ---
+    ARCHIVE_DATE=$(date +%Y-%m-%d)
+    ARCHIVE_FOLDER="$RALPH_RUNTIME_DIR/archives/$ARCHIVE_DATE/phase-${PHASE_NUM}-$(echo "$PHASE_BRANCH" | sed 's|feat/||; s|/|-|g')"
+    if [ -f "$PRD_FILE" ] && [ -f "$PROGRESS_FILE" ]; then
+      mkdir -p "$ARCHIVE_FOLDER"
+      cp "$PRD_FILE" "$ARCHIVE_FOLDER/prd.json"
+      cp "$PROGRESS_FILE" "$ARCHIVE_FOLDER/progress.txt"
+      echo "  [archive] Phase $PHASE_NUM artifacts saved to $ARCHIVE_FOLDER"
+    fi
+
+    TMP_MANIFEST="${MANIFEST}.tmp"
+    jq --argjson num "$PHASE_NUM" '.currentPhase = ($num + 1) | .lastCompletedPhase = $num' \
+      "$MANIFEST" > "$TMP_MANIFEST" && mv "${TMP_MANIFEST}" "$MANIFEST"
+    echo "  [manifest] Phase $PHASE_NUM marked complete — advancing to phase $((PHASE_NUM + 1))"
+
+    # Auto-generate ROADMAP.md in project root (survives session death, human-readable status)
+    ROADMAP_DIR="$(dirname "$(dirname "$MANIFEST")")"
+    if [ -d "$ROADMAP_DIR" ] && [ -f "$MANIFEST" ]; then
+      TMP_ROADMAP="${ROADMAP_DIR}/ROADMAP.md.tmp"
+      jq -r --arg project "$PROJECT_NAME" \
+            --argjson last_completed "$(jq '.lastCompletedPhase // 0' "$MANIFEST")" \
+            --argjson current_phase "$(jq '.currentPhase // 1' "$MANIFEST")" '
+        "# Roadmap — \(.planTitle)\n\n" +
+        "## Overview\n\n" +
+        "| Field | Value |\n|-------|-------|\n" +
+        "| Project | \($project) |\n" +
+        "| Total Phases | \(.totalPhases) |\n" +
+        "| Execution | Ralph autonomous agent loop (tmux-based) |\n" +
+        "| Strategy | Phase-by-phase sequential, each phase = independent feature branch |\n\n" +
+        "## Phase Status\n\n" +
+        "| # | Title | Branch | Status | Stories |\n" +
+        "|---|-------|--------|--------|---------|\n" +
+        (.phases | map(
+          if .number <= $last_completed then
+            "| \(.number) | \(.title) | `\(.branchName)` | Done | — |"
+          elif .number == $current_phase then
+            "| \(.number) | \(.title) | `\(.branchName)` | In Progress | — |"
+          else
+            "| \(.number) | \(.title) | `\(.branchName)` | Pending | — |"
+          end
+        ) | join("\n")) +
+        "\n\n*Auto-generated by ralph-phases.sh — do not edit manually.*\n"
+      ' "$MANIFEST" > "$TMP_ROADMAP" && mv "$TMP_ROADMAP" "${ROADMAP_DIR}/ROADMAP.md"
+      echo "  [roadmap] Generated ROADMAP.md in project root"
+    fi
+
+    # --- Auto-restart for next phase ---
+    # When phase completes inside a tmux session, the Claude instance exits
+    # and the user sees "ready for Phase 2" but must manually restart.
+    # Instead, auto-launch the next phase by re-executing ralph.sh if more
+    # phases remain. This keeps the tmux session alive and hands off to
+    # Phase 2 without user intervention.
+    NEXT_PHASE=$((PHASE_NUM + 1))
+    if [ "$NEXT_PHASE" -le "$TOTAL_PHASES" ]; then
+      echo ""
+      echo ">>> Auto-advancing to Phase $NEXT_PHASE ..."
+      echo ""
+      # Brief pause to let logs flush
+      sleep 2
+    fi
+  else
+    echo "  [manifest] Phase $PHASE_NUM has $PENDING_NON_FINAL pending non-US-FINAL stories"
+
+    # --- CRITICAL FIX: Always advance manifest even on failure ---
+    # Without this, process restart reads lastCompletedPhase=0 and re-runs
+    # Phase 1, overwriting Phase 2/3's prd.json → cross-phase contamination.
+    # Archive failed phase artifacts, then advance.
+    ARCHIVE_DATE=$(date +%Y-%m-%d)
+    ARCHIVE_FOLDER="$RALPH_RUNTIME_DIR/archives/$ARCHIVE_DATE/phase-${PHASE_NUM}-failed-$(echo "$PHASE_BRANCH" | sed 's|feat/||; s|/|-|g')"
+    if [ -f "$PRD_FILE" ] && [ -f "$PROGRESS_FILE" ]; then
+      mkdir -p "$ARCHIVE_FOLDER"
+      cp "$PRD_FILE" "$ARCHIVE_FOLDER/prd.json"
+      cp "$PROGRESS_FILE" "$ARCHIVE_FOLDER/progress.txt"
+      [ -f "$RALPH_RUNTIME_DIR/phases/phase-failure-${PHASE_NUM}.json" ] && \
+        cp "$RALPH_RUNTIME_DIR/phases/phase-failure-${PHASE_NUM}.json" "$ARCHIVE_FOLDER/"
+      echo "  [archive] Failed Phase $PHASE_NUM artifacts saved to $ARCHIVE_FOLDER"
+    fi
+
+    TMP_MANIFEST="${MANIFEST}.tmp"
+    jq --argjson num "$PHASE_NUM" '.currentPhase = ($num + 1) | .lastCompletedPhase = $num' \
+      "$MANIFEST" > "$TMP_MANIFEST" && mv "${TMP_MANIFEST}" "$MANIFEST"
+    echo "  [manifest] Phase $PHASE_NUM marked as failed-forward — advancing to phase $((PHASE_NUM + 1))"
+  fi
+
+  PHASE_NUM=$((PHASE_NUM + 1))
+  # Re-read TOTAL_PHASES in case auto-split added new phases
+  TOTAL_PHASES=$(jq '.totalPhases' "$MANIFEST" 2>/dev/null || echo "$PHASE_NUM")
+done
+
+echo ""
+echo "=== All $TOTAL_PHASES phases complete ==="
+echo "Check overseer-status.json for the full monitoring log."
+exit 0
