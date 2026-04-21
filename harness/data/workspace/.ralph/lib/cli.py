@@ -1,0 +1,551 @@
+"""CLI entry point — bridge between bash scripts and Python state library.
+
+Usage:
+    python3 cli.py <command> <path> [--input JSON_OR_-]
+
+All commands read JSON from --input (or stdin if -), write JSON to stdout,
+errors to stderr, exit 0 on success / non-zero on failure.
+
+Exit codes:
+    0 — success
+    1 — input validation error (bad JSON, missing file)
+    2 — state corruption (schema validation failed)
+    3 — business logic error
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+# Ensure parent directory is on the path so `from lib import ...` works
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from lib import state as st
+from lib.schemas import (
+    FailureSnapshot,
+    OverseerStatus,
+    RecoveryConfig,
+    SessionState,
+)
+
+CMD_MAP = {
+    "load_state",
+    "save_state",
+    "init_state",
+    "update_iteration",
+    "record_failure",
+    "record_story_complete",
+    "mark_session_status",
+    "set_phase",
+    "build_recovery_context",
+    "snapshot_working_tree",
+    "restore_working_tree",
+    "get_timeout_override",
+    "set_timeout_override",
+    "load_failure",
+    "load_recovery_config",
+    "load_overseer_status",
+    "handle_recovery",
+    "classify_failure",
+    "check_max_attempts",
+    "overseer_detect_stuck_story",
+    "overseer_detect_spinning",
+    "overseer_detect_timeout_escalation",
+    "overseer_detect_memory_pressure",
+    "overseer_detect_phase_issue",
+    "overseer_run_checks",
+    "overseer_init_status",
+    "overseer_add_alert",
+    "overseer_record_action",
+    "resolve_templates_dir",
+    "resolve_runtime_dir",
+    "detect_project_dir",
+    "detect_project_name",
+    "find_all_projects",
+    "convert_plan_to_prd",
+    "get_disk_free_mb",
+    "get_memory_free_mb",
+    "append_context",
+    "build_context_injection",
+    "audit_tools",
+    "assemble_prompt",
+    "detect_handoff",
+    "apply_handoff",
+    "get_current_agent",
+    "load_constraints",
+    "render_constraints",
+    "get_audit_rules",
+    "validate_constraints",
+}
+
+
+def _read_input(args: argparse.Namespace) -> dict:
+    """Read input JSON from --input argument or stdin."""
+    if args.input == "-":
+        text = sys.stdin.read()
+    elif args.input:
+        text = args.input
+    else:
+        return {}
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as e:
+        print(f"ERROR: invalid JSON input: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Ralph state library CLI")
+    parser.add_argument("command", choices=sorted(CMD_MAP))
+    parser.add_argument("path", nargs="?", default="", help="File or directory path")
+    parser.add_argument("--input", "-i", default="", help="JSON string or - for stdin")
+
+    args = parser.parse_args()
+
+    path = Path(args.path) if args.path else None
+    input_data = _read_input(args)
+
+    try:
+        result = _dispatch(args.command, path, input_data)
+        if result is not None:
+            if isinstance(result, dict) or isinstance(result, list):
+                print(json.dumps(result, indent=2, default=str))
+            else:
+                print(result)
+    except FileNotFoundError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        sys.exit(1)
+    except Exception as e:
+        # Check for Pydantic ValidationError (state corruption)
+        if "ValidationError" in type(e).__name__:
+            print(f"ERROR: state corruption: {e}", file=sys.stderr)
+            sys.exit(2)
+        print(f"ERROR: {e}", file=sys.stderr)
+        sys.exit(3)
+
+
+def _dispatch(command: str, path: Path | None, data: dict) -> object:
+    """Route command to the appropriate function."""
+
+    # State commands
+    if command == "load_state":
+        s = SessionState.from_file(path)
+        return json.loads(s.model_dump_json())
+
+    if command == "save_state":
+        s = SessionState.model_validate(data)
+        s.to_file(path)
+        return {"ok": True}
+
+    if command == "init_state":
+        return json.loads(
+            st.init_state(
+                path,
+                data.get("project_name", ""),
+                data.get("project_dir", ""),
+                data.get("session_name", ""),
+                data.get("tool", "claude"),
+                data.get("max_iterations", 10),
+                Path(data["prd_path"]) if data.get("prd_path") else None,
+            ).model_dump_json()
+        )
+
+    if command == "update_iteration":
+        return json.loads(
+            st.update_iteration(
+                path,
+                data["iteration"],
+                data["exit_code"],
+                data["duration"],
+                data["story_id"],
+                data["story_title"],
+                data.get("pending_ids", []),
+                data.get("session_name", ""),
+                data.get("timeout", 900),
+            ).model_dump_json()
+        )
+
+    if command == "record_failure":
+        snap, state = st.record_failure(
+            path,  # failure_path
+            Path(data["state_path"]),
+            data["story_id"],
+            data.get("story_title", ""),
+            data.get("iteration", 0),
+            data.get("exit_code", 0),
+            data.get("timeout", 900),
+            data.get("duration", 0),
+            data.get("last_output_lines", []),
+            data.get("last_progress_entry", "N/A"),
+            Path(data["progress_path"]) if data.get("progress_path") else None,
+        )
+        return {"snapshot": json.loads(snap.model_dump_json()), "state": json.loads(state.model_dump_json())}
+
+    if command == "record_story_complete":
+        return json.loads(
+            st.record_story_complete(
+                path, data.get("story_id", ""), data.get("exit_code", 0), data.get("duration", 0)
+            ).model_dump_json()
+        )
+
+    if command == "mark_session_status":
+        return json.loads(
+            st.mark_session_status(path, data.get("status", "stopped")).model_dump_json()
+        )
+
+    if command == "set_phase":
+        return json.loads(
+            st.set_phase(
+                path,
+                data.get("phase_num", 0),
+                data.get("total_phases", 0),
+                data.get("phase_title", ""),
+            ).model_dump_json()
+        )
+
+    if command == "build_recovery_context":
+        return st.build_recovery_context(
+            path, Path(data["prd_path"]) if data.get("prd_path") else None
+        )
+
+    if command == "snapshot_working_tree":
+        entry = st.snapshot_working_tree(path, Path(data["project_dir"]), data.get("story_id", ""))
+        if entry:
+            return json.loads(entry.model_dump_json())
+        return None
+
+    if command == "restore_working_tree":
+        ok = st.restore_working_tree(path, Path(data["project_dir"]))
+        return {"restored": ok}
+
+    if command == "get_timeout_override":
+        return st.get_timeout_override(path, data.get("story_id", ""))
+
+    if command == "set_timeout_override":
+        return json.loads(
+            st.set_timeout_override(path, data["story_id"], data["timeout"]).model_dump_json()
+        )
+
+    # Load helpers
+    if command == "load_failure":
+        return json.loads(FailureSnapshot.from_file(path).model_dump_json())
+
+    if command == "load_recovery_config":
+        return json.loads(RecoveryConfig.from_file(path).model_dump_json())
+
+    if command == "load_overseer_status":
+        return json.loads(OverseerStatus.from_file(path).model_dump_json())
+
+    # Recovery
+    from lib.recovery import (
+        classify_failure,
+        check_max_attempts,
+        handle_failure,
+    )
+
+    if command == "handle_recovery":
+        return handle_failure(
+            path,  # failure_path
+            Path(data["state_path"]),
+            Path(data["project_dir"]),
+            Path(data["ralph_dir"]),
+            Path(data["progress_path"]) if data.get("progress_path") else None,
+        )
+
+    if command == "classify_failure":
+        return classify_failure(
+            data.get("exit_code", 0),
+            data.get("output_lines", []),
+        )
+
+    if command == "check_max_attempts":
+        return check_max_attempts(
+            data.get("attempt_number", 1),
+            data.get("max_attempts", 3),
+        )
+
+    # Overseer
+    from lib.overseer import (
+        add_alert,
+        detect_memory_pressure,
+        detect_phase_issue,
+        detect_spinning,
+        detect_stuck_story,
+        detect_timeout_escalation,
+        init_overseer_status,
+        record_action as overseer_record_action,
+    )
+
+    if command == "overseer_detect_stuck_story":
+        state = SessionState.from_file(path)
+        prd = None
+        if data.get("prd_path"):
+            import json as _json
+            prd = _json.loads(Path(data["prd_path"]).read_text(encoding="utf-8"))
+        alert = detect_stuck_story(state, prd,
+                                   max_story_attempts=data.get("max_story_attempts", 4),
+                                   max_timeout_per_story=data.get("max_timeout_per_story", 2))
+        return json.loads(alert.model_dump_json()) if alert else None
+
+    if command == "overseer_detect_spinning":
+        state = SessionState.from_file(path)
+        alert, spin_count = detect_spinning(
+            state,
+            data.get("prev_pending_count", 999),
+            data.get("spin_count", 0),
+            data.get("max_spin_iterations", 3),
+        )
+        return {"alert": json.loads(alert.model_dump_json()) if alert else None, "spin_count": spin_count}
+
+    if command == "overseer_detect_timeout_escalation":
+        state = SessionState.from_file(path)
+        alert = detect_timeout_escalation(state)
+        return json.loads(alert.model_dump_json()) if alert else None
+
+    if command == "overseer_detect_memory_pressure":
+        alert, free_mb = detect_memory_pressure()
+        return {"alert": json.loads(alert.model_dump_json()) if alert else None, "free_mb": free_mb}
+
+    if command == "overseer_detect_phase_issue":
+        state = SessionState.from_file(path)
+        manifest = None
+        if data.get("manifest_path"):
+            import json as _json
+            manifest = _json.loads(Path(data["manifest_path"]).read_text(encoding="utf-8"))
+        alert = detect_phase_issue(state, manifest)
+        return json.loads(alert.model_dump_json()) if alert else None
+
+    if command == "overseer_run_checks":
+        state = SessionState.from_file(path)
+        prd = None
+        if data.get("prd_path"):
+            import json as _json
+            prd = _json.loads(Path(data["prd_path"]).read_text(encoding="utf-8"))
+
+        alerts = []
+
+        alert = detect_stuck_story(
+            state, prd,
+            max_story_attempts=data.get("max_story_attempts", 4),
+            max_timeout_per_story=data.get("max_timeout_per_story", 2),
+        )
+        if alert:
+            alerts.append(alert)
+
+        alert = detect_timeout_escalation(state)
+        if alert:
+            alerts.append(alert)
+
+        alert, free_mb = detect_memory_pressure()
+        if alert:
+            alerts.append(alert)
+
+        return {
+            "alerts": [json.loads(a.model_dump_json()) for a in alerts],
+            "alert_count": len(alerts),
+            "free_mb": free_mb,
+        }
+
+    if command == "overseer_init_status":
+        return json.loads(
+            init_overseer_status(
+                path, data["project"], data.get("auto_heal", False)
+            ).model_dump_json()
+        )
+
+    if command == "overseer_add_alert":
+        from lib.schemas import AlertEntry
+        alert = AlertEntry(**data)
+        return json.loads(add_alert(path, alert).model_dump_json())
+
+    if command == "overseer_record_action":
+        return json.loads(
+            overseer_record_action(path, data["action_type"], data["target"], data["detail"]).model_dump_json()
+        )
+
+    # Project resolution
+    from lib.project import (
+        convert_plan_to_prd,
+        detect_project_dir,
+        detect_project_name,
+        find_all_projects,
+        resolve_runtime_dir,
+        resolve_templates_dir,
+    )
+
+    if command == "resolve_templates_dir":
+        return str(resolve_templates_dir(path))
+
+    if command == "resolve_runtime_dir":
+        return str(resolve_runtime_dir(path))
+
+    if command == "detect_project_dir":
+        templates = Path(data.get("templates_dir", ""))
+        project = detect_project_dir(templates, path)
+        return str(project) if project else None
+
+    if command == "detect_project_name":
+        return detect_project_name(path)
+
+    if command == "find_all_projects":
+        return [str(p) for p in find_all_projects(path)]
+
+    if command == "convert_plan_to_prd":
+        result = convert_plan_to_prd(
+            path,
+            data.get("phase_num", 1),
+            data.get("total_phases", 1),
+            data.get("project_name", ""),
+        )
+        return result
+
+    # Health
+    from lib.health import get_disk_free_mb, get_memory_free_mb
+
+    if command == "get_disk_free_mb":
+        return get_disk_free_mb(path)
+
+    if command == "get_memory_free_mb":
+        return get_memory_free_mb()
+
+    # Context history
+    from lib.context_history import append_context_entry, build_context_injection
+
+    if command == "append_context":
+        history_path = append_context_entry(
+            path,
+            Path(data.get("project_dir", "")) if data.get("project_dir") else Path("."),
+            data.get("iteration", 0),
+            data.get("story_id", ""),
+            data.get("story_title", ""),
+            data.get("exit_code", 0),
+            data.get("output", ""),
+            data.get("duration_seconds", 0),
+        )
+        return {"history_file": str(history_path)}
+
+    if command == "build_context_injection":
+        return build_context_injection(
+            path, data.get("max_entries", 3)
+        )
+
+    # Tool audit
+    from lib.tool_audit import (
+        audit_log,
+        parse_tool_calls,
+        validate_tool_calls,
+    )
+
+    if command == "audit_tools":
+        calls = parse_tool_calls(data.get("output", ""))
+        errors = validate_tool_calls(calls)
+        audit_path = audit_log(
+            path, data.get("iteration", 0), calls, errors
+        )
+        return {
+            "audit_file": str(audit_path),
+            "calls_found": len(calls),
+            "errors": len(errors),
+            "blocked": any(e.severity == "block" for e in errors),
+        }
+
+    # Prompt assembly
+    from lib.prompt_assembly import assemble_prompt
+
+    if command == "assemble_prompt":
+        prompt = assemble_prompt(
+            Path(data.get("templates_dir", str(path))),
+            path,
+            Path(data.get("project_dir", ".")),
+            data.get("workspace_root", ""),
+            agent=data.get("agent", "coding"),
+        )
+        return prompt
+
+    # Handoff
+    from lib.handoff import (
+        apply_handoff,
+        detect_handoff,
+        get_current_agent,
+        validate_handoff,
+    )
+
+    if command == "detect_handoff":
+        request = detect_handoff(data.get("output", ""))
+        if request is None:
+            return None
+        valid, error = validate_handoff(request, data.get("current_agent", "coding"))
+        return {
+            "handoff": request.to_dict(),
+            "valid": valid,
+            "error": error,
+        }
+
+    if command == "apply_handoff":
+        state = apply_handoff(
+            path,
+            detect_handoff(data.get("output", "")) if data.get("output") else None,
+            data.get("current_agent", "coding"),
+        )
+        return json.loads(state.model_dump_json())
+
+    if command == "get_current_agent":
+        return get_current_agent(path)
+
+    # Constraints
+    from lib.constraints import (
+        discover_constraints_path,
+        filter_by_agent,
+        get_audit_rules,
+        load_constraints,
+        render_constraint_markdown,
+        validate_constraints,
+    )
+
+    if command == "load_constraints":
+        constraints_path = discover_constraints_path(path)
+        if not constraints_path:
+            return {"error": "constraints.yaml not found"}
+        config = load_constraints(constraints_path)
+        return json.loads(config.model_dump_json())
+
+    if command == "render_constraints":
+        constraints_path = discover_constraints_path(path)
+        if not constraints_path:
+            return {"error": "constraints.yaml not found"}
+        config = load_constraints(constraints_path)
+        agent = data.get("agent", "coding")
+        agent_constraints = filter_by_agent(config.constraints, agent)
+        return {
+            "markdown": render_constraint_markdown(agent_constraints, title="Agent Rules"),
+            "count": len(agent_constraints),
+            "critical_count": sum(1 for c in agent_constraints if c.critical),
+        }
+
+    if command == "get_audit_rules":
+        constraints_path = discover_constraints_path(path)
+        if not constraints_path:
+            return {"error": "constraints.yaml not found"}
+        config = load_constraints(constraints_path)
+        rules = get_audit_rules(config)
+        return {
+            "rules": [json.loads(r.model_dump_json()) for r in rules],
+            "count": len(rules),
+        }
+
+    if command == "validate_constraints":
+        constraints_path = discover_constraints_path(path)
+        if not constraints_path:
+            return {"error": "constraints.yaml not found", "warnings": []}
+        config = load_constraints(constraints_path)
+        warnings = validate_constraints(config)
+        return {"valid": len(warnings) == 0, "warnings": warnings}
+
+    raise ValueError(f"Unknown command: {command}")
+
+
+if __name__ == "__main__":
+    main()

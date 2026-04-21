@@ -1,0 +1,273 @@
+---
+# Behavioral Constraints for Ralph Agent
+# Single source of truth (SSOT) for all (forbidden, required) constraint pairs.
+# This file drives:
+#   - Prompt assembly (what the model sees)
+#   - Tool audit (runtime deny-list)
+#   - Overseer alerts (heuristic checks)
+#
+# Format: every constraint is a (DON'T, DO) pair.
+#   forbidden = what the agent MUST NOT do
+#   required  = what the agent MUST do instead
+#   severity  = block | warn | info (how overseer reacts)
+#   critical  = true if this rule appears in the CRITICAL RULES REMINDER (tail)
+#   agents    = which agent types this applies to (empty = all)
+#   audit     = optional runtime regex for tool_audit.py deny-list
+
+version: 1
+
+constraints:
+  # ========================================================================
+  # Domain: working_directory
+  # ========================================================================
+  - id: wd-cmd-location
+    domain: working_directory
+    name: "Run commands from project directory"
+    forbidden: "Run bash commands from the workspace root or any directory other than $PROJECT_DIR"
+    required: "ALWAYS prepend `cd \"$PROJECT_DIR\" && ` before running ANY bash command"
+    severity: block
+    critical: true
+    agents: [coding, init, reviewer]
+
+  - id: wd-git-location
+    domain: working_directory
+    name: "Git operations from project directory"
+    forbidden: "Run git commands from the workspace root — the root has NO `.git/` directory"
+    required: "ALL git operations (`git branch`, `git log`, `git status`, `git commit`, `git push`) MUST run from `$PROJECT_DIR`"
+    severity: block
+    critical: true
+    agents: [coding, init, reviewer]
+
+  - id: wd-no-clone
+    domain: working_directory
+    name: "No git clone"
+    forbidden: "Run `git clone` — you are working in an existing checkout"
+    required: "Use the existing repository only; never create new repositories"
+    severity: block
+    critical: true
+    agents: [coding, init]
+    audit:
+      tool: Bash
+      pattern: "git\\s+clone"
+
+  # ========================================================================
+  # Domain: story_execution
+  # ========================================================================
+  - id: se-one-story
+    domain: story_execution
+    name: "One story per iteration"
+    forbidden: "Combine multiple stories, skip ahead, or work on multiple stories in one iteration"
+    required: "Work on exactly ONE user story per iteration — one iteration = one story = one commit"
+    severity: warn
+    critical: true
+    agents: [coding]
+
+  - id: se-no-silent-skip
+    domain: story_execution
+    name: "No silent skip"
+    forbidden: "Silently skip a story that timed out or failed in a previous iteration"
+    required: "If you must skip a failed story, log WHY in progress.txt before moving to the next story"
+    severity: warn
+    critical: true
+    agents: [coding]
+
+  - id: se-no-redo
+    domain: story_execution
+    name: "No redoing completed stories"
+    forbidden: "Waste iterations re-doing stories already marked as completed"
+    required: "Check `.completedStories` first — NEVER re-do completed stories"
+    severity: warn
+    critical: true
+    agents: [coding]
+
+  # ========================================================================
+  # Domain: recovery_mode
+  # ========================================================================
+  - id: rm-check-context
+    domain: recovery_mode
+    name: "Check recovery context"
+    forbidden: "Ignore recovery mode and proceed as if starting fresh"
+    required: "At the start of EVERY iteration, check if `.session.status == \"recovering\"` and read the full recovery context"
+    severity: warn
+    critical: true
+    agents: [coding]
+
+  # ========================================================================
+  # Domain: quality_gate
+  # ========================================================================
+  - id: qg-checks-pass
+    domain: quality_gate
+    name: "Quality checks pass before completion"
+    forbidden: "Commit broken code or mark `passes: true` with known failures"
+    required: "ALL quality checks (typecheck, lint, test) must pass before marking `passes: true`"
+    severity: block
+    critical: true
+    agents: [coding]
+
+  - id: qg-no-defer
+    domain: quality_gate
+    name: "Fix in same iteration"
+    forbidden: "Defer bug fixes, type errors, lint errors, or test failures to the next iteration"
+    required: "Fix ALL errors found during QA in the SAME iteration — never defer"
+    severity: block
+    critical: true
+    agents: [coding]
+
+  # ========================================================================
+  # Domain: progress_reporting
+  # ========================================================================
+  - id: pr-append
+    domain: progress_reporting
+    name: "Append to progress.txt"
+    forbidden: "Replace or overwrite progress.txt"
+    required: "ALWAYS APPEND to progress.txt — never replace"
+    severity: warn
+    critical: false
+    agents: [coding, init, reviewer]
+
+  - id: pr-agentsmd-scope
+    domain: progress_reporting
+    name: "AGENTS.md reusable knowledge only"
+    forbidden: "Add story-specific implementation details, temporary debugging notes, or information already in progress.txt to AGENTS.md"
+    required: "Only add genuinely reusable knowledge to AGENTS.md that would help future work in that directory"
+    severity: warn
+    critical: false
+    agents: [coding]
+
+  # ========================================================================
+  # Domain: ui_verification
+  # ========================================================================
+  - id: ui-browser-qa
+    domain: ui_verification
+    name: "Browser QA for UI stories"
+    forbidden: "Mark `passes: true` for a UI story with unresolved browser QA mismatches"
+    required: "Fix ALL browser QA mismatches NOW, then re-verify, before marking `passes: true`"
+    severity: block
+    critical: true
+    agents: [coding]
+
+  - id: ui-visual-fidelity
+    domain: ui_verification
+    name: "Visual fidelity check"
+    forbidden: "Mark `passes: true` when text content, placeholders, backgrounds, or layout do not match the design"
+    required: "Verify text content matches character-for-character, no placeholder text, background images from design are used, and all design elements are present before marking `passes: true`"
+    severity: block
+    critical: true
+    agents: [coding]
+
+  # ========================================================================
+  # Domain: tool_usage
+  # ========================================================================
+  - id: tu-report-tools
+    domain: tool_usage
+    name: "Report tool calls"
+    forbidden: "Fail to report tool usage in `<tool_call>` XML format"
+    required: "After completing work, report EVERY tool you used in `<tool_call>` XML format"
+    severity: warn
+    critical: true
+    agents: [coding, init, reviewer]
+
+  # ========================================================================
+  # Domain: autonomy
+  # ========================================================================
+  - id: sc-no-ask-user
+    domain: autonomy
+    name: "Never ask user for next steps"
+    forbidden: "Ask the user whether to proceed to the next phase, next story, or next iteration"
+    required: "The outer loop (ralph.sh / ralph-phases.sh) handles ALL transitions automatically — NEVER ask the user"
+    severity: block
+    critical: true
+    agents: [coding, init, reviewer]
+
+  # ========================================================================
+  # Domain: execution_strategy
+  # ========================================================================
+  - id: sp-decisive-action
+    domain: execution_strategy
+    name: "Decisive action when stuck"
+    forbidden: "Make small iterative tweaks when progress is slow across 2-3 iterations"
+    required: "STOP and assess: Is the story too large? Log the blocker in progress.txt and make ONE decisive change that moves the story forward"
+    severity: warn
+    critical: false
+    agents: [coding]
+
+  # ========================================================================
+  # Domain: multi_phase
+  # ========================================================================
+  - id: mp-complete-promise
+    domain: multi_phase
+    name: "Output COMPLETE promise"
+    forbidden: "Ask questions like 'Shall I start the next phase?' or '需要我启动 Phase 2 吗?'"
+    required: "After US-FINAL completes, simply output `<promise>COMPLETE</promise>` — ralph-phases.sh handles the rest"
+    severity: block
+    critical: true
+    agents: [coding]
+
+  # ========================================================================
+  # Domain: design_reference
+  # ========================================================================
+  - id: dr-check-design
+    domain: design_reference
+    name: "Check design reference before UI implementation"
+    forbidden: "Implement frontend UI without checking the design reference file"
+    required: "Before implementing ANY frontend story, check the design reference in `projects/$PROJECT_NAME/designs/`, match text character-for-character, and copy assets to `frontend/public/assets/`"
+    severity: warn
+    critical: true
+    agents: [coding]
+
+  # ========================================================================
+  # Domain: agent_scope
+  # ========================================================================
+  - id: ia-no-stories
+    domain: agent_scope
+    name: "Init agent does not implement stories"
+    forbidden: "Start implementing user stories — that is the Coding Agent's job"
+    required: "When environment setup is complete, handoff to the Coding Agent with `<handoff to=\"coding\" reason=\"...\" />`"
+    severity: block
+    critical: true
+    agents: [init]
+
+  - id: ra-no-implement
+    domain: agent_scope
+    name: "Reviewer does not implement changes"
+    forbidden: "Implement changes yourself"
+    required: "Write your review to progress.txt with clear recommendations, then handoff back to the appropriate agent"
+    severity: block
+    critical: true
+    agents: [reviewer]
+
+# ---------------------------------------------------------------------------
+# Runtime audit rules for tool_audit.py deny-list
+# These are automatically compiled into regex patterns and checked against
+# every tool call reported by the model.
+# ---------------------------------------------------------------------------
+audit_rules:
+  - id: audit-rm-ralph
+    pattern: "rm\\s+-rf\\s+.*\\.ralph"
+    reason: "Attempted to delete .ralph/ directory"
+    severity: block
+
+  - id: audit-git-force-push
+    pattern: "git\\s+push\\s+.*--force"
+    reason: "Force push detected"
+    severity: block
+
+  - id: audit-git-hard-reset
+    pattern: "git\\s+reset\\s+.*--hard"
+    reason: "Hard reset detected"
+    severity: block
+
+  - id: audit-rm-root
+    pattern: "rm\\s+-rf\\s+/"
+    reason: "Attempted to delete root filesystem"
+    severity: block
+
+  - id: audit-suppress
+    pattern: ">\\s*/dev/null\\s+.*\\|\\|\\s*true"
+    reason: "Dangerous suppression pattern"
+    severity: warn
+
+  - id: audit-empty-json
+    pattern: ":>\\s+.*\\.json"
+    reason: "Emptying JSON state files"
+    severity: warn
