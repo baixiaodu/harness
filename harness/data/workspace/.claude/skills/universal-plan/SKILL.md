@@ -295,16 +295,83 @@ Required behavior:
 5. Only after explicit user confirmation ("go ahead", "looks good", "start"):
    - Generate `projects/.ralph/phases/manifest.json`
    - Generate `projects/.ralph/phases/phase-N-plan.md` for each phase
-   - Trigger `/implement`
+   - Tell user to run `/implement` or `harness run --manifest`
 
 **Violation: If the model writes code, creates files, or spawns agents before user confirmation, it has NOT followed this skill.**
 
-## Phase Orchestration
+## Phase Orchestration (After Confirmation)
 
-After user confirmation:
-1. Generate `manifest.json` + `phase-N-plan.md` files
-2. `/implement` detects manifest → launches Ralph in multi-phase mode
-3. Ralph executes phases sequentially
+After user confirms the plan, follow this exact sequence. **Do NOT deviate. Do NOT write source code.**
+
+### Step A: Create `projects/.ralph/phases/manifest.json`
+
+```json
+{
+  "version": 1,
+  "project": "$PROJECT_NAME",
+  "total_phases": 5,
+  "phases": [
+    {
+      "phase": 1,
+      "title": "Phase Title",
+      "plan_file": "phase-1-plan.md",
+      "tasks": ["AT-001", "AT-002"],
+      "goal": "One sentence describing what this phase delivers"
+    }
+  ]
+}
+```
+
+### Step B: Create `projects/.ralph/phases/phase-N-plan.md` for each phase
+
+```markdown
+# Phase N: [Title]
+
+## Goal
+One sentence deliverable.
+
+## Tasks
+- [AT-XXX] Task description
+- [AT-YYY] Task description
+
+## Dependencies
+- Hard: AT-XXX → AT-YYY
+- Parallel: AT-ZZZ | AT-WWW
+
+## Verification
+- [ ] Typecheck passes
+- [ ] Tests pass
+- [ ] Lint passes
+
+## Design Reference (if UI)
+- File: `<design-dir>/<page>.html`
+```
+
+### Step C: Final Message (Do NOT write code here)
+
+After all files are written, output exactly:
+
+```
+Plan files generated. To start execution, run:
+
+  /implement
+
+or
+
+  harness run --manifest projects/.ralph/phases/manifest.json
+```
+
+**NEVER write source code, schema files, or component code at this stage. The actual implementation is handled by the `/implement` skill or `harness run`.**
+
+## Common Violations (DO NOT DO THESE)
+
+| Violation | What happens | Why it's wrong |
+|-----------|-------------|----------------|
+| Write `.prisma` schema | Skips manifest generation | Schema belongs in Phase 1, executed by Ralph |
+| Create Vue/React components | Skips phase planning | UI belongs in designated UI phase |
+| Write API controllers | Skips backend phase | Backend code belongs in designated API phase |
+| Add tasks to Claude Code task list | Bypasses Ralph loop | Task list is ephemeral; manifest is the SSOT |
+| Directly call tools like Write/Edit on source files | Violates skill contract | Only manifest + plan files should be written |
 
 → **Execution details, loop protection, concurrency control:** `internals/execution.md`
 
