@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 from harness.commands import (
     register_audit,
@@ -21,7 +22,21 @@ from harness.commands import (
 )
 
 
-VERSION = "0.1.0"
+def _get_version() -> str:
+    """Read version from pyproject.toml to avoid hard-coded drift."""
+    try:
+        project_root = Path(__file__).parent.parent
+        pyproject = project_root / "pyproject.toml"
+        if pyproject.exists():
+            for line in pyproject.read_text(encoding="utf-8").splitlines():
+                if line.startswith("version"):
+                    return line.split("=")[-1].strip().strip('"')
+    except Exception:
+        pass
+    return "0.1.2"
+
+
+VERSION = _get_version()
 
 
 def build_parser() -> argparse.ArgumentParser:
