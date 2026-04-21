@@ -9,6 +9,11 @@ from pathlib import Path
 
 from harness.colors import error, info, ok, warn
 from harness.discovery import find_workspace
+from harness.skill_manager import (
+    backup_conflicting_skills,
+    detect_conflicts,
+    format_conflict_report,
+)
 
 
 def _get_builtin_template() -> Path:
@@ -83,6 +88,18 @@ def handle_init(args: argparse.Namespace) -> int:
     print()
     print(ok(f"Harness workspace initialized at {target}"))
     print()
+
+    # --- Skill conflict detection ---
+    print(info("Checking for skill conflicts with user-level skills..."))
+    conflict_report = detect_conflicts(target)
+    if conflict_report.conflicts:
+        print(warn(f"Found {len(conflict_report.conflicts)} conflicting user-level skill(s)."))
+        print(info("Auto-backing up conflicting skills to ~/.claude/skills/.harness-backup/"))
+        conflict_report = backup_conflicting_skills(conflict_report)
+        print(format_conflict_report(conflict_report))
+    else:
+        print(ok("No skill conflicts detected."))
+
     print("Next steps:")
     print(f"  cd {target}")
     print(f"  harness new my-app        # Create a new project")
