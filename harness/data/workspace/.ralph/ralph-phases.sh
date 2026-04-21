@@ -15,7 +15,10 @@ source "$SCRIPT_DIR/lib/resolve.sh"
 RALPH_TEMPLATES_DIR="$(_ralph_resolve_templates "$SCRIPT_DIR")"
 
 # Runtime directory = wherever prd.json lives (project-specific .ralph/)
-if [ -f "$SCRIPT_DIR/prd.json" ] && [ "$SCRIPT_DIR" != "$RALPH_TEMPLATES_DIR" ]; then
+# Respect RALPH_RUNTIME_DIR if already set by the orchestrator.
+if [ -n "${RALPH_RUNTIME_DIR:-}" ]; then
+  : # keep orchestrator-provided value
+elif [ -f "$SCRIPT_DIR/prd.json" ] && [ "$SCRIPT_DIR" != "$RALPH_TEMPLATES_DIR" ]; then
   RALPH_RUNTIME_DIR="$SCRIPT_DIR"
 else
   RALPH_RUNTIME_DIR="$SCRIPT_DIR"
@@ -23,12 +26,48 @@ fi
 
 export RALPH_TEMPLATES_DIR RALPH_RUNTIME_DIR
 
-MANIFEST="$RALPH_TEMPLATES_DIR/phases/manifest.json"
+# Parse arguments
+TOOL="claude"
+MAX_ITERATIONS=10
+MANIFEST=""
+
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --tool)
+      TOOL="$2"
+      shift 2
+      ;;
+    --manifest)
+      MANIFEST="$2"
+      shift 2
+      ;;
+    *)
+      if [[ "$1" =~ ^[0-9]+$ ]]; then
+        MAX_ITERATIONS="$1"
+      fi
+      shift
+      ;;
+  esac
+done
+
+# Fallback to env var or hardcoded default if --manifest was not provided
+if [ -z "$MANIFEST" ]; then
+  MANIFEST="${MANIFEST_FILE:-$RALPH_TEMPLATES_DIR/phases/manifest.json}"
+fi
+
 PRD_FILE="$RALPH_RUNTIME_DIR/prd.json"
 PROGRESS_FILE="$RALPH_RUNTIME_DIR/progress.txt"
 STATE_FILE="$RALPH_RUNTIME_DIR/session-state.json"
 OVERSEER_PID=""
-PROJECT_NAME="$(basename "$(dirname "$(dirname "$RALPH_RUNTIME_DIR")")")"
+
+# Derive project name: prefer env var, then parent of RALPH_RUNTIME_DIR (which is the project dir)
+if [ -n "${PROJECT_NAME:-}" ]; then
+  : # already set by orchestrator
+elif [ -n "${PROJECT_DIR:-}" ]; then
+  PROJECT_NAME="$(basename "$PROJECT_DIR")"
+else
+  PROJECT_NAME="$(basename "$(dirname "$RALPH_RUNTIME_DIR")")"
+fi
 export PROJECT_NAME
 
 # Source state management from templates
@@ -44,9 +83,10 @@ fi
 
 launch_overseer() {
   local project_dir
-  project_dir="$(dirname "$(dirname "$RALPH_RUNTIME_DIR")")"
+  # RALPH_RUNTIME_DIR is the project's .ralph/ directory; its parent IS the project dir.
+  project_dir="${PROJECT_DIR:-$(dirname "$RALPH_RUNTIME_DIR")}"
   local project_name
-  project_name=$(basename "$project_dir")
+  project_name="${PROJECT_NAME:-$(basename "$project_dir")}"
 
   # If project_name is "workspace" (we're at workspace/.ralph/), derive from PRD or manifest
   if [ "$project_name" = "workspace" ]; then
@@ -102,8 +142,12 @@ trap cleanup_overseer EXIT INT TERM
 
 # --- Pre-flight ---
 
-TOTAL_PHASES=$(jq '.totalPhases' "$MANIFEST" 2>/dev/null || echo "0")
+# Normalize manifest fields: support both camelCase (ralph-phases native)
+# and snake_case (legacy universal-plan output).
+TOTAL_PHASES=$(jq '(.totalPhases // .total_phases // 0)' "$MANIFEST" 2>/dev/null || echo "0")
+PLAN_TITLE=$(jq -r '(.planTitle // .plan_title // "Untitled Plan")' "$MANIFEST" 2>/dev/null || echo "Untitled Plan")
 echo "=== Multi-phase Ralph Runner ==="
+echo "Plan: $PLAN_TITLE"
 echo "Total phases: $TOTAL_PHASES"
 
 # Start the overseer
@@ -118,35 +162,46 @@ if [ "$LAST_COMPLETED" -gt 0 ]; then
 fi
 
 # --- Generate initial ROADMAP.md (before first phase runs) ---
-
-ROADMAP_DIR="$(dirname "$(dirname "$MANIFEST")")"
+# ROADMAP lives in the project root, not inside .ralph/
+ROADMAP_DIR="${PROJECT_DIR:-$(dirname "$RALPH_RUNTIME_DIR")}"
 TMP_ROADMAP="${ROADMAP_DIR}/ROADMAP.md.tmp"
 if [ -d "$ROADMAP_DIR" ]; then
   jq -r --arg project "$PROJECT_NAME" \
         --argjson last_completed "$(jq '.lastCompletedPhase // 0' "$MANIFEST")" \
         --argjson current_phase "$(jq '.currentPhase // 1' "$MANIFEST")" '
-    "# Roadmap — \(.planTitle)\n\n" +
+    def phase_num: .number // .phase // 0;
+    def phase_branch: .branchName // .branch_name // "agent/untitled";
+    "# Roadmap — \(.planTitle // .plan_title // "Untitled")\n\n" +
     "## Overview\n\n" +
     "| Field | Value |\n|-------|-------|\n" +
     "| Project | \($project) |\n" +
-    "| Total Phases | \(.totalPhases) |\n" +
+    "| Total Phases | \(.totalPhases // .total_phases // 0) |\n" +
     "| Execution | Ralph autonomous agent loop (tmux-based) |\n" +
     "| Strategy | Phase-by-phase sequential, each phase = independent feature branch |\n\n" +
     "## Phase Status\n\n" +
     "| # | Title | Branch | Status | Stories |\n" +
     "|---|-------|--------|--------|---------|\n" +
     (.phases | map(
-      if .number <= $last_completed then
-        "| \(.number) | \(.title) | `\(.branchName)` | Done | — |"
-      elif .number == $current_phase then
-        "| \(.number) | \(.title) | `\(.branchName)` | In Progress | — |"
+      if phase_num <= $last_completed then
+        "| \(phase_num) | \(.title // "Untitled") | `\(phase_branch)` | Done | — |"
+      elif phase_num == $current_phase then
+        "| \(phase_num) | \(.title // "Untitled") | `\(phase_branch)` | In Progress | — |"
       else
-        "| \(.number) | \(.title) | `\(.branchName)` | Pending | — |"
+        "| \(phase_num) | \(.title // "Untitled") | `\(phase_branch)` | Pending | — |"
       end
     ) | join("\n")) +
     "\n\n*Auto-generated by ralph-phases.sh — do not edit manually.*\n"
   ' "$MANIFEST" > "$TMP_ROADMAP" && mv "$TMP_ROADMAP" "${ROADMAP_DIR}/ROADMAP.md"
   echo "  [roadmap] Generated initial ROADMAP.md in project root"
+fi
+
+# Ensure phases directory exists before writing phase files
+mkdir -p "$RALPH_RUNTIME_DIR/phases"
+
+# Initialize session state if it doesn't exist yet
+if [ ! -f "$STATE_FILE" ]; then
+  SESSION_NAME="ralph-${PROJECT_NAME}"
+  state_init "$STATE_FILE" "$PROJECT_NAME" "${PROJECT_DIR:-$RALPH_RUNTIME_DIR}" "$SESSION_NAME" "$TOOL" "$MAX_ITERATIONS"
 fi
 
 # Use while-loop so dynamically added sub-phases (from auto-split) are visited
@@ -178,6 +233,7 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
       echo "  [phase-$PHASE_NUM] Generated prd.json: $STORY_COUNT stories"
     else
       echo "  [phase-$PHASE_NUM] WARNING: No stories extracted from plan — skipping"
+      PHASE_NUM=$((PHASE_NUM + 1))
       continue
     fi
   elif [ -f "$PHASE_PRD" ]; then
@@ -192,11 +248,12 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
     # silently skip. The skeleton has 0 stories, so Ralph will COMPLETE
     # immediately — the implement skill must regenerate a proper PRD.
     if [ -f "$MANIFEST" ]; then
-      M_PHASE=$(jq --arg n "$PHASE_NUM" '.phases[] | select(.number == ($n|tonumber))' "$MANIFEST" 2>/dev/null || echo "")
+      # Support both .number (canonical) and .phase (legacy universal-plan)
+      M_PHASE=$(jq --arg n "$PHASE_NUM" '.phases[] | select((.number // .phase) == ($n|tonumber))' "$MANIFEST" 2>/dev/null || echo "")
       if [ -n "$M_PHASE" ]; then
         M_TITLE=$(echo "$M_PHASE" | jq -r '.title // "Phase '"$PHASE_NUM"'"')
-        M_BRANCH=$(echo "$M_PHASE" | jq -r '.branchName // "agent/'"$PROJECT_NAME"'"')
-        M_DESC=$(echo "$M_PHASE" | jq -r '.description // ""')
+        M_BRANCH=$(echo "$M_PHASE" | jq -r '.branchName // .branch_name // "agent/'"$PROJECT_NAME"'"')
+        M_DESC=$(echo "$M_PHASE" | jq -r '.description // .goal // ""')
 
         echo "  [recovery] Generating skeleton prd.json from manifest for phase $PHASE_NUM"
         jq -n --arg title "$M_TITLE" \
@@ -234,9 +291,11 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
         # Fall through to the phase execution block below
       else
         echo "  [recovery] No manifest entry for phase $PHASE_NUM — skipping"
+        PHASE_NUM=$((PHASE_NUM + 1))
         continue
       fi
     else
+      PHASE_NUM=$((PHASE_NUM + 1))
       continue
     fi
   fi
@@ -404,29 +463,31 @@ PHASE_EOF
     echo "  [manifest] Phase $PHASE_NUM marked complete — advancing to phase $((PHASE_NUM + 1))"
 
     # Auto-generate ROADMAP.md in project root (survives session death, human-readable status)
-    ROADMAP_DIR="$(dirname "$(dirname "$MANIFEST")")"
+    ROADMAP_DIR="${PROJECT_DIR:-$(dirname "$RALPH_RUNTIME_DIR")}"
     if [ -d "$ROADMAP_DIR" ] && [ -f "$MANIFEST" ]; then
       TMP_ROADMAP="${ROADMAP_DIR}/ROADMAP.md.tmp"
       jq -r --arg project "$PROJECT_NAME" \
             --argjson last_completed "$(jq '.lastCompletedPhase // 0' "$MANIFEST")" \
             --argjson current_phase "$(jq '.currentPhase // 1' "$MANIFEST")" '
-        "# Roadmap — \(.planTitle)\n\n" +
+        def phase_num: .number // .phase // 0;
+        def phase_branch: .branchName // .branch_name // "agent/untitled";
+        "# Roadmap — \(.planTitle // .plan_title // "Untitled")\n\n" +
         "## Overview\n\n" +
         "| Field | Value |\n|-------|-------|\n" +
         "| Project | \($project) |\n" +
-        "| Total Phases | \(.totalPhases) |\n" +
+        "| Total Phases | \(.totalPhases // .total_phases // 0) |\n" +
         "| Execution | Ralph autonomous agent loop (tmux-based) |\n" +
         "| Strategy | Phase-by-phase sequential, each phase = independent feature branch |\n\n" +
         "## Phase Status\n\n" +
         "| # | Title | Branch | Status | Stories |\n" +
         "|---|-------|--------|--------|---------|\n" +
         (.phases | map(
-          if .number <= $last_completed then
-            "| \(.number) | \(.title) | `\(.branchName)` | Done | — |"
-          elif .number == $current_phase then
-            "| \(.number) | \(.title) | `\(.branchName)` | In Progress | — |"
+          if phase_num <= $last_completed then
+            "| \(phase_num) | \(.title // "Untitled") | `\(phase_branch)` | Done | — |"
+          elif phase_num == $current_phase then
+            "| \(phase_num) | \(.title // "Untitled") | `\(phase_branch)` | In Progress | — |"
           else
-            "| \(.number) | \(.title) | `\(.branchName)` | Pending | — |"
+            "| \(phase_num) | \(.title // "Untitled") | `\(phase_branch)` | Pending | — |"
           end
         ) | join("\n")) +
         "\n\n*Auto-generated by ralph-phases.sh — do not edit manually.*\n"

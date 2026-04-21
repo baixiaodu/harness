@@ -22,13 +22,18 @@ def run_ralph(
     no_overseer: bool = False,
 ) -> int:
     """Execute ralph.sh with proper environment variables."""
+    # Runtime state belongs in the project's .ralph/, not the templates dir.
+    # If the project doesn't have a .ralph/ yet, fall back to templates (legacy).
+    project_ralph = project_dir / ".ralph"
+    actual_runtime = project_ralph if project_ralph.exists() else runtime_dir
+
     workspace_root = find_workspace_root(runtime_dir)
     if workspace_root is None:
         workspace_root = project_dir
 
     env = os.environ.copy()
     env["RALPH_TEMPLATES_DIR"] = str(templates_dir)
-    env["RALPH_RUNTIME_DIR"] = str(runtime_dir)
+    env["RALPH_RUNTIME_DIR"] = str(actual_runtime)
     env["PROJECT_DIR"] = str(project_dir)
     env["WORKSPACE_ROOT"] = str(workspace_root)
     env["TOOL"] = tool
@@ -39,16 +44,17 @@ def run_ralph(
         print(f"error: ralph.sh not found in {templates_dir}", file=sys.stderr)
         return 1
 
-    cmd: list[str] = ["bash", str(ralph_sh)]
+    cmd: list[str] = ["bash", str(ralph_sh), "--tool", tool]
     if manifest:
-        cmd.extend(["--manifest", str(manifest)])
-    else:
-        cmd.extend(["--tool", tool])
-        if phase is not None:
-            cmd.extend(["--phase", str(phase)])
-        if no_overseer:
-            cmd.append("--no-overseer")
-        cmd.append(str(max_iter))
+        # Manifest path must be absolute — subprocess cwd is project_dir,
+        # so relative paths would resolve incorrectly.
+        manifest_abs = manifest.resolve()
+        cmd.extend(["--manifest", str(manifest_abs)])
+    if phase is not None:
+        cmd.extend(["--phase", str(phase)])
+    if no_overseer:
+        cmd.append("--no-overseer")
+    cmd.append(str(max_iter))
 
     sys.stdout.flush()
     sys.stderr.flush()

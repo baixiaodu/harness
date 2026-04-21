@@ -309,14 +309,15 @@ After user confirms the plan, follow this exact sequence. **Do NOT deviate. Do N
 {
   "version": 1,
   "project": "$PROJECT_NAME",
-  "total_phases": 5,
+  "totalPhases": 5,
   "phases": [
     {
-      "phase": 1,
+      "number": 1,
       "title": "Phase Title",
-      "plan_file": "phase-1-plan.md",
+      "planFile": "phase-1-plan.md",
       "tasks": ["AT-001", "AT-002"],
-      "goal": "One sentence describing what this phase delivers"
+      "branchName": "agent/$PROJECT_NAME",
+      "description": "One sentence describing what this phase delivers"
     }
   ]
 }

@@ -50,9 +50,12 @@ source "$SCRIPT_DIR/lib/resolve.sh" || { echo "ERROR: resolve.sh missing"; exit 
 RALPH_TEMPLATES_DIR="$(_ralph_resolve_templates "$SCRIPT_DIR")"
 
 # Step 2: Runtime directory = wherever prd.json lives (project-specific .ralph/)
-# If this script was invoked from a project's .ralph/, use that.
-# Otherwise, fall back to SCRIPT_DIR (single-project layout).
-if [ -f "$SCRIPT_DIR/prd.json" ] && [ "$SCRIPT_DIR" != "$RALPH_TEMPLATES_DIR" ]; then
+# Respect RALPH_RUNTIME_DIR if already provided by the orchestrator (e.g. harness CLI).
+# Otherwise, if this script was invoked from a project's .ralph/, use that.
+# Fallback to SCRIPT_DIR (single-project layout).
+if [ -n "${RALPH_RUNTIME_DIR:-}" ]; then
+  : # keep orchestrator-provided value
+elif [ -f "$SCRIPT_DIR/prd.json" ] && [ "$SCRIPT_DIR" != "$RALPH_TEMPLATES_DIR" ]; then
   RALPH_RUNTIME_DIR="$SCRIPT_DIR"
 else
   RALPH_RUNTIME_DIR="$SCRIPT_DIR"
@@ -80,7 +83,8 @@ rm -f /tmp/ralph-prompt-*.md /tmp/ralph-iter-*.out "$RALPH_RUNTIME_DIR"/*.tmp 2>
 
 # Detect project directory
 # .ralph can be at projects/.ralph/ (multi-project) or projects/<name>/.ralph/ (single-project)
-PROJECT_DIR=""
+# Respect PROJECT_DIR if already provided by the orchestrator (e.g. harness CLI).
+PROJECT_DIR="${PROJECT_DIR:-}"
 RALPH_PARENT="$(dirname "$RALPH_RUNTIME_DIR")"
 
 # Check if parent dir is the project itself (single-project layout)
@@ -185,7 +189,9 @@ fi
 if [ -n "$MANIFEST_FILE" ] && [ -f "$MANIFEST_FILE" ]; then
   # Multi-phase mode: delegate to ralph-phases.sh
   echo "  Multi-phase mode detected: $MANIFEST_FILE"
-  exec bash "$RALPH_TEMPLATES_DIR/ralph-phases.sh" --tool "$TOOL" "$MAX_ITERATIONS"
+  # NOTE: Do NOT export MANIFEST_FILE — passing as --manifest arg is sufficient.
+  # Exporting it would cause nested ralph.sh invocations to re-enter multi-phase mode.
+  exec bash "$RALPH_TEMPLATES_DIR/ralph-phases.sh" --manifest "$MANIFEST_FILE" --tool "$TOOL" "$MAX_ITERATIONS"
   exit $?
 elif [ -f "$PRD_FILE" ]; then
   if ! jq empty "$PRD_FILE" 2>/dev/null; then
