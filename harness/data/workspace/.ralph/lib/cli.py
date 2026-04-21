@@ -71,6 +71,7 @@ CMD_MAP = {
     "append_context",
     "build_context_injection",
     "audit_tools",
+    "audit_output",
     "assemble_prompt",
     "detect_handoff",
     "apply_handoff",
@@ -436,6 +437,7 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
     from lib.tool_audit import (
         audit_log,
         parse_tool_calls,
+        validate_output,
         validate_tool_calls,
     )
 
@@ -450,6 +452,14 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
             "calls_found": len(calls),
             "errors": len(errors),
             "blocked": any(e.severity == "block" for e in errors),
+        }
+
+    if command == "audit_output":
+        errors = validate_output(data.get("output", ""))
+        return {
+            "errors": len(errors),
+            "blocked": any(e.severity == "block" for e in errors),
+            "details": [e.to_dict() for e in errors],
         }
 
     # Prompt assembly

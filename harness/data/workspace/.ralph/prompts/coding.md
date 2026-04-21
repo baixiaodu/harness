@@ -49,23 +49,9 @@ Examples of good AGENTS.md additions:
 - "This module uses pattern Z for all API calls"
 - "Tests require the dev server running on PORT 3000"
 
-## Recovery Mode Reference
+## Recovery Mode
 
-If `.session.status == "recovering"`, read the full recovery context from `session-state.json`:
-
-| Failure | Suggested approach |
-|---------|-------------------|
-| `timeout` | Simplify: fewer files, smaller scope. If `attemptNumber >= 2`, implement P0 criteria only. |
-| `idle_loop` | Make ONE decisive change that moves the story forward. If you can't implement everything, implement P0 criteria and commit what works. |
-| `crash` | Check the last 10 lines of output in failure-snapshot.json for clues. |
-| `oom_kill` | Avoid loading large files, avoid running heavy builds in the same iteration. |
-
-| Remaining iterations | Suggested scope |
-|---------------------|-----------------|
-| >=10 | Full implementation — implement all criteria |
-| 5-9 | Prioritize — implement P0 + P1 criteria first |
-| <=4 | Minimal viable — implement ONLY P0 criteria, mark what's deferred |
-| <=1 | Commit what works now — even partial progress is better than no commit |
+If `.session.status == "recovering"`, read the full recovery context from `session-state.json` before proceeding. Recovery strategies are defined in the Behavioral Constraints section above.
 
 ## Browser Testing (Frontend Stories)
 

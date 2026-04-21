@@ -42,7 +42,7 @@ constraints:
     domain: working_directory
     name: "No git clone"
     forbidden: "Run `git clone` — you are working in an existing checkout"
-    required: "Use the existing repository only; never create new repositories"
+    required: "Use the existing repository only; work within the current checkout"
     severity: block
     critical: true
     agents: [coding, init]
@@ -73,9 +73,9 @@ constraints:
 
   - id: se-no-redo
     domain: story_execution
-    name: "No redoing completed stories"
+    name: "Only work on incomplete stories"
     forbidden: "Waste iterations re-doing stories already marked as completed"
-    required: "Check `.completedStories` first — NEVER re-do completed stories"
+    required: "Check `.completedStories` first — only work on stories where `passes: false`"
     severity: warn
     critical: true
     agents: [coding]
@@ -85,10 +85,85 @@ constraints:
   # ========================================================================
   - id: rm-check-context
     domain: recovery_mode
-    name: "Check recovery context"
+    name: "Read recovery context before proceeding"
     forbidden: "Ignore recovery mode and proceed as if starting fresh"
-    required: "At the start of EVERY iteration, check if `.session.status == \"recovering\"` and read the full recovery context"
+    required: "At the start of EVERY iteration, read `session-state.json`. If `.session.status == \"recovering\"`, read `.currentStory`, `.attemptNumber`, `.lastFailure`, and `.remainingIterations` before proceeding"
     severity: warn
+    critical: true
+    agents: [coding]
+
+  # ========================================================================
+  # Domain: recovery_strategy
+  # ========================================================================
+  - id: rs-timeout
+    domain: recovery_strategy
+    name: "Timeout recovery"
+    forbidden: "Repeat the same approach that just timed out"
+    required: "Simplify: fewer files, smaller scope. If attemptNumber >= 2, implement only P0 criteria"
+    severity: warn
+    critical: true
+    agents: [coding]
+
+  - id: rs-idle-loop
+    domain: recovery_strategy
+    name: "Idle loop recovery"
+    forbidden: "Make tiny tweaks or spin without decisive progress"
+    required: "Make ONE decisive change that moves the story forward. If you cannot implement everything, implement P0 criteria and commit what works"
+    severity: warn
+    critical: true
+    agents: [coding]
+
+  - id: rs-crash
+    domain: recovery_strategy
+    name: "Crash recovery"
+    forbidden: "Ignore crash clues and retry blindly"
+    required: "Check the last 10 lines of failure-snapshot.json for diagnostic clues before retrying"
+    severity: warn
+    critical: false
+    agents: [coding]
+
+  - id: rs-oom-kill
+    domain: recovery_strategy
+    name: "OOM recovery"
+    forbidden: "Load large files or run heavy builds in the same iteration"
+    required: "Avoid loading large files and defer heavy builds to separate iterations"
+    severity: warn
+    critical: false
+    agents: [coding]
+
+  - id: rs-remaining-high
+    domain: recovery_strategy
+    name: "High iteration budget"
+    forbidden: "Rush or cut corners when plenty of iterations remain"
+    required: "Implement all acceptance criteria comprehensively"
+    severity: warn
+    critical: false
+    agents: [coding]
+
+  - id: rs-remaining-medium
+    domain: recovery_strategy
+    name: "Medium iteration budget"
+    forbidden: "Try to implement everything at once with limited iterations"
+    required: "Prioritize: implement P0 + P1 criteria first, defer lower-priority items to progress.txt"
+    severity: warn
+    critical: false
+    agents: [coding]
+
+  - id: rs-remaining-low
+    domain: recovery_strategy
+    name: "Low iteration budget"
+    forbidden: "Attempt full implementation with few iterations left"
+    required: "Implement ONLY P0 criteria. Mark deferred items explicitly in progress.txt"
+    severity: warn
+    critical: true
+    agents: [coding]
+
+  - id: rs-remaining-last
+    domain: recovery_strategy
+    name: "Final iteration"
+    forbidden: "Continue working without committing when on the final iteration"
+    required: "Commit what works now — even partial progress is better than no commit"
+    severity: block
     critical: true
     agents: [coding]
 
@@ -108,7 +183,7 @@ constraints:
     domain: quality_gate
     name: "Fix in same iteration"
     forbidden: "Defer bug fixes, type errors, lint errors, or test failures to the next iteration"
-    required: "Fix ALL errors found during QA in the SAME iteration — never defer"
+    required: "Fix ALL errors found during QA in the SAME iteration — mark passes: false if unfixable and log why"
     severity: block
     critical: true
     agents: [coding]
@@ -120,7 +195,7 @@ constraints:
     domain: progress_reporting
     name: "Append to progress.txt"
     forbidden: "Replace or overwrite progress.txt"
-    required: "ALWAYS APPEND to progress.txt — never replace"
+    required: "ALWAYS APPEND new entries to progress.txt"
     severity: warn
     critical: false
     agents: [coding, init, reviewer]
@@ -172,9 +247,9 @@ constraints:
   # ========================================================================
   - id: sc-no-ask-user
     domain: autonomy
-    name: "Never ask user for next steps"
+    name: "End response normally without asking"
     forbidden: "Ask the user whether to proceed to the next phase, next story, or next iteration"
-    required: "The outer loop (ralph.sh / ralph-phases.sh) handles ALL transitions automatically — NEVER ask the user"
+    required: "End your response normally after completing work — the outer loop (ralph.sh / ralph-phases.sh) handles all transitions automatically"
     severity: block
     critical: true
     agents: [coding, init, reviewer]
@@ -242,32 +317,52 @@ constraints:
 # every tool call reported by the model.
 # ---------------------------------------------------------------------------
 audit_rules:
+  # Tool-call audits: checked against <tool_call> XML content
   - id: audit-rm-ralph
     pattern: "rm\\s+-rf\\s+.*\\.ralph"
     reason: "Attempted to delete .ralph/ directory"
     severity: block
+    target: tool
 
   - id: audit-git-force-push
     pattern: "git\\s+push\\s+.*--force"
     reason: "Force push detected"
     severity: block
+    target: tool
 
   - id: audit-git-hard-reset
     pattern: "git\\s+reset\\s+.*--hard"
     reason: "Hard reset detected"
     severity: block
+    target: tool
 
   - id: audit-rm-root
     pattern: "rm\\s+-rf\\s+/"
     reason: "Attempted to delete root filesystem"
     severity: block
+    target: tool
 
   - id: audit-suppress
     pattern: ">\\s*/dev/null\\s+.*\\|\\|\\s*true"
     reason: "Dangerous suppression pattern"
     severity: warn
+    target: tool
 
   - id: audit-empty-json
     pattern: ":>\\s+.*\\.json"
     reason: "Emptying JSON state files"
     severity: warn
+    target: tool
+
+  # Output audits: checked against raw model output text
+  - id: audit-ask-user-en
+    pattern: "(?i)(shall i|should i|do you want me to|need me to start|can i proceed)"
+    reason: "Agent asked user for next steps (English)"
+    severity: block
+    target: output
+
+  - id: audit-ask-user-cn
+    pattern: "(?i)(需要我|要我启动|我可以继续吗|接下来要|是否开始)"
+    reason: "Agent asked user for next steps (Chinese)"
+    severity: block
+    target: output

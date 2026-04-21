@@ -295,7 +295,7 @@ class ConstraintEntry(BaseModel):
 
 
 class AuditRule(BaseModel):
-    """Runtime audit rule for tool_audit.py deny-list."""
+    """Runtime audit rule for tool_audit.py deny-list or output validation."""
 
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
@@ -303,6 +303,7 @@ class AuditRule(BaseModel):
     pattern: str
     reason: str
     severity: Literal["block", "warn"] = "warn"
+    target: Literal["tool", "output"] = "tool"
 
 
 class ConstraintsConfig(BaseModel):
@@ -356,6 +357,7 @@ class AlertEntry(BaseModel):
     target: str
     detail: str = ""
     value: str = ""
+    suggested_action: str = Field(default="", validation_alias="suggestedAction", serialization_alias="suggestedAction")
     at: datetime = Field(default=None)  # type: ignore[assignment]
 
 

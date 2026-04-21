@@ -223,6 +223,49 @@ def validate_constraints(config: ConstraintsConfig) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# Overseer alert → constraint mapping
+# ---------------------------------------------------------------------------
+
+# Maps overseer alert types to constraint IDs in the recovery_strategy domain.
+# This ensures overseer alerts carry the correct "DO" guidance from constraints.yaml.
+_ALERT_TO_CONSTRAINT: dict[str, str] = {
+    "stuck_story": "rs-remaining-low",
+    "story_too_large": "rs-timeout",
+    "spinning": "rs-idle-loop",
+    "timeout_escalation": "rs-timeout",
+    "memory_danger": "rs-oom-kill",
+    "memory_pressure": "rs-oom-kill",
+    "phase_incomplete": "rs-remaining-last",
+}
+
+
+def get_suggested_action(
+    alert_type: str,
+    constraints: list[ConstraintEntry],
+    fallback: str = "",
+) -> str:
+    """Look up the ``required`` text for an overseer alert type.
+
+    Args:
+        alert_type: The overseer alert type (e.g. ``"stuck_story"``).
+        constraints: List of loaded constraint entries.
+        fallback: Text to return if no matching constraint is found.
+
+    Returns:
+        The ``required`` field of the matching constraint, or ``fallback``.
+    """
+    constraint_id = _ALERT_TO_CONSTRAINT.get(alert_type)
+    if not constraint_id:
+        return fallback
+
+    for c in constraints:
+        if c.id == constraint_id:
+            return c.required
+
+    return fallback
+
+
+# ---------------------------------------------------------------------------
 # Discovery
 # ---------------------------------------------------------------------------
 

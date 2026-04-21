@@ -169,6 +169,74 @@ def invalidate_deny_list() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Output validation (target: output)
+# ---------------------------------------------------------------------------
+
+_OUTPUT_AUDIT_CACHE: list[tuple[re.Pattern[str], str, str]] | None = None
+
+
+def _load_output_audit_rules() -> list[tuple[re.Pattern[str], str, str]]:
+    """Load output audit rules from constraints.yaml (target=output only).
+
+    Returns a list of (compiled regex, reason, severity) tuples.
+    """
+    global _OUTPUT_AUDIT_CACHE
+    if _OUTPUT_AUDIT_CACHE is not None:
+        return _OUTPUT_AUDIT_CACHE
+
+    rules: list[tuple[re.Pattern[str], str, str]] = []
+
+    templates_dir = _discover_templates_dir()
+    if templates_dir:
+        constraints_path = templates_dir / "constraints.yaml"
+        if constraints_path.exists():
+            try:
+                from lib.constraints import get_audit_rules, load_constraints
+
+                config = load_constraints(constraints_path)
+                for rule in get_audit_rules(config):
+                    if rule.target == "output" and rule.pattern:
+                        rules.append(
+                            (
+                                re.compile(rule.pattern),
+                                rule.reason,
+                                rule.severity,
+                            )
+                        )
+                _OUTPUT_AUDIT_CACHE = rules
+                return rules
+            except Exception:
+                pass
+
+    _OUTPUT_AUDIT_CACHE = rules
+    return rules
+
+
+def validate_output(output: str) -> list[ValidationError]:
+    """Validate raw model output against output-targeted audit rules.
+
+    Checks for prohibited phrases in the model's natural language output
+    (e.g., asking the user for next steps).
+    """
+    errors: list[ValidationError] = []
+    if not output:
+        return errors
+
+    output_rules = _load_output_audit_rules()
+    for pattern, reason, severity in output_rules:
+        if pattern.search(output):
+            errors.append(ValidationError("Output", reason, severity))
+
+    return errors
+
+
+def invalidate_output_audit() -> None:
+    """Clear the cached output audit rules."""
+    global _OUTPUT_AUDIT_CACHE
+    _OUTPUT_AUDIT_CACHE = None
+
+
+# ---------------------------------------------------------------------------
 # Parsing
 # ---------------------------------------------------------------------------
 
