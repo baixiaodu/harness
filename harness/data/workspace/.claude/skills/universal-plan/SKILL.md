@@ -4,9 +4,10 @@ description: |
   Universal requirement decomposition — analyzes ANY requirement (feature, bug, refactor, perf, docs, infra)
   and generates a structured implementation plan with task breakdown, dependency graph, and execution routing.
   Framework-agnostic, tech-stack-aware, adaptive phase planning.
-  TRIGGER when: user says "plan", "拆解", "拆分任务", "设计方案", "给我个计划",
-  or asks to break down ANY requirement before implementation.
+  TRIGGER when: user says "plan" (bare word, not "plan this feature" or "write a prd"),
+  "拆解", "拆分任务", "设计方案", "给我个计划", or asks to break down ANY requirement before implementation.
   ALSO TRIGGER: when user describes a feature/bug/refactor without asking to implement immediately.
+  DO NOT trigger when user explicitly asks for a PRD document — that routes to /prd skill.
 ---
 
 # Universal Requirement Decomposition

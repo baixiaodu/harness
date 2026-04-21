@@ -1,6 +1,6 @@
 ---
 name: prd
-description: "Generate a Product Requirements Document (PRD) for a new feature. Use when planning a feature, starting a new project, or when asked to create a PRD. Triggers on: create a prd, write prd for, plan this feature, requirements for, spec out."
+description: "Generate a Product Requirements Document (PRD) for a new feature. Use when explicitly asked to create a PRD document. Triggers on: create a prd, write prd for, write requirements doc, requirements for, spec out. Does NOT trigger on bare 'plan' — universal-plan handles general planning and decomposition."
 ---
 
 # PRD Generator
