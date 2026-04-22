@@ -535,7 +535,7 @@ PHASE_EOF
 
   PHASE_NUM=$((PHASE_NUM + 1))
   # Re-read TOTAL_PHASES in case auto-split added new phases
-  TOTAL_PHASES=$(jq '.totalPhases' "$MANIFEST" 2>/dev/null || echo "$PHASE_NUM")
+  TOTAL_PHASES=$(jq '(.totalPhases // .total_phases)' "$MANIFEST" 2>/dev/null || echo "$PHASE_NUM")
 done
 
 echo ""
