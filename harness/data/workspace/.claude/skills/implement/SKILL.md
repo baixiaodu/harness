@@ -21,7 +21,7 @@ Pick the highest-priority validated roadmap item and execute a full Ralph implem
 
 ```mermaid
 flowchart TD
-    A["Step 0: bootstrap + resolve PROJECT_NAME + ready-state"] --> MANI
+    A["Step 0: bootstrap + resolve PROJECT_NAME + auto-repair + ready-state"] --> MANI
     MANI{"Manifest exists?\nprojects/.ralph/phases/manifest.json"}
     MANI -->|Yes| MP["Multi-Phase Mode:\nRun harness run --manifest"]
     MP --> K["Step 10: Launch Ralph in tmux"]

@@ -206,7 +206,11 @@ Current Context Usage Estimate:
 - Atomic task list (core output)
 - User's last 3 messages
 
-### Output Structure
+### Output Rules (CRITICAL)
+
+**Step 6 ONLY outputs the plan as conversation text. NO files are written. NO tools are called.**
+
+The plan is presented as markdown text in the response. It is NOT written to disk.
 
 ```markdown
 # Implementation Plan: {Requirement Summary}
@@ -288,16 +292,16 @@ Current Context Usage Estimate:
 **CRITICAL: After outputting the plan, STOP. Do NOT write code. Do NOT spawn agents. Do NOT create files.**
 
 Required behavior:
-1. Output the complete plan (as shown in Step 6)
+1. Output the complete plan as **conversation text only** (Step 6 format)
 2. Ask: "Confirm this plan, or would you like to modify it?"
 3. Wait for user response
-4. If user requests changes → revise the plan, then ask again
-5. Only after explicit user confirmation ("go ahead", "looks good", "start"):
+4. If user requests changes → revise the plan text, then ask again
+5. **Only after explicit user confirmation** ("go ahead", "looks good", "start"):
    - Generate `projects/.ralph/phases/manifest.json`
    - Generate `projects/.ralph/phases/phase-N-plan.md` for each phase
    - Tell user to run `/implement` or `harness run --manifest`
 
-**Violation: If the model writes code, creates files, or spawns agents before user confirmation, it has NOT followed this skill.**
+**Step 6 = TEXT OUTPUT ONLY. NO FILES. NO TOOLS. Violation = skill failure.**
 
 ## Phase Orchestration (After Confirmation)
 
@@ -362,17 +366,23 @@ or
   harness run --manifest projects/.ralph/phases/manifest.json
 ```
 
+**File Path Enforcement:**
+- manifest.json → `projects/.ralph/phases/manifest.json`
+- phase plans → `projects/.ralph/phases/phase-N-plan.md`
+- **NEVER write to** `templates/`, `projects/$PROJECT_NAME/src/`, or any source directory
+
 **NEVER write source code, schema files, or component code at this stage. The actual implementation is handled by the `/implement` skill or `harness run`.**
 
 ## Common Violations (DO NOT DO THESE)
 
 | Violation | What happens | Why it's wrong |
 |-----------|-------------|----------------|
+| Write `task_plan.md` to `templates/` during Step 6 | Violates HARD STOP | Plan text must be conversation output only; files go to `projects/.ralph/phases/` AFTER confirmation |
 | Write `.prisma` schema | Skips manifest generation | Schema belongs in Phase 1, executed by Ralph |
 | Create Vue/React components | Skips phase planning | UI belongs in designated UI phase |
 | Write API controllers | Skips backend phase | Backend code belongs in designated API phase |
 | Add tasks to Claude Code task list | Bypasses Ralph loop | Task list is ephemeral; manifest is the SSOT |
-| Directly call tools like Write/Edit on source files | Violates skill contract | Only manifest + plan files should be written |
+| Directly call tools like Write/Edit on source files | Violates skill contract | Only manifest + plan files should be written, and ONLY after user confirmation |
 
 → **Execution details, loop protection, concurrency control:** `internals/execution.md`
 

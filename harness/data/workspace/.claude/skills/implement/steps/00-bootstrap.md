@@ -47,7 +47,66 @@ fi
 
 **PROJECT_NAME is now set and MUST NOT change** for the remainder of this run.
 
-## 0c. Ready-State — Pre-Execution Validation
+## 0c. Auto-Repair Project Structure (CRITICAL)
+
+Before proceeding, ensure `projects/$PROJECT_NAME/` has everything `/implement` needs. **Auto-repair instead of failing.**
+
+```bash
+PROJECT_DIR="projects/$PROJECT_NAME"
+REPAIRS=()
+
+# 1. Ensure .ralph/ exists with core files
+if [ ! -f "$PROJECT_DIR/.ralph/ralph-state.sh" ]; then
+  mkdir -p "$PROJECT_DIR/.ralph/lib" "$PROJECT_DIR/.ralph/prompts"
+  for f in ralph.sh ralph-phases.sh ralph-state.sh ralph-recovery.sh ralph-overseer.sh ralph-resume.sh ralph-guardian.sh ralph-loop-handlers.sh ralph-runner.sh ralph-watchdog.sh CLAUDE.md AGENTS.md prompt.md prd.json.example constraints.yaml; do
+    [ -f ".ralph/$f" ] && cp ".ralph/$f" "$PROJECT_DIR/.ralph/$f"
+  done
+  for f in .ralph/lib/*; do
+    [ -f "$f" ] && cp "$f" "$PROJECT_DIR/.ralph/lib/"
+  done
+  for f in .ralph/prompts/*; do
+    [ -f "$f" ] && cp "$f" "$PROJECT_DIR/.ralph/prompts/"
+  done
+  chmod +x "$PROJECT_DIR/.ralph"/*.sh 2>/dev/null || true
+  REPAIRS+=(".ralph/ synced")
+fi
+
+# 2. Ensure IDENTITY.md exists
+if [ ! -f "$PROJECT_DIR/IDENTITY.md" ]; then
+  cat > "$PROJECT_DIR/IDENTITY.md" << EOF
+# $PROJECT_NAME — Identity
+
+## Tech Stack
+- Backend: (detect from package.json)
+- Frontend: (detect from package.json)
+
+## Directory Structure
+- backend/ — API server
+- frontend/ — Web client
+EOF
+  REPAIRS+=("IDENTITY.md created")
+fi
+
+# 3. Ensure tasks/ directories exist
+for d in _backlog _in-progress _done; do
+  mkdir -p "$PROJECT_DIR/tasks/$d"
+done
+[ ! -d "$PROJECT_DIR/tasks/_backlog" ] || REPAIRS+=("tasks/ dirs created")
+
+# 4. Ensure phases/ symlink exists
+if [ ! -L "$PROJECT_DIR/.ralph/phases" ] && [ ! -d "$PROJECT_DIR/.ralph/phases" ]; then
+  mkdir -p "projects/.ralph/phases"
+  ln -s "$(pwd)/projects/.ralph/phases" "$PROJECT_DIR/.ralph/phases" 2>/dev/null || true
+  REPAIRS+=("phases/ linked")
+fi
+
+# 5. Report repairs
+if [ ${#REPAIRS[@]} -gt 0 ]; then
+  echo "[implement] Auto-repaired: ${REPAIRS[*]}"
+fi
+```
+
+## 0d. Ready-State — Pre-Execution Validation
 
 Run `/ready-state` skill to validate execution prerequisites.
 
@@ -58,4 +117,4 @@ Run `/ready-state` skill to validate execution prerequisites.
 
 **If ready-state reports NOT_READY**: log the blocking reason → Memory Protocol (Result: FATAL) → exit.
 
-> **Why three steps**: 0a = "do the tools exist?", 0b = "which project?", 0c = "is the state ready?"
+> **Why four steps**: 0a = "do the tools exist?", 0b = "which project?", 0c = "is the project structure complete?", 0d = "is the state ready?"
