@@ -50,7 +50,10 @@ def run_ralph(
     if manifest:
         # Manifest path must be absolute — subprocess cwd is project_dir,
         # so relative paths would resolve incorrectly.
-        manifest_abs = manifest.resolve()
+        if manifest.is_absolute():
+            manifest_abs = manifest
+        else:
+            manifest_abs = (project_dir / manifest).resolve()
         cmd.extend(["--manifest", str(manifest_abs)])
     if phase is not None:
         cmd.extend(["--phase", str(phase)])

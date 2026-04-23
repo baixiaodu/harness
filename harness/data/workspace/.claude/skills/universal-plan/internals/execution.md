@@ -18,8 +18,8 @@ After user confirmation, the skill generates:
 
 ```json
 {
-  "planTitle": "{Requirement Summary}",
-  "planType": "{feature|bug|refactor|performance|docs|infra}",
+  "version": 1,
+  "project": "$PROJECT_NAME",
   "totalPhases": N,
   "currentPhase": 1,
   "phases": [
@@ -27,8 +27,9 @@ After user confirmation, the skill generates:
       "number": 1,
       "title": "{Phase Title}",
       "description": "{Phase goal}",
-      "tasks": ["AT-001", "AT-002"],
-      "branchName": "{feat|fix|refactor|perf|docs|chore}/{type}-{slug}"
+      "planFile": "phase-1-plan.md",
+      "tasks": ["US-001", "US-002"],
+      "branchName": "agent/$PROJECT_NAME"
     }
   ]
 }
@@ -36,17 +37,28 @@ After user confirmation, the skill generates:
 
 ## Per-phase Plan Format
 
-Each `phase-N-plan.md` is a markdown file with user stories derived from atomic tasks:
+Each `phase-N-plan.md` is a markdown file with user stories. The parser identifies stories by `## US-XXX` headings and extracts bullet points as acceptance criteria.
 
 ```markdown
 # Phase N: {Title}
-Branch: {branch-name}
+
+branch: {branch-name}
 
 ## US-001: {Story title}
-{Description}
+- Acceptance criterion 1
+- Acceptance criterion 2
+- Acceptance criterion 3
+
+## US-002: {Story title}
 - Acceptance criterion 1
 - Acceptance criterion 2
 ```
+
+**Parser rules:**
+- Story headings must match `## US-NNN` or `## Story N`
+- Bullet points (`- `) under a heading become acceptance criteria
+- Non-bullet, non-heading text becomes the story description
+- `## Tasks`, `## Dependencies`, `## Verification` sections are NOT parsed — do not use them
 
 ## Loop Protection (CRITICAL)
 

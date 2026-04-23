@@ -319,7 +319,7 @@ After user confirms the plan, follow this exact sequence. **Do NOT deviate. Do N
       "number": 1,
       "title": "Phase Title",
       "planFile": "phase-1-plan.md",
-      "tasks": ["AT-001", "AT-002"],
+      "tasks": ["US-001", "US-002"],
       "branchName": "agent/$PROJECT_NAME",
       "description": "One sentence describing what this phase delivers"
     }
@@ -329,28 +329,29 @@ After user confirms the plan, follow this exact sequence. **Do NOT deviate. Do N
 
 ### Step B: Create `projects/.ralph/phases/phase-N-plan.md` for each phase
 
+**CRITICAL: This format MUST match what `convert_plan_to_prd` parses.**
+Stories are identified by `## US-XXX` headings. Bullet points under each heading become acceptance criteria.
+
 ```markdown
 # Phase N: [Title]
 
-## Goal
-One sentence deliverable.
+branch: agent/$PROJECT_NAME
 
-## Tasks
-- [AT-XXX] Task description
-- [AT-YYY] Task description
+## US-001: [Story title]
+- Acceptance criterion 1
+- Acceptance criterion 2
+- Acceptance criterion 3
 
-## Dependencies
-- Hard: AT-XXX → AT-YYY
-- Parallel: AT-ZZZ | AT-WWW
-
-## Verification
-- [ ] Typecheck passes
-- [ ] Tests pass
-- [ ] Lint passes
-
-## Design Reference (if UI)
-- File: `<design-dir>/<page>.html`
+## US-002: [Story title]
+- Acceptance criterion 1
+- Acceptance criterion 2
 ```
+
+**Rules:**
+- Each story must have a `## US-XXX: Title` heading (US-001, US-002, ...)
+- Bullet points (`- `) under the heading are acceptance criteria
+- Do NOT use `## Tasks`, `## Dependencies`, or `## Verification` sections — they are ignored by the parser
+- Story IDs must start with `US-` followed by digits
 
 ### Step C: Final Message (Do NOT write code here)
 
