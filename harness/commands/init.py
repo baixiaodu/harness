@@ -29,13 +29,15 @@ def _copy_template(src: Path, dst: Path, force: bool = False) -> None:
     """Recursively copy src to dst, optionally overwriting."""
     if src.is_dir():
         if not dst.exists():
-            shutil.copytree(src, dst)
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
         elif force:
             shutil.rmtree(dst)
-            shutil.copytree(src, dst)
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
         else:
             # dst exists and not force — merge: copy missing files / overwrite existing
             for item in src.iterdir():
+                if item.name == '__pycache__':
+                    continue
                 _copy_template(item, dst / item.name, force=force)
     else:
         if dst.exists() and not force:

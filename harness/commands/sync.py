@@ -28,17 +28,19 @@ def handle_sync(args: argparse.Namespace) -> int:
     if target.exists():
         print(info(f"Syncing {templates} -> {target}"))
         for item in templates.iterdir():
+            if item.name == '__pycache__':
+                continue
             dest = target / item.name
             if item.is_dir():
                 if dest.exists():
                     shutil.rmtree(dest)
-                shutil.copytree(item, dest)
+                shutil.copytree(item, dest, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
             else:
                 shutil.copy2(item, dest)
         print(ok("Sync complete."))
     else:
         print(info(f"Copying {templates} -> {target}"))
-        shutil.copytree(templates, target)
+        shutil.copytree(templates, target, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
         print(ok("Copy complete."))
 
     return 0

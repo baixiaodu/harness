@@ -161,16 +161,18 @@ def run_sync(templates_dir: Path, _runtime_dir: Path, project_dir: Path) -> int:
         # Simple rsync-like copy
         import shutil
         for item in templates_dir.iterdir():
+            if item.name == '__pycache__':
+                continue
             dest = target / item.name
             if item.is_dir():
                 if dest.exists():
                     shutil.rmtree(dest)
-                shutil.copytree(item, dest)
+                shutil.copytree(item, dest, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
             else:
                 shutil.copy2(item, dest)
         print(f"Synced {templates_dir} -> {target}")
         return 0
     # No target .ralph/ in project — copy entire dir
-    shutil.copytree(templates_dir, target)
+    shutil.copytree(templates_dir, target, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
     print(f"Copied {templates_dir} -> {target}")
     return 0
