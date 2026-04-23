@@ -75,6 +75,14 @@ LAST_BRANCH_FILE="$RALPH_RUNTIME_DIR/.last-branch"
 STATE_FILE="$RALPH_RUNTIME_DIR/session-state.json"
 ACTION_SIGNAL="$RALPH_RUNTIME_DIR/.overseer-action"  # signals from overseer daemon
 
+# --- Logging helper ---
+_log_event() {
+  local level="$1" scope="$2" event="$3" event_data="${4:-null}"
+  python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" log_event "" \
+    --input "{\"level\":\"$level\",\"scope\":\"$scope\",\"event\":\"$event\",\"session_id\":\"$SESSION_ID\",\"data\":$event_data}" \
+    > /dev/null 2>&1 || true
+}
+
 # --- Pre-flight checks ---
 echo "=== Pre-flight checks ==="
 
@@ -152,6 +160,7 @@ if [ "$DISK_FREE" -lt 500 ] 2>/dev/null; then
   exit 1
 fi
 echo "  Disk space: ${DISK_FREE}MB free — OK"
+_log_event "INFO" "system" "resource_check" "{\"disk_free_mb\":$DISK_FREE,\"mem_free_mb\":\"${MEM_FREE_MB}\"}"
 
 # Check memory (need at least 500MB free)
 if command -v vm_stat &>/dev/null; then
@@ -182,6 +191,7 @@ if [ "$MEM_FREE_MB" != "unknown" ] && [ "$MEM_FREE_MB" -lt "$MEM_WARN_THRESHOLD"
 else
   echo "  Memory free: ${MEM_FREE_MB}MB — OK"
 fi
+_log_event "INFO" "system" "resource_check" "{\"disk_free_mb\":$DISK_FREE,\"mem_free_mb\":\"${MEM_FREE_MB}\"}"
 
 # Verify prd.json exists and is valid JSON
 # CRITICAL: Check manifest FIRST — if multi-phase mode, delegate to ralph-phases.sh
@@ -230,6 +240,9 @@ PROJECT_NAME=$(basename "$PROJECT_DIR" 2>/dev/null || echo "unknown")
 HEARTBEAT_FILE="/tmp/ralph-heartbeat-${PROJECT_NAME}"
 HEARTBEAT_PERSISTENT="$RALPH_RUNTIME_DIR/.heartbeat"
 
+# Generate a stable session ID for this run
+SESSION_ID="ralph-${PROJECT_NAME}-$(date +%Y%m%d-%H%M%S)"
+
 # --- EXIT trap: always write final state on any exit (kill, timeout, OOM, normal) ---
 cleanup_on_exit() {
   local exit_code=$?
@@ -263,10 +276,12 @@ if [ -f "$STATE_FILE" ]; then
   EXISTING_STATUS=$(jq -r '.session.status // "unknown"' "$STATE_FILE" 2>/dev/null || echo "unknown")
   if [ "$EXISTING_STATUS" = "running" ] || [ "$EXISTING_STATUS" = "recovering" ]; then
     echo "[state] Resuming existing session (status: $EXISTING_STATUS)"
+    _log_event "INFO" "ralph" "session_resume" "{\"status\":\"$EXISTING_STATUS\",\"project\":\"$PROJECT_NAME\"}"
   else
     # Preserve phase context from previous phase before re-init
     PHASE_CONTEXT=$(jq '.phase // null' "$STATE_FILE" 2>/dev/null || echo "null")
     echo "[state] Previous session ended (status: $EXISTING_STATUS) — starting fresh"
+    _log_event "INFO" "ralph" "session_init" "{\"status\":\"$EXISTING_STATUS\",\"project\":\"$PROJECT_NAME\",\"tool\":\"$TOOL\",\"max_iterations\":$MAX_ITERATIONS}"
     state_init "$STATE_FILE" "$PROJECT_NAME" "$PROJECT_DIR" "ralph-${PROJECT_NAME}" "$TOOL" "$MAX_ITERATIONS"
     # Restore phase context if it existed (multi-phase mode)
     if [ "$PHASE_CONTEXT" != "null" ] && [ -n "$PHASE_CONTEXT" ]; then
@@ -280,6 +295,7 @@ if [ -f "$STATE_FILE" ]; then
   fi
 else
   echo "[state] Initializing new session"
+  _log_event "INFO" "ralph" "session_init" "{\"project\":\"$PROJECT_NAME\",\"tool\":\"$TOOL\",\"max_iterations\":$MAX_ITERATIONS}"
   state_init "$STATE_FILE" "$PROJECT_NAME" "$PROJECT_DIR" "ralph-${PROJECT_NAME}" "$TOOL" "$MAX_ITERATIONS"
 fi
 
@@ -346,6 +362,7 @@ if [ -f "$PRD_FILE" ] && [ -f "$LAST_BRANCH_FILE" ]; then
     ARCHIVE_FOLDER="$ARCHIVE_DIR/$DATE/$FOLDER_NAME"
 
     echo "Archiving previous run: $LAST_BRANCH"
+    _log_event "INFO" "ralph" "archive_created" "{\"archive_folder\":\"$ARCHIVE_FOLDER\",\"reason\":\"branch_change\",\"from_branch\":\"$LAST_BRANCH\",\"to_branch\":\"$CURRENT_BRANCH\"}"
     mkdir -p "$ARCHIVE_FOLDER"
     [ -f "$PRD_FILE" ] && mv "$PRD_FILE" "$ARCHIVE_FOLDER/"
     [ -f "$PROGRESS_FILE" ] && mv "$PROGRESS_FILE" "$ARCHIVE_FOLDER/"
@@ -383,6 +400,7 @@ echo ""
 PENDING_CHECK=$(jq '[.userStories[] | select(.passes == false)] | length' "$PRD_FILE" 2>/dev/null || echo "0")
 if [ "$PENDING_CHECK" -eq 0 ]; then
   echo "All stories already complete — no work to do. Exiting."
+  _log_event "INFO" "ralph" "session_complete" "{\"reason\":\"all_stories_done\"}"
   state_mark_session_status "$STATE_FILE" "complete" 2>/dev/null || true
   rm -f "$HEARTBEAT_FILE"
   exit 0
@@ -426,15 +444,21 @@ LAST_COMMIT_HASH="$RALPH_RUNTIME_DIR/.last-commit-hash"
 
 for i in $(seq 1 $MAX_ITERATIONS); do
   ITERATION_START=$(date +%s)
+  CURRENT_STORY_ID=$(jq -r '.userStories[] | select(.passes == false) | .id' "$PRD_FILE" 2>/dev/null | head -1 || echo "")
+  CURRENT_STORY_TITLE=$(jq -r --arg sid "$CURRENT_STORY_ID" '.userStories[] | select(.id == $sid) | .title' "$PRD_FILE" 2>/dev/null || echo "")
+
   echo ""
   echo "==============================================================="
   echo "  Ralph Iteration $i of $MAX_ITERATIONS ($TOOL)"
   echo "  Timeout: ${CURRENT_TIMEOUT}s | Started: $(date +%H:%M:%S)"
   echo "==============================================================="
 
+  _log_event "INFO" "ralph" "iteration_start" "{\"iteration\":$i,\"story_id\":\"$CURRENT_STORY_ID\",\"story_title\":\"$CURRENT_STORY_TITLE\",\"timeout\":$CURRENT_TIMEOUT}"
+
   # Write heartbeat (dual-write: fast tmp + persistent)
   echo "$i" > "$HEARTBEAT_FILE"
   echo "$i|$(date +%s)" > "$HEARTBEAT_PERSISTENT"
+  _log_event "DEBUG" "system" "heartbeat" "{\"iteration\":$i}"
 
   # --- Story-level iteration budget ---
   handle_story_budget "$i"
@@ -459,6 +483,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     HANDOFF_TO=$(echo "$HANDOFF_RESULT" | jq -r '.handoff.to_agent')
     HANDOFF_REASON=$(echo "$HANDOFF_RESULT" | jq -r '.handoff.reason')
     echo "  [handoff] Agent switch requested: $HANDOFF_TO — $HANDOFF_REASON"
+    _log_event "INFO" "ralph" "handoff" "{\"from\":\"$CURRENT_AGENT\",\"to\":\"$HANDOFF_TO\",\"reason\":\"$HANDOFF_REASON\"}"
     python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" apply_handoff "$STATE_FILE" \
       --input "{\"output\":$(printf '%s' "$OUTPUT" | jq -Rs .),\"current_agent\":\"$CURRENT_AGENT\"}" \
       > /dev/null 2>&1 || true
@@ -474,12 +499,21 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     # Persist alerts to .alerts log for post-mortem analysis
     echo "$OVERSEER_CHECK" | jq -r '.alerts[] | "\(.at // "")|\(.type)|\(.target)|\(.detail)"' \
       >> "$RALPH_RUNTIME_DIR/.alerts" 2>/dev/null || true
+    # Also write to structured log
+    echo "$OVERSEER_CHECK" | jq -c '.alerts[]' | while read -r alert; do
+      alert_type=$(echo "$alert" | jq -r '.type')
+      alert_target=$(echo "$alert" | jq -r '.target')
+      alert_detail=$(echo "$alert" | jq -r '.detail')
+      _log_event "WARN" "ralph" "overseer_alert" "{\"alert_type\":\"$alert_type\",\"target\":\"$alert_target\",\"detail\":\"$alert_detail\"}"
+    done
   fi
 
   ITERATION_END=$(date +%s)
   ITERATION_DURATION=$((ITERATION_END - ITERATION_START))
   echo ""
   echo "  Iteration $i completed in ${ITERATION_DURATION}s (exit code: $EXIT_CODE)"
+
+  _log_event "INFO" "ralph" "iteration_end" "{\"iteration\":$i,\"exit_code\":$EXIT_CODE,\"duration_ms\":$((ITERATION_DURATION * 1000)),\"story_id\":\"$CURRENT_STORY_ID\"}"
 
   # --- Idle iteration detection ---
   handle_idle_loop "$EXIT_CODE" "$ITERATION_DURATION" "$i"
@@ -492,11 +526,13 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   # Case 2: Timeout (exit code 124 from gtimeout/timeout)
   if [ "$EXIT_CODE" -eq 124 ]; then
     handle_timeout "$i" "$ITERATION_DURATION"
+    _log_event "ERROR" "ralph" "failure_recorded" "{\"iteration\":$i,\"story_id\":\"$CURRENT_STORY_ID\",\"failure_type\":\"timeout\",\"duration_ms\":$((ITERATION_DURATION * 1000))}"
   fi
 
   # Case 3: Crash (non-zero exit, not timeout)
   if [ "$EXIT_CODE" -ne 0 ] && [ "$EXIT_CODE" -ne 124 ]; then
     handle_crash "$EXIT_CODE" "$i" "$ITERATION_DURATION"
+    _log_event "ERROR" "ralph" "failure_recorded" "{\"iteration\":$i,\"story_id\":\"$CURRENT_STORY_ID\",\"failure_type\":\"crash\",\"exit_code\":$EXIT_CODE}"
   fi
 
   # Case 4: Success (exit code 0, no COMPLETE signal)
@@ -517,13 +553,16 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     case "$SIGNAL_TYPE" in
       TIMEOUT_OVERRIDE)
         echo "  [overseer] Timeout override: $SIGNAL_STORY → ${SIGNAL_DETAIL}s"
+        _log_event "INFO" "ralph" "recovery_triggered" "{\"signal_type\":\"TIMEOUT_OVERRIDE\",\"story_id\":\"$SIGNAL_STORY\",\"timeout\":${SIGNAL_DETAIL}}"
         ;;
       SKIP_STORY)
         echo "  [overseer] Story $SIGNAL_STORY auto-skipped: $SIGNAL_DETAIL"
         echo "  [overseer] See .alerts log and prd.json for details"
+        _log_event "WARN" "ralph" "recovery_triggered" "{\"signal_type\":\"SKIP_STORY\",\"story_id\":\"$SIGNAL_STORY\",\"reason\":\"$SIGNAL_DETAIL\"}"
         ;;
       *)
         echo "  [overseer] Unknown signal: $SIGNAL"
+        _log_event "WARN" "ralph" "recovery_triggered" "{\"signal_type\":\"UNKNOWN\",\"raw\":\"$SIGNAL\"}"
         ;;
     esac
   fi
@@ -572,6 +611,9 @@ echo ""
 echo "Ralph reached max iterations ($MAX_ITERATIONS) without completing all tasks."
 echo "Check $PROGRESS_FILE for status."
 
+PENDING_AT_END=$(jq '[.userStories[] | select(.passes == false)] | length' "$PRD_FILE" 2>/dev/null || echo "0")
+_log_event "WARN" "ralph" "max_iterations_reached" "{\"max_iterations\":$MAX_ITERATIONS,\"pending_stories\":$PENDING_AT_END}"
+
 # Archive the incomplete run so artifacts aren't lost (skip in multi-phase mode)
 if [ -z "$MANIFEST_FILE" ] && [ -f "$PRD_FILE" ]; then
   CURRENT_BRANCH=$(jq -r '.branchName // empty' "$PRD_FILE" 2>/dev/null || echo "")
@@ -581,6 +623,7 @@ if [ -z "$MANIFEST_FILE" ] && [ -f "$PRD_FILE" ]; then
     ARCHIVE_FOLDER="$ARCHIVE_DIR/$DATE/$FOLDER_NAME"
     if [ ! -f "$ARCHIVE_FOLDER/prd.json" ]; then
       echo "Archiving incomplete run to: $ARCHIVE_FOLDER"
+      _log_event "INFO" "ralph" "archive_created" "{\"archive_folder\":\"$ARCHIVE_FOLDER\",\"reason\":\"max_iterations\"}"
       mkdir -p "$ARCHIVE_FOLDER"
       mv "$PRD_FILE" "$ARCHIVE_FOLDER/"
       [ -f "$PROGRESS_FILE" ] && mv "$PROGRESS_FILE" "$ARCHIVE_FOLDER/"

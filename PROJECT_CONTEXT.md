@@ -30,5 +30,6 @@ projects, and running the Ralph loop (iterative AI-driven development).
 
 ## Status
 
-- Version: 0.1.0
+- Version: 0.1.6
 - Active development
+- Logging system: JSONL structured logs across all Ralph scripts (`harness logs` CLI)

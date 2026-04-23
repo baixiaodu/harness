@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from pathlib import Path
 
 from harness.commands import (
@@ -20,6 +21,7 @@ from harness.commands import (
     register_status,
     register_sync,
 )
+from harness.logger import get_logger
 
 
 def _get_version() -> str:
@@ -77,7 +79,45 @@ def main(args: list[str] | None = None) -> int:
         parser.print_help()
         return 0
 
-    return func(parsed)
+    logger = get_logger()
+    start = time.time()
+    logger.info(
+        "cli",
+        "command_start",
+        {
+            "command": parsed.command,
+            "args": vars(parsed),
+            "cwd": str(Path.cwd()),
+        },
+    )
+
+    try:
+        result = func(parsed)
+    except Exception as e:
+        import traceback
+
+        logger.error(
+            "cli",
+            "command_error",
+            {
+                "command": parsed.command,
+                "error": str(e),
+                "traceback": traceback.format_exc(),
+            },
+        )
+        raise
+
+    duration_ms = int((time.time() - start) * 1000)
+    logger.info(
+        "cli",
+        "command_end",
+        {
+            "command": parsed.command,
+            "exit_code": result if isinstance(result, int) else 0,
+            "duration_ms": duration_ms,
+        },
+    )
+    return result if isinstance(result, int) else 0
 
 
 if __name__ == "__main__":

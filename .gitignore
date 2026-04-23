@@ -45,5 +45,7 @@ Thumbs.db
 
 # Project specific
 *.log
+logs/
+.ralph/logs/
 .env
 .env.local

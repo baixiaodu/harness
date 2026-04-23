@@ -32,6 +32,7 @@ handle_idle_loop() {
   echo ""
   echo "WARNING: $MAX_CONSECUTIVE_IDLE consecutive idle iterations (<${idle_threshold}s each)"
   echo "  → Auto-recovery: snapshot + restart with simplified approach"
+  _log_event "WARN" "ralph" "idle_loop_detected" "{\"consecutive_idle\":$MAX_CONSECUTIVE_IDLE,\"threshold\":$idle_threshold,\"story_id\":\"$CURRENT_STORY_ID\"}"
 
   state_snapshot_working_tree "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" "$CURRENT_STORY_ID" 2>/dev/null || true
 
@@ -75,9 +76,11 @@ handle_timeout() {
   CONSECUTIVE_TIMEOUTS=$((CONSECUTIVE_TIMEOUTS + 1))
   echo ""
   echo "WARNING: Iteration $iter TIMED OUT after ${CURRENT_TIMEOUT}s (consecutive: $CONSECUTIVE_TIMEOUTS)"
+  _log_event "WARN" "ralph" "timeout_detected" "{\"iteration\":$iter,\"timeout\":$CURRENT_TIMEOUT,\"consecutive_timeouts\":$CONSECUTIVE_TIMEOUTS,\"story_id\":\"$CURRENT_STORY_ID\"}"
 
   if [ "$CONSECUTIVE_TIMEOUTS" -ge "$MAX_CONSECUTIVE_TIMEOUTS" ]; then
     echo "CRITICAL: $MAX_CONSECUTIVE_TIMEOUTS consecutive timeouts — stopping"
+    _log_event "CRITICAL" "ralph" "max_timeouts_reached" "{\"consecutive_timeouts\":$CONSECUTIVE_TIMEOUTS,\"max_allowed\":$MAX_CONSECUTIVE_TIMEOUTS,\"story_id\":\"$CURRENT_STORY_ID\"}"
     rm -f "$HEARTBEAT_FILE"
     exit 1
   fi
@@ -113,6 +116,7 @@ handle_crash() {
 
   echo ""
   echo "CRITICAL: Iteration $iter crashed with exit code $exit_code"
+  _log_event "ERROR" "ralph" "crash_detected" "{\"iteration\":$iter,\"exit_code\":$exit_code,\"story_id\":\"$CURRENT_STORY_ID\",\"duration\":$duration}"
   echo "Last 20 lines of output:"
   echo "$OUTPUT" | tail -20
   echo "Possible causes: OOM kill, network error, permission denied, missing binary"
@@ -175,12 +179,16 @@ check_completion() {
 
   if [ "$skipped" -eq "$TOTAL_STORIES" ]; then
     echo "CRITICAL: All $TOTAL_STORIES stories were skipped — false complete"
+    _log_event "CRITICAL" "ralph" "false_complete" "{\"skipped\":$skipped,\"total\":$TOTAL_STORIES,\"reason\":\"all_stories_skipped\"}"
     state_mark_session_status "$STATE_FILE" "stopped_all_skipped"
     echo "$(date -u +"%Y-%m-%dT%H:%M:%S+08:00")|false_complete|all_stories_skipped|$skipped/$TOTAL_STORIES skipped|$(date +%s)" >> "$RALPH_RUNTIME_DIR/.alerts"
     rm -f "$HEARTBEAT_FILE"
     exit 1
   elif [ "$skipped" -gt 0 ]; then
     echo "WARNING: $skipped/$TOTAL_STORIES stories skipped. Only $((TOTAL_STORIES - skipped)) completed with real work."
+    _log_event "WARN" "ralph" "session_complete" "{\"skipped\":$skipped,\"total\":$TOTAL_STORIES,\"completed\":$((TOTAL_STORIES - skipped))}"
+  else
+    _log_event "INFO" "ralph" "session_complete" "{\"iteration\":$iter,\"total_stories\":$TOTAL_STORIES}"
   fi
 
   state_mark_session_status "$STATE_FILE" "complete"
@@ -199,6 +207,7 @@ check_completion() {
         mv "$PRD_FILE" "$folder/"
         [ -f "$PROGRESS_FILE" ] && mv "$PROGRESS_FILE" "$folder/"
         [ -f "$LAST_BRANCH_FILE" ] && mv "$LAST_BRANCH_FILE" "$folder/"
+        _log_event "INFO" "ralph" "archive_created" "{\"archive_folder\":\"$folder\",\"reason\":\"session_complete\",\"branch\":\"$branch\"}"
       fi
     fi
   fi
@@ -237,6 +246,7 @@ handle_no_changes() {
   if [ "$CONSECUTIVE_NO_CHANGES" -ge "$MAX_CONSECUTIVE_NO_CHANGES" ]; then
     echo ""
     echo "CRITICAL: $CONSECUTIVE_NO_CHANGES iterations with zero code changes — confirmed empty run"
+    _log_event "CRITICAL" "ralph" "empty_run_detected" "{\"consecutive_no_changes\":$CONSECUTIVE_NO_CHANGES,\"max_allowed\":$MAX_CONSECUTIVE_NO_CHANGES,\"story_id\":\"$CURRENT_STORY_ID\"}"
     state_mark_session_status "$STATE_FILE" "stopped_empty_run"
     exit 1
   fi
@@ -262,6 +272,7 @@ handle_story_budget() {
   echo ""
   echo "WARNING: Story $CURRENT_STORY_ID consumed $story_iter_count iterations (limit: $story_max_iter)"
   echo "  → Marking as skipped and moving to next story"
+  _log_event "WARN" "ralph" "story_budget_exhausted" "{\"story_id\":\"$CURRENT_STORY_ID\",\"iterations\":$story_iter_count,\"limit\":$story_max_iter}"
 
   cat > "$RALPH_RUNTIME_DIR/failure-snapshot.json" << EOF
 {

@@ -58,7 +58,17 @@ ACTION_SIGNAL="$RALPH_DIR/.overseer-action"
 echo "[overseer] Watching project: $PROJECT_NAME"
 echo "[overseer] Check interval: ${CHECK_INTERVAL}s, auto-heal: $AUTO_HEAL"
 
+# --- Structured logging helper ---
+_log_event() {
+  local level="$1" scope="$2" event="$3" event_data="${4:-null}"
+  python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" log_event "" \
+    --input "{\"level\":\"$level\",\"scope\":\"$scope\",\"event\":\"$event\",\"session_id\":\"overseer-${PROJECT_NAME}\",\"data\":$event_data}" \
+    > /dev/null 2>&1 || true
+}
+
 log() { echo "[$(date +%H:%M:%S)] $1" | tee -a "$OVERSEER_LOG"; }
+
+_log_event "INFO" "overseer" "overseer_start" "{\"project\":\"$PROJECT_NAME\",\"check_interval\":$CHECK_INTERVAL,\"auto_heal\":$AUTO_HEAL}"
 
 # Init overseer status
 python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" overseer_init_status "$OVERSEER_STATUS" --input \
@@ -74,15 +84,22 @@ while true; do
   NOW=$(date +%s)
   ELAPSED=$((NOW - OVERSEER_START))
   if [ "$ELAPSED" -ge "$OVERSEER_MAX_SECONDS" ]; then
-    log "Overseer reached max lifetime (${ELAPSED}s) — exiting"; rm -f "$ACTION_SIGNAL"; exit 0
+    log "Overseer reached max lifetime (${ELAPSED}s) — exiting"
+    _log_event "INFO" "overseer" "overseer_exit" "{\"reason\":\"max_lifetime\",\"elapsed_seconds\":$ELAPSED}"
+    rm -f "$ACTION_SIGNAL"; exit 0
   fi
 
   if ! tmux has-session -t "ralph-${PROJECT_NAME}" 2>/dev/null; then
-    log "Ralph session not found — waiting 60s"; sleep 60
+    log "Ralph session not found — waiting 60s"
+    _log_event "WARN" "overseer" "ralph_session_missing" "{\"project\":\"$PROJECT_NAME\"}"
+    sleep 60
     if ! tmux has-session -t "ralph-${PROJECT_NAME}" 2>/dev/null; then
-      log "Ralph session gone — overseer exiting"; rm -f "$ACTION_SIGNAL"; exit 0
+      log "Ralph session gone — overseer exiting"
+      _log_event "INFO" "overseer" "overseer_exit" "{\"reason\":\"ralph_session_gone\"}"
+      rm -f "$ACTION_SIGNAL"; exit 0
     fi
     log "Ralph session restored"
+    _log_event "INFO" "overseer" "ralph_session_restored" "{\"project\":\"$PROJECT_NAME\"}"
   fi
 
   if [ ! -f "$STATE_FILE" ]; then sleep "$CHECK_INTERVAL"; continue; fi
@@ -94,6 +111,9 @@ while true; do
     --input "{\"prd_path\":\"$PRD_FILE\"}" 2>/dev/null)
   if [ "$alert" != "null" ] && [ -n "$alert" ]; then
     log "  ALERT: $alert"
+    alert_type=$(echo "$alert" | python3 -c "import sys,json; print(json.load(sys.stdin).get('type','unknown'))" 2>/dev/null || echo "unknown")
+    alert_target=$(echo "$alert" | python3 -c "import sys,json; print(json.load(sys.stdin).get('target',''))" 2>/dev/null || echo "")
+    _log_event "WARN" "overseer" "stuck_story_alert" "{\"alert_type\":\"$alert_type\",\"target\":\"$alert_target\"}"
   fi
 
   # Spinning
@@ -101,6 +121,11 @@ while true; do
     --input "{\"prev_pending_count\":$PREV_PENDING_COUNT,\"spin_count\":$SPIN_COUNT}" 2>/dev/null)
   if [ -n "$spin_result" ]; then
     SPIN_COUNT=$(echo "$spin_result" | python3 -c "import sys,json; print(json.load(sys.stdin).get('spin_count',0))" 2>/dev/null || echo "$SPIN_COUNT")
+    spin_alert=$(echo "$spin_result" | python3 -c "import sys,json; print(json.load(sys.stdin).get('alert'))" 2>/dev/null || echo "null")
+    if [ "$spin_alert" != "null" ] && [ -n "$spin_alert" ]; then
+      log "  ALERT: Spinning detected (count: $SPIN_COUNT)"
+      _log_event "WARN" "overseer" "spinning_alert" "{\"spin_count\":$SPIN_COUNT}"
+    fi
   fi
 
   # Timeout escalation
@@ -111,6 +136,7 @@ while true; do
     if [ -n "$story_id" ] && [ -n "$new_timeout" ]; then
       _ralph_write_signal "$ACTION_SIGNAL" "TIMEOUT_OVERRIDE|$story_id|$new_timeout"
       log "  AUTO: Timeout override for $story_id → ${new_timeout}s"
+      _log_event "INFO" "overseer" "auto_heal_timeout" "{\"story_id\":\"$story_id\",\"new_timeout\":$new_timeout}"
     fi
   fi
 
@@ -120,9 +146,11 @@ while true; do
   if [ "$FREE_MB" != "-1" ] && [ -n "$FREE_MB" ] && [ "$AUTO_HEAL" = true ]; then
     if [ "$FREE_MB" -lt 100 ] 2>/dev/null; then
       log "  AUTO: Emergency memory cleanup (${FREE_MB}MB free)"
+      _log_event "WARN" "overseer" "auto_heal_memory" "{\"free_mb\":$FREE_MB,\"action\":\"emergency_cleanup\"}"
       rm -rf "$PROJECT_DIR/backend/dist" "$PROJECT_DIR/frontend/.vite" "$PROJECT_DIR/frontend/dist" 2>/dev/null || true
     elif [ "$FREE_MB" -lt 200 ] 2>/dev/null; then
       log "  WARN: Memory critically low: ${FREE_MB}MB"
+      _log_event "WARN" "overseer" "memory_low" "{\"free_mb\":$FREE_MB}"
       rm -rf "$PROJECT_DIR/backend/dist" "$PROJECT_DIR/frontend/.vite" 2>/dev/null || true
     fi
   fi
@@ -137,6 +165,7 @@ while true; do
     iter=$(jq -r '.session.currentIteration // 0' "$STATE_FILE" 2>/dev/null)
     story=$(jq -r '.currentStory.id // "none"' "$STATE_FILE" 2>/dev/null)
     log "Status: $status | Iteration: $iter | Story: $story | Mem: ${FREE_MB}MB"
+    _log_event "DEBUG" "overseer" "status_dump" "{\"status\":\"$status\",\"iteration\":$iter,\"story\":\"$story\",\"free_mb\":$FREE_MB,\"check_count\":$CHECK_COUNT}"
   fi
 
   sleep "$CHECK_INTERVAL"

@@ -80,6 +80,7 @@ CMD_MAP = {
     "render_constraints",
     "get_audit_rules",
     "validate_constraints",
+    "log_event",
 }
 
 
@@ -553,6 +554,32 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
         config = load_constraints(constraints_path)
         warnings = validate_constraints(config)
         return {"valid": len(warnings) == 0, "warnings": warnings}
+
+    if command == "log_event":
+        import os
+        from datetime import datetime, timedelta, timezone
+
+        CST8 = timezone(timedelta(hours=8))
+        runtime_dir = Path(data.get("runtime_dir", os.environ.get("RALPH_RUNTIME_DIR", ".")))
+        log_dir = runtime_dir / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        today = datetime.now(CST8).strftime("%Y-%m-%d")
+        log_file = log_dir / f"harness-{today}.jsonl"
+
+        record = {
+            "ts": datetime.now(CST8).strftime("%Y-%m-%dT%H:%M:%S+08:00"),
+            "level": data.get("level", "INFO").upper(),
+            "scope": data.get("scope", "ralph"),
+            "event": data.get("event", ""),
+        }
+        if data.get("session_id"):
+            record["session_id"] = data["session_id"]
+        if data.get("data"):
+            record["data"] = data["data"]
+
+        with open(log_file, "a", encoding="utf-8", buffering=1) as f:
+            f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+        return {"ok": True}
 
     raise ValueError(f"Unknown command: {command}")
 

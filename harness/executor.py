@@ -6,9 +6,11 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from harness.discovery import find_workspace_root
+from harness.logger import capture_stdout_stderr, get_logger
 
 
 def run_ralph(
@@ -56,16 +58,42 @@ def run_ralph(
         cmd.append("--no-overseer")
     cmd.append(str(max_iter))
 
+    logger = get_logger(actual_runtime)
+    log_file = logger.get_log_dir() / "ralph.stdout.log"
+    start = time.time()
+    logger.info(
+        "executor",
+        "subprocess_start",
+        {
+            "cmd": cmd,
+            "cwd": str(project_dir),
+            "env_keys": list(env.keys()),
+        },
+    )
+
     sys.stdout.flush()
     sys.stderr.flush()
-    proc = subprocess.Popen(
-        cmd,
-        env=env,
-        cwd=str(project_dir),
-        stdout=sys.stdout,
-        stderr=sys.stderr,
+    with capture_stdout_stderr(log_file, capture=True):
+        proc = subprocess.Popen(
+            cmd,
+            env=env,
+            cwd=str(project_dir),
+            stdout=sys.stdout,
+            stderr=sys.stderr,
+        )
+        exit_code = proc.wait()
+
+    duration_ms = int((time.time() - start) * 1000)
+    logger.info(
+        "executor",
+        "subprocess_end",
+        {
+            "cmd": cmd,
+            "exit_code": exit_code,
+            "duration_ms": duration_ms,
+        },
     )
-    return proc.wait()
+    return exit_code
 
 
 def run_bootstrap(templates_dir: Path, runtime_dir: Path, project_dir: Path) -> int:

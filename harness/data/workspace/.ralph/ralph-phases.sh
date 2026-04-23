@@ -70,6 +70,17 @@ else
 fi
 export PROJECT_NAME
 
+# Generate a stable session ID for this multi-phase run
+SESSION_ID="ralph-phases-${PROJECT_NAME}-$(date +%Y%m%d-%H%M%S)"
+
+# --- Logging helper (mirrors ralph.sh) ---
+_log_event() {
+  local level="$1" scope="$2" event="$3" event_data="${4:-null}"
+  python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" log_event "" \
+    --input "{\"level\":\"$level\",\"scope\":\"$scope\",\"event\":\"$event\",\"session_id\":\"$SESSION_ID\",\"data\":$event_data}" \
+    > /dev/null 2>&1 || true
+}
+
 # Source state management from templates
 source "$RALPH_TEMPLATES_DIR/ralph-state.sh"
 
@@ -126,6 +137,7 @@ launch_overseer() {
   echo "  Overseer PID: $OVERSEER_PID"
   echo "=================================="
   echo ""
+  _log_event "INFO" "ralph" "overseer_launched" "{\"pid\":$OVERSEER_PID,\"project\":\"$project_name\",\"check_interval\":30,\"auto_heal\":true}"
 }
 
 cleanup_overseer() {
@@ -149,6 +161,7 @@ PLAN_TITLE=$(jq -r '(.planTitle // .plan_title // "Untitled Plan")' "$MANIFEST" 
 echo "=== Multi-phase Ralph Runner ==="
 echo "Plan: $PLAN_TITLE"
 echo "Total phases: $TOTAL_PHASES"
+_log_event "INFO" "ralph" "multi_phase_start" "{\"plan\":\"$PLAN_TITLE\",\"total_phases\":$TOTAL_PHASES,\"tool\":\"$TOOL\",\"max_iterations\":$MAX_ITERATIONS}"
 
 # Start the overseer
 launch_overseer
@@ -159,6 +172,7 @@ PHASE_NUM=$((LAST_COMPLETED + 1))
 
 if [ "$LAST_COMPLETED" -gt 0 ]; then
   echo "  Resuming from phase $PHASE_NUM (phase $LAST_COMPLETED previously completed)"
+  _log_event "INFO" "ralph" "multi_phase_resume" "{\"from_phase\":$PHASE_NUM,\"last_completed\":$LAST_COMPLETED}"
 fi
 
 # --- Generate initial ROADMAP.md (before first phase runs) ---
@@ -308,6 +322,7 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
   echo "  Phase $PHASE_NUM/$TOTAL_PHASES: $PHASE_TITLE"
   echo "  Branch: $PHASE_BRANCH"
   echo "============================================================"
+  _log_event "INFO" "ralph" "phase_start" "{\"phase\":$PHASE_NUM,\"total_phases\":$TOTAL_PHASES,\"title\":\"$PHASE_TITLE\",\"branch\":\"$PHASE_BRANCH\"}"
 
   # --- Archive previous phase's prd.json before overwriting ---
   # Prevents cross-phase contamination: if Phase 1 failed and left prd.json,
@@ -367,8 +382,10 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
 
   if [ $PHASE_EXIT -eq 0 ]; then
     echo "Phase $PHASE_NUM completed successfully!"
+    _log_event "INFO" "ralph" "phase_complete" "{\"phase\":$PHASE_NUM,\"title\":\"$PHASE_TITLE\",\"exit_code\":$PHASE_EXIT}"
   else
     echo "Phase $PHASE_NUM completed with exit code $PHASE_EXIT (may have hit max iterations)"
+    _log_event "WARN" "ralph" "phase_failed" "{\"phase\":$PHASE_NUM,\"title\":\"$PHASE_TITLE\",\"exit_code\":$PHASE_EXIT}"
 
     # --- Phase exhaustion auto-split (Layer 4 Recovery) ---
     # Check if there are still pending stories
@@ -423,8 +440,10 @@ PHASE_EOF
           "$MANIFEST" > "${MANIFEST}.tmp" && mv "${MANIFEST}.tmp" "$MANIFEST" 2>/dev/null || true
 
         echo "  [phase-exhaust] Updated manifest: total phases now $((TOTAL_PHASES + PENDING_COUNT))"
+        _log_event "INFO" "ralph" "phase_auto_split" "{\"phase\":$PHASE_NUM,\"pending_count\":$PENDING_COUNT,\"new_total_phases\":$((TOTAL_PHASES + PENDING_COUNT))}"
       else
         echo "  [phase-exhaust] Too many pending stories ($PENDING_COUNT) — recommend redefining PRD with smaller stories"
+        _log_event "WARN" "ralph" "phase_exhaust" "{\"phase\":$PHASE_NUM,\"pending_count\":$PENDING_COUNT,\"recommendation\":\"redefine_prd\"}"
       fi
     fi
   fi
@@ -541,4 +560,5 @@ done
 echo ""
 echo "=== All $TOTAL_PHASES phases complete ==="
 echo "Check overseer-status.json for the full monitoring log."
+_log_event "INFO" "ralph" "multi_phase_complete" "{\"total_phases\":$TOTAL_PHASES,\"plan\":\"$PLAN_TITLE\"}"
 exit 0
