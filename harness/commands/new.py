@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -17,6 +16,50 @@ def register_new(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser
     parser.add_argument("name", help="Project name")
     parser.add_argument("--template", default="nestjs-vue", help="Project template (default: nestjs-vue)")
     parser.set_defaults(func=handle_new)
+
+
+def _symlink_file(src: Path, dst: Path) -> None:
+    """Create a symlink from dst to src, replacing dst if it exists."""
+    if dst.exists() or dst.is_symlink():
+        dst.unlink()
+    dst.symlink_to(src.resolve())
+
+
+def _symlink_dir(src: Path, dst: Path) -> None:
+    """Create a directory symlink from dst to src, replacing dst if it exists."""
+    if dst.exists() or dst.is_symlink():
+        dst.unlink()
+    dst.symlink_to(src.resolve(), target_is_directory=True)
+
+
+def _sync_ralph_symlinks(workspace_ralph: Path, project_ralph: Path) -> list[str]:
+    """Symlink shared .ralph/ content from workspace; create runtime-only dirs locally."""
+    project_ralph.mkdir(parents=True, exist_ok=True)
+    synced: list[str] = []
+
+    # Files / dirs that are shared (symlinked)
+    for item in workspace_ralph.iterdir():
+        name = item.name
+        dst = project_ralph / name
+
+        # Skip macOS metadata and runtime-only dirs
+        if name == ".DS_Store":
+            continue
+
+        if item.is_dir():
+            if name == "logs":
+                # Runtime-only: create real directory
+                dst.mkdir(parents=True, exist_ok=True)
+                continue
+            # Symlink shared directories (lib, prompts)
+            _symlink_dir(item, dst)
+            synced.append(f"{name}/ → symlink")
+        else:
+            # Symlink shared files (scripts, docs, configs)
+            _symlink_file(item, dst)
+            synced.append(f"{name} → symlink")
+
+    return synced
 
 
 def handle_new(args: argparse.Namespace) -> int:
@@ -42,6 +85,7 @@ def handle_new(args: argparse.Namespace) -> int:
     print(info(f"Creating project '{args.name}' from template '{args.template}'"))
 
     # Copy template
+    import shutil
     shutil.copytree(template_path, project_path)
 
     # 1. Ensure IDENTITY.md exists
@@ -73,54 +117,26 @@ def handle_new(args: argparse.Namespace) -> int:
         (project_path / "tasks" / subdir).mkdir(parents=True, exist_ok=True)
     print(info("Created tasks/ directories"))
 
-    # 4. Sync .ralph/ from workspace root
+    # 4. Symlink .ralph/ from workspace root (shared content)
     workspace_ralph = workspace / ".ralph"
     project_ralph = project_path / ".ralph"
     if workspace_ralph.is_dir():
-        project_ralph.mkdir(parents=True, exist_ok=True)
-        # Copy core files
-        core_files = [
-            "ralph.sh", "ralph-phases.sh", "ralph-state.sh", "ralph-recovery.sh",
-            "ralph-overseer.sh", "ralph-resume.sh", "ralph-guardian.sh",
-            "ralph-loop-handlers.sh", "ralph-runner.sh", "ralph-watchdog.sh",
-            "CLAUDE.md", "AGENTS.md", "prompt.md", "prd.json.example", "constraints.yaml",
-        ]
-        for fname in core_files:
-            src = workspace_ralph / fname
-            dst = project_ralph / fname
-            if src.exists() and not dst.exists():
-                shutil.copy2(src, dst)
-        # Copy lib/
-        lib_src = workspace_ralph / "lib"
-        lib_dst = project_ralph / "lib"
-        if lib_src.is_dir():
-            lib_dst.mkdir(parents=True, exist_ok=True)
-            for f in lib_src.iterdir():
-                if f.is_file() and not (lib_dst / f.name).exists():
-                    shutil.copy2(f, lib_dst / f.name)
-        # Copy prompts/
-        prompts_src = workspace_ralph / "prompts"
-        prompts_dst = project_ralph / "prompts"
-        if prompts_src.is_dir():
-            prompts_dst.mkdir(parents=True, exist_ok=True)
-            for f in prompts_src.iterdir():
-                if f.is_file() and not (prompts_dst / f.name).exists():
-                    shutil.copy2(f, prompts_dst / f.name)
-        # Make scripts executable
-        for f in project_ralph.glob("*.sh"):
-            f.chmod(f.stat().st_mode | 0o111)
-        print(info("Synced .ralph/ from workspace"))
+        synced = _sync_ralph_symlinks(workspace_ralph, project_ralph)
+        for line in synced:
+            print(info(f"  .ralph/{line}"))
+        print(info("Linked .ralph/ from workspace (symlinks)"))
 
     # 5. Link phases/ directory
     shared_phases = workspace / "projects" / ".ralph" / "phases"
     shared_phases.mkdir(parents=True, exist_ok=True)
     project_phases_link = project_ralph / "phases"
-    if not project_phases_link.exists():
-        try:
-            project_phases_link.symlink_to(shared_phases.resolve())
-            print(info("Linked phases/ directory"))
-        except OSError:
-            pass
+    if project_phases_link.exists() or project_phases_link.is_symlink():
+        project_phases_link.unlink()
+    try:
+        project_phases_link.symlink_to(shared_phases.resolve(), target_is_directory=True)
+        print(info("Linked phases/ directory"))
+    except OSError as e:
+        print(warn(f"Could not link phases/: {e}"))
 
     # 6. Initialize git if not present
     git_dir = project_path / ".git"

@@ -51,24 +51,31 @@ fi
 
 Before proceeding, ensure `projects/$PROJECT_NAME/` has everything `/implement` needs. **Auto-repair instead of failing.**
 
+All shared `.ralph/` content is **symlinked** from workspace root; only runtime-only dirs (e.g. `logs/`) are created locally.
+
 ```bash
 PROJECT_DIR="projects/$PROJECT_NAME"
 REPAIRS=()
 
-# 1. Ensure .ralph/ exists with core files
-if [ ! -f "$PROJECT_DIR/.ralph/ralph-state.sh" ]; then
-  mkdir -p "$PROJECT_DIR/.ralph/lib" "$PROJECT_DIR/.ralph/prompts"
-  for f in ralph.sh ralph-phases.sh ralph-state.sh ralph-recovery.sh ralph-overseer.sh ralph-resume.sh ralph-guardian.sh ralph-loop-handlers.sh ralph-runner.sh ralph-watchdog.sh CLAUDE.md AGENTS.md prompt.md prd.json.example constraints.yaml; do
-    [ -f ".ralph/$f" ] && cp ".ralph/$f" "$PROJECT_DIR/.ralph/$f"
+# 1. Ensure .ralph/ is symlinked from workspace root
+if [ ! -L "$PROJECT_DIR/.ralph/ralph-state.sh" ]; then
+  mkdir -p "$PROJECT_DIR/.ralph"
+  for item in .ralph/*; do
+    [ -e "$item" ] || continue
+    name=$(basename "$item")
+    dst="$PROJECT_DIR/.ralph/$name"
+    # Skip macOS metadata
+    [ "$name" = ".DS_Store" ] && continue
+    # Runtime-only dir: create real directory
+    if [ "$name" = "logs" ] && [ -d "$item" ]; then
+      mkdir -p "$dst"
+      continue
+    fi
+    # Remove existing file/dir before creating symlink
+    [ -e "$dst" ] && rm -rf "$dst"
+    ln -s "$(pwd)/$item" "$dst" 2>/dev/null || true
   done
-  for f in .ralph/lib/*; do
-    [ -f "$f" ] && cp "$f" "$PROJECT_DIR/.ralph/lib/"
-  done
-  for f in .ralph/prompts/*; do
-    [ -f "$f" ] && cp "$f" "$PROJECT_DIR/.ralph/prompts/"
-  done
-  chmod +x "$PROJECT_DIR/.ralph"/*.sh 2>/dev/null || true
-  REPAIRS+=(".ralph/ synced")
+  REPAIRS+=(".ralph/ linked")
 fi
 
 # 2. Ensure IDENTITY.md exists
