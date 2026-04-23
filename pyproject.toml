@@ -29,6 +29,9 @@ harness = "harness.cli:main"
 where = ["."]
 include = ["harness*"]
 
+[tool.setuptools.package-data]
+harness = ["data/**/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]

@@ -27,17 +27,20 @@ def _get_builtin_template() -> Path:
 
 def _copy_template(src: Path, dst: Path, force: bool = False) -> None:
     """Recursively copy src to dst, optionally overwriting."""
-    if dst.exists() and not force:
-        # Skip if already exists (for files)
-        return
     if src.is_dir():
-        if dst.exists() and force:
-            shutil.rmtree(dst)
         if not dst.exists():
             shutil.copytree(src, dst)
+        elif force:
+            shutil.rmtree(dst)
+            shutil.copytree(src, dst)
+        else:
+            # dst exists and not force — merge: copy missing files / overwrite existing
+            for item in src.iterdir():
+                _copy_template(item, dst / item.name, force=force)
     else:
-        if dst.exists() and force:
-            dst.unlink()
+        if dst.exists() and not force:
+            return
+        dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
 
 
