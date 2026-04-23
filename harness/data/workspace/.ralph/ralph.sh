@@ -432,18 +432,11 @@ else
 fi
 
 # Timeout configuration (seconds)
-# US-FINAL and other long-running stories get extended timeout
-DEFAULT_TIMEOUT=900      # 15 minutes for normal stories (increased from 10min)
+# Per-story timeout is read from prd.json each iteration (default below).
+# US-FINAL always gets LONG_TIMEOUT. Complex stories can set .timeout field.
+DEFAULT_TIMEOUT=900      # 15 minutes for normal stories
 LONG_TIMEOUT=1200        # 20 minutes for US-FINAL
 CURRENT_TIMEOUT=$DEFAULT_TIMEOUT
-
-# Check if US-FINAL (or US-FINAL-A/B/C split) is pending (needs extended timeout)
-if [ -f "$PRD_FILE" ]; then
-  if jq -e '.userStories[] | select((.id == "US-FINAL" or (.id | startswith("US-FINAL-"))) and .passes == false)' "$PRD_FILE" > /dev/null 2>&1; then
-    CURRENT_TIMEOUT=$LONG_TIMEOUT
-    echo "US-FINAL pending — using extended timeout: ${CURRENT_TIMEOUT}s"
-  fi
-fi
 
 CONSECUTIVE_TIMEOUTS=0
 MAX_CONSECUTIVE_TIMEOUTS=3
@@ -457,6 +450,19 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   ITERATION_START=$(date +%s)
   CURRENT_STORY_ID=$(jq -r '.userStories[] | select(.passes == false) | .id' "$PRD_FILE" 2>/dev/null | head -1 || echo "")
   CURRENT_STORY_TITLE=$(jq -r --arg sid "$CURRENT_STORY_ID" '.userStories[] | select(.id == $sid) | .title' "$PRD_FILE" 2>/dev/null || echo "")
+
+  # --- Per-story timeout: read from prd.json or use default ---
+  CURRENT_TIMEOUT=$DEFAULT_TIMEOUT
+  if [ -n "$CURRENT_STORY_ID" ] && [ -f "$PRD_FILE" ]; then
+    STORY_TIMEOUT_VAL=$(jq -r --arg sid "$CURRENT_STORY_ID" '.userStories[] | select(.id == $sid) | (.timeout // 0)' "$PRD_FILE" 2>/dev/null || echo "0")
+    if [ -n "$STORY_TIMEOUT_VAL" ] && [ "$STORY_TIMEOUT_VAL" -gt 0 ] 2>/dev/null; then
+      CURRENT_TIMEOUT=$STORY_TIMEOUT_VAL
+    fi
+  fi
+  # US-FINAL always gets extended timeout
+  if [ -n "$CURRENT_STORY_ID" ] && echo "$CURRENT_STORY_ID" | grep -qE '^US-FINAL'; then
+    CURRENT_TIMEOUT=$LONG_TIMEOUT
+  fi
 
   # --- Workflow guard: verify we are on the correct story ---
   if [ -n "$CURRENT_STORY_ID" ]; then

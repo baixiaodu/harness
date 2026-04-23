@@ -40,6 +40,7 @@ CMD_MAP = {
     "record_story_complete",
     "mark_session_status",
     "set_phase",
+    "reset_for_phase",
     "build_recovery_context",
     "snapshot_working_tree",
     "restore_working_tree",
@@ -208,6 +209,14 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
                 data.get("phase_num", 0),
                 data.get("total_phases", 0),
                 data.get("phase_title", ""),
+            ).model_dump_json()
+        )
+
+    if command == "reset_for_phase":
+        return json.loads(
+            st.reset_for_phase(
+                path,
+                Path(data["prd_path"]) if data.get("prd_path") else Path("."),
             ).model_dump_json()
         )
 

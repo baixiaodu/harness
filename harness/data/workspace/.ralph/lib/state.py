@@ -182,7 +182,18 @@ def update_iteration(
     state.session.current_iteration = iteration
     state.session.last_iteration_end = now_dt
     state.session.last_exit_code = exit_code
-    state.session.status = "running"
+
+    # Determine session status based on exit code
+    if exit_code == 0:
+        # Normal iteration — still running unless all stories done
+        state.session.status = "running"
+    elif exit_code == 124:
+        # Timeout — agent needs recovery (longer timeout or simpler prompt)
+        state.session.status = "recovering"
+    else:
+        # Crash (non-zero, non-timeout) — needs recovery
+        state.session.status = "recovering"
+
     state.session.tmux_session = session_name
 
     state.current_story = schemas.CurrentStory(
@@ -368,6 +379,75 @@ def set_phase(
         total=total_phases,
         title=phase_title,
     )
+    save_state(path, state)
+    return state
+
+
+def reset_for_phase(
+    path: Path,
+    prd_path: Path,
+) -> schemas.SessionState:
+    """Reset currentStory and pendingStories from a new phase's prd.json.
+
+    Called by ralph-phases.sh when advancing to the next phase.
+    Ensures session-state matches the new phase's prd.json so the
+    agent starts on the correct story instead of carrying over the
+    previous phase's currentStory.
+    """
+    state = load_state(path)
+    now_dt = _now_dt()
+
+    import json as _json
+
+    pending_ids: list[str] = []
+    first_story_id = ""
+    first_story_title = ""
+
+    if prd_path.exists():
+        try:
+            prd = _json.loads(prd_path.read_text(encoding="utf-8"))
+            for story in prd.get("userStories", []):
+                if story.get("passes") is False:
+                    pending_ids.append(story["id"])
+            if pending_ids:
+                first_story_id = pending_ids[0]
+                first_story_title = next(
+                    (
+                        s.get("title", "")
+                        for s in prd.get("userStories", [])
+                        if s.get("id") == first_story_id
+                    ),
+                    "",
+                )
+        except (_json.JSONDecodeError, KeyError):
+            pass
+
+    # Read per-story timeout from prd.json (default 900s)
+    story_timeout = 900
+    if prd_path.exists():
+        try:
+            prd = _json.loads(prd_path.read_text(encoding="utf-8"))
+            for s in prd.get("userStories", []):
+                if s.get("id") == first_story_id and s.get("timeout"):
+                    story_timeout = int(s["timeout"])
+                    break
+            # US-FINAL always gets extended timeout
+            if first_story_id and first_story_id.startswith("US-FINAL"):
+                story_timeout = 1200
+        except (ValueError, _json.JSONDecodeError, KeyError):
+            pass
+
+    state.current_story = schemas.CurrentStory(
+        id=first_story_id,
+        title=first_story_title,
+        attempt_number=1,
+        started_at=now_dt,
+        timeout_seconds=story_timeout,
+    )
+    state.pending_stories = pending_ids
+    state.session.status = "running"
+    state.session.last_iteration_end = now_dt
+
     save_state(path, state)
     return state
 

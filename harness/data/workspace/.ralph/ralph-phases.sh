@@ -365,6 +365,13 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
   state_set_phase "$STATE_FILE" "$PHASE_NUM" "$TOTAL_PHASES" "$PHASE_TITLE"
   echo "  Phase context updated in session state"
 
+  # Reset currentStory and pendingStories from the new phase's prd.json.
+  # Prevents carrying over the previous phase's currentStory, which causes
+  # the agent to start on the wrong story.
+  python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" reset_for_phase "$STATE_FILE" \
+    --input "{\"prd_path\":\"$PRD_FILE\"}" >/dev/null 2>&1 || true
+  echo "  Session state reset for Phase $PHASE_NUM"
+
   # Infrastructure and complex phases need more iterations
   if [ "$PHASE_NUM" -le 2 ]; then
     MAX_ITER=25  # Auth and infra phases need more iterations

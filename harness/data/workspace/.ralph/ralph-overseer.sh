@@ -89,11 +89,41 @@ while true; do
     rm -f "$ACTION_SIGNAL"; exit 0
   fi
 
-  if ! tmux has-session -t "ralph-${PROJECT_NAME}" 2>/dev/null; then
+  # --- Ralph process detection: tmux first, heartbeat fallback ---
+  RALPH_ALIVE=false
+  if tmux has-session -t "ralph-${PROJECT_NAME}" 2>/dev/null; then
+    RALPH_ALIVE=true
+  else
+    # Fallback: check heartbeat file freshness (supports harness run without tmux)
+    HEARTBEAT_FILE="$RALPH_DIR/.heartbeat"
+    if [ -f "$HEARTBEAT_FILE" ]; then
+      HEARTBEAT_TS=$(cat "$HEARTBEAT_FILE" | cut -d'|' -f2 2>/dev/null || echo "0")
+      if [ -n "$HEARTBEAT_TS" ] && [ "$HEARTBEAT_TS" -gt 0 ] 2>/dev/null; then
+        HEARTBEAT_AGE=$((NOW - HEARTBEAT_TS))
+        if [ "$HEARTBEAT_AGE" -lt 300 ]; then
+          RALPH_ALIVE=true
+        fi
+      fi
+    fi
+  fi
+
+  if [ "$RALPH_ALIVE" = false ]; then
     log "Ralph session not found — waiting 60s"
     _log_event "WARN" "overseer" "ralph_session_missing" "{\"project\":\"$PROJECT_NAME\"}"
     sleep 60
-    if ! tmux has-session -t "ralph-${PROJECT_NAME}" 2>/dev/null; then
+    # Re-check after wait
+    RALPH_ALIVE=false
+    if tmux has-session -t "ralph-${PROJECT_NAME}" 2>/dev/null; then
+      RALPH_ALIVE=true
+    elif [ -f "$RALPH_DIR/.heartbeat" ]; then
+      HEARTBEAT_TS=$(cat "$RALPH_DIR/.heartbeat" | cut -d'|' -f2 2>/dev/null || echo "0")
+      if [ -n "$HEARTBEAT_TS" ] && [ "$HEARTBEAT_TS" -gt 0 ] 2>/dev/null; then
+        NOW2=$(date +%s)
+        HEARTBEAT_AGE=$((NOW2 - HEARTBEAT_TS))
+        [ "$HEARTBEAT_AGE" -lt 300 ] && RALPH_ALIVE=true
+      fi
+    fi
+    if [ "$RALPH_ALIVE" = false ]; then
       log "Ralph session gone — overseer exiting"
       _log_event "INFO" "overseer" "overseer_exit" "{\"reason\":\"ralph_session_gone\"}"
       rm -f "$ACTION_SIGNAL"; exit 0
