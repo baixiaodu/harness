@@ -30,7 +30,48 @@ def handle_run(args: argparse.Namespace) -> int:
         print(error("Could not find .ralph/ templates directory."), file=sys.stderr)
         return 1
 
-    runtime = templates  # Runtime dir is workspace's .ralph/
+    runtime = project / ".ralph" if (project / ".ralph").exists() else templates
+
+    # --- Workflow guard: prevent concurrent sessions ---
+    import subprocess
+    import sys
+
+    project_name = project.name
+    tmux_session = f"ralph-{project_name}"
+    tmux_check = subprocess.run(
+        ["tmux", "has-session", "-t", tmux_session],
+        capture_output=True,
+    )
+    if tmux_check.returncode == 0:
+        print(
+            error(
+                f"Ralph session already running for '{project_name}' "
+                f"(tmux session: {tmux_session}).\n"
+                f"Attach with: tmux attach -t {tmux_session}\n"
+                f"Or kill with: tmux kill-session -t {tmux_session}"
+            ),
+            file=sys.stderr,
+        )
+        return 1
+
+    state_file = runtime / "session-state.json"
+    if state_file.exists():
+        try:
+            import json as _json
+            state = _json.loads(state_file.read_text(encoding="utf-8"))
+            status = state.get("session", {}).get("status", "")
+            if status == "running":
+                print(
+                    error(
+                        f"Session state shows 'running' but tmux session not found.\n"
+                        f"State file: {state_file}\n"
+                        f"Reset with: rm {state_file}"
+                    ),
+                    file=sys.stderr,
+                )
+                return 1
+        except Exception:
+            pass
 
     print(info(f"Project:   {project}"))
     print(info(f"Workspace: {workspace}"))

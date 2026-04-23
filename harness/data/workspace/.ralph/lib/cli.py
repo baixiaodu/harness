@@ -81,6 +81,9 @@ CMD_MAP = {
     "get_audit_rules",
     "validate_constraints",
     "log_event",
+    "workflow_validate_prd",
+    "workflow_validate_session",
+    "workflow_validate_story_order",
 }
 
 
@@ -554,6 +557,24 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
         config = load_constraints(constraints_path)
         warnings = validate_constraints(config)
         return {"valid": len(warnings) == 0, "warnings": warnings}
+
+    # Workflow guards
+    if command == "workflow_validate_prd":
+        from lib import workflow_guard as wg
+        ok, first_pending, violation = wg.validate_story_order(path)
+        return {"ok": ok, "first_pending": first_pending, "violation": violation}
+
+    if command == "workflow_validate_session":
+        from lib import workflow_guard as wg
+        ok, reason = wg.validate_session_can_start(path)
+        return {"ok": ok, "reason": reason}
+
+    if command == "workflow_validate_story_order":
+        from lib import workflow_guard as wg
+        ok, violation = wg.enforce_sequential_execution(
+            path, data.get("current_story_id", "")
+        )
+        return {"ok": ok, "violation": violation}
 
     if command == "log_event":
         import os

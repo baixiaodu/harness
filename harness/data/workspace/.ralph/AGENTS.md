@@ -107,6 +107,16 @@ If ALL stories are complete and passing, reply with:
 
 If there are still stories with `passes: false`, end your response normally (another iteration will pick up the next story).
 
+## Workflow Discipline — MANDATORY
+
+1. **One story at a time**: You MUST implement exactly ONE userStory per iteration.
+2. **Strict sequential order**: Work on stories in the exact order they appear in `prd.json`. Story N MUST NOT be started until stories 1..N-1 have `passes: true`.
+3. **No skipping**: You MUST NOT mark a story `passes: true` unless ALL preceding stories are also `passes: true`.
+4. **No premature completion**: Do NOT mark `passes: true` if acceptance criteria are not met. It is better to leave `passes: false` and report blockers.
+5. **No cross-story work**: Do NOT create files, modify code, or run commands that belong to a different story. Focus ONLY on the current story's scope.
+6. **Completion verification**: Before marking `passes: true`, re-read `prd.json` to confirm the story you completed is indeed the first pending one.
+7. **Violation = halt**: If you discover you are working on the wrong story, STOP immediately and report the violation. Do NOT continue.
+
 ## Important
 
 - Work on ONE story per iteration

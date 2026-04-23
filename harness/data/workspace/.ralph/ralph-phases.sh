@@ -341,6 +341,20 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
   # Copy phase PRD to active prd.json
   cp "$PHASE_PRD" "$PRD_FILE"
 
+  # --- Workflow guard: validate phase PRD story order ---
+  PHASE_PRD_CHECK=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" workflow_validate_prd "$PRD_FILE" 2>/dev/null || echo '{"ok":true}')
+  PHASE_PRD_OK=$(echo "$PHASE_PRD_CHECK" | jq -r '.ok // true')
+  if [ "$PHASE_PRD_OK" != "true" ]; then
+    PHASE_VIOLATION=$(echo "$PHASE_PRD_CHECK" | jq -r '.violation // "Unknown PRD violation"')
+    echo "CRITICAL: Phase $PHASE_NUM PRD has story order violation"
+    echo "  → $PHASE_VIOLATION"
+    _log_event "CRITICAL" "ralph" "phase_prd_order_violation" \
+      "{\"phase\":$PHASE_NUM,\"violation\":\"$PHASE_VIOLATION\"}"
+    # Continue to next phase instead of halting entire multi-phase run
+    PHASE_NUM=$((PHASE_NUM + 1))
+    continue
+  fi
+
   # Reset progress for this phase
   echo "# Ralph Progress Log - Phase $PHASE_NUM: $PHASE_TITLE" > "$PROGRESS_FILE"
   echo "Started: $(date)" >> "$PROGRESS_FILE"

@@ -1,0 +1,593 @@
+"""Core state operations — pure functions accepting/returning typed models.
+
+All I/O goes through Path objects; atomic writes use .tmp + rename with
+automatic cleanup on failure.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import subprocess
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Generator
+
+from . import schemas
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+CST8 = timezone(timedelta(hours=8))
+
+
+def _now() -> str:
+    """ISO-8601 timestamp with +08:00 offset (matches existing Ralph convention)."""
+    return datetime.now(CST8).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+
+
+def _now_dt() -> datetime:
+    """Current datetime as a timezone-aware datetime object."""
+    return datetime.now(CST8)
+
+
+# ---------------------------------------------------------------------------
+# File locking (POSIX advisory locks, compatible with bash flock)
+# ---------------------------------------------------------------------------
+
+
+def _lock_path(state_path: Path) -> Path:
+    """Derive lock file path from state file path."""
+    return state_path.with_suffix(state_path.suffix + ".lock")
+
+
+@contextmanager
+def _state_lock(state_path: Path, exclusive: bool = True) -> Generator[None, None, None]:
+    """Acquire a POSIX advisory lock around state I/O.
+
+    Uses fcntl.flock which is wire-compatible with the ``flock`` CLI utility
+    used in bash scripts.  This ensures Python and bash writers can coordinate
+    access to the same state file.
+    """
+    lock_file = _lock_path(state_path)
+    fd = os.open(str(lock_file), os.O_CREAT | os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+# ---------------------------------------------------------------------------
+# Session state
+# ---------------------------------------------------------------------------
+
+
+def load_state(path: Path) -> schemas.SessionState:
+    """Load and validate session-state.json. Raises ValidationError on corruption."""
+    with _state_lock(path, exclusive=False):
+        return schemas.SessionState.from_file(path)
+
+
+def save_state(path: Path, state: schemas.SessionState) -> None:
+    """Atomic write with .tmp cleanup on failure."""
+    with _state_lock(path, exclusive=True):
+        state.to_file(path)
+
+
+def init_state(
+    path: Path,
+    project_name: str,
+    project_dir: str,
+    session_name: str,
+    tool: str,
+    max_iterations: int,
+    prd_path: Path | None = None,
+) -> schemas.SessionState:
+    """Create a brand-new session-state.json for a fresh Ralph run.
+
+    Reads pending/completed story IDs from prd.json if available.
+    """
+    now = _now()
+    now_dt = _now_dt()
+    pending_ids: list[str] = []
+    completed_ids: list[str] = []
+
+    if prd_path and prd_path.exists():
+        import json as _json
+
+        try:
+            prd = _json.loads(prd_path.read_text(encoding="utf-8"))
+            for story in prd.get("userStories", []):
+                if story.get("passes") is False:
+                    pending_ids.append(story["id"])
+                elif story.get("passes") is True:
+                    completed_ids.append(story["id"])
+        except (json.JSONDecodeError, KeyError):
+            pass
+
+    session_id = f"{session_name}-{now_dt.strftime('%Y%m%d-%H%M%S')}"
+
+    state = schemas.SessionState(
+        project=project_name,
+        project_dir=project_dir,
+        session=schemas.SessionInfo(
+            id=session_id,
+            started_at=now_dt,
+            tool=tool,
+            tmux_session=session_name,
+            max_iterations=max_iterations,
+            current_iteration=0,
+            last_iteration_end=now_dt,
+            last_exit_code=0,
+            status="running",
+        ),
+        current_story=schemas.CurrentStory(
+            id="",
+            title="",
+            attempt_number=0,
+            started_at=now_dt,
+            timeout_seconds=0,
+        ),
+        pending_stories=pending_ids,
+        completed_stories=[
+            schemas.CompletedStory(id=sid) for sid in completed_ids
+        ],
+        failure_history=[],
+        heart_beat=schemas.HeartbeatInfo(
+            last_write=now_dt,
+            stale_threshold_seconds=600,
+        ),
+        skipped_stories=[],
+    )
+
+    state.to_file(path)
+    return state
+
+
+def update_iteration(
+    path: Path,
+    iteration: int,
+    exit_code: int,
+    duration: int,
+    story_id: str,
+    story_title: str,
+    pending_ids: list[str],
+    session_name: str,
+    timeout: int,
+) -> schemas.SessionState:
+    """Write per-iteration state updates."""
+    state = load_state(path)
+    now = _now()
+    now_dt = _now_dt()
+
+    # Compute attempt number
+    old_story = state.current_story.id
+    old_attempt = state.current_story.attempt_number
+    if exit_code != 0 and old_story == story_id:
+        new_attempt = old_attempt + 1
+    elif old_story != story_id:
+        new_attempt = 1
+    else:
+        new_attempt = old_attempt
+
+    # Compute startedAt: keep existing if same story
+    started_at = state.current_story.started_at if old_story == story_id else now_dt
+
+    state.session.current_iteration = iteration
+    state.session.last_iteration_end = now_dt
+    state.session.last_exit_code = exit_code
+    state.session.status = "running"
+    state.session.tmux_session = session_name
+
+    state.current_story = schemas.CurrentStory(
+        id=story_id,
+        title=story_title,
+        attempt_number=new_attempt,
+        started_at=started_at,
+        timeout_seconds=timeout,
+    )
+
+    state.pending_stories = pending_ids
+    state.heart_beat.last_write = now_dt
+
+    save_state(path, state)
+    return state
+
+
+def record_failure(
+    failure_path: Path,
+    state_path: Path,
+    story_id: str,
+    story_title: str,
+    iteration: int,
+    exit_code: int,
+    timeout: int,
+    duration: int,
+    last_output_lines: list[str] | None = None,
+    last_progress_entry: str = "N/A",
+    progress_path: Path | None = None,
+) -> tuple[schemas.FailureSnapshot, schemas.SessionState]:
+    """Write failure-snapshot.json and append to failureHistory in session-state."""
+    now = _now()
+    now_dt = _now_dt()
+
+    # Classify failure type
+    failure_type = "unknown"
+    diagnosis = ""
+    if exit_code == 124:
+        failure_type = "timeout"
+        diagnosis = f"Story {story_id} timed out after {timeout}s"
+    elif exit_code == 137:
+        failure_type = "oom_kill"
+        diagnosis = "Process killed by OOM (exit 137)"
+    elif exit_code == 134:
+        failure_type = "abort"
+        diagnosis = "Process aborted (exit 134)"
+    elif exit_code != 0:
+        failure_type = "crash"
+        diagnosis = f"Process crashed with exit code {exit_code}"
+
+    # Count previous failures for this story
+    prev_count = 0
+    if state_path.exists():
+        state = load_state(state_path)
+        prev_count = sum(
+            1 for e in state.failure_history if e.story_id == story_id
+        )
+    attempt_num = prev_count + 1
+
+    snapshot = schemas.FailureSnapshot(
+        story_id=story_id,
+        story_title=story_title,
+        iteration=iteration,
+        attempt_number=attempt_num,
+        exit_code=exit_code,
+        failure_type=failure_type,
+        timeout_seconds=timeout,
+        duration_seconds=duration,
+        timestamp=now_dt,
+        last_output_lines=last_output_lines or [],
+        last_progress_entry=last_progress_entry,
+        recovery_attempts=0,
+        max_recovery_attempts=3,
+        skipped=False,
+        diagnosis=schemas.DiagnosisEntry(category=failure_type, details=diagnosis),
+    )
+    snapshot.to_file(failure_path)
+
+    # Append to failureHistory
+    if state_path.exists():
+        state = load_state(state_path)
+        state.failure_history.append(
+            schemas.FailureEntry(
+                story_id=story_id,
+                attempt_number=attempt_num,
+                exit_code=exit_code,
+                failure_type=failure_type,
+                timestamp=now_dt,
+                diagnosis=diagnosis,
+                recovery_action="pending",
+            )
+        )
+        save_state(state_path, state)
+    else:
+        # Create minimal state
+        state = schemas.SessionState(
+            project="unknown",
+            project_dir="",
+            session=schemas.SessionInfo(
+                id="",
+                started_at=now_dt,
+                tool="",
+                tmux_session="",
+                max_iterations=0,
+                current_iteration=iteration,
+                last_iteration_end=now_dt,
+                last_exit_code=exit_code,
+                status="running",
+            ),
+            current_story=schemas.CurrentStory(
+                id=story_id,
+                title=story_title,
+                attempt_number=attempt_num,
+                started_at=now_dt,
+                timeout_seconds=timeout,
+            ),
+            pending_stories=[],
+            completed_stories=[],
+            failure_history=[
+                schemas.FailureEntry(
+                    story_id=story_id,
+                    attempt_number=attempt_num,
+                    exit_code=exit_code,
+                    failure_type=failure_type,
+                    timestamp=now_dt,
+                    diagnosis=diagnosis,
+                    recovery_action="pending",
+                )
+            ],
+            heart_beat=schemas.HeartbeatInfo(last_write=now_dt),
+        )
+        save_state(state_path, state)
+
+    return snapshot, state
+
+
+def record_story_complete(
+    path: Path,
+    story_id: str,
+    exit_code: int = 0,
+    duration: int = 0,
+) -> schemas.SessionState:
+    """Move a story from pending to completed."""
+    state = load_state(path)
+    now = _now()
+    now_dt = _now_dt()
+
+    state.completed_stories.append(
+        schemas.CompletedStory(
+            id=story_id,
+            completed_at=now_dt,
+            exit_code=exit_code,
+            duration_seconds=duration,
+        )
+    )
+    state.pending_stories = [s for s in state.pending_stories if s != story_id]
+
+    save_state(path, state)
+    return state
+
+
+def mark_session_status(path: Path, status: str) -> schemas.SessionState:
+    """Set the overall session status string with transition validation."""
+    from . import workflow_guard as wg
+
+    state = load_state(path)
+    old_status = state.session.status
+    ok, reason = wg.validate_state_transition(old_status, status)
+    if not ok:
+        raise ValueError(reason)
+    state.session.status = status  # type: ignore[assignment]
+    save_state(path, state)
+    return state
+
+
+def set_phase(
+    path: Path, phase_num: int, total_phases: int, phase_title: str
+) -> schemas.SessionState:
+    """Update phase context in session-state for multi-phase mode."""
+    state = load_state(path)
+    state.phase = schemas.PhaseInfo(
+        current=phase_num,
+        total=total_phases,
+        title=phase_title,
+    )
+    save_state(path, state)
+    return state
+
+
+# ---------------------------------------------------------------------------
+# Recovery context
+# ---------------------------------------------------------------------------
+
+
+def build_recovery_context(
+    state_path: Path, prd_path: Path | None = None
+) -> dict:
+    """Build a JSON recovery context object for injection into Ralph's prompt."""
+    state = load_state(state_path)
+
+    completed_ids = [s.id for s in state.completed_stories]
+    current_id = state.current_story.id
+    current_attempt = state.current_story.attempt_number
+
+    failure_type = "none"
+    if state.failure_history:
+        failure_type = state.failure_history[-1].failure_type
+
+    remaining = state.session.max_iterations - state.session.current_iteration
+
+    pending_ids = state.pending_stories
+    if prd_path and prd_path.exists():
+        import json as _json
+        try:
+            prd = _json.loads(prd_path.read_text(encoding="utf-8"))
+            pending_ids = [
+                s["id"] for s in prd.get("userStories", []) if s.get("passes") is False
+            ]
+        except (json.JSONDecodeError, KeyError):
+            pass
+
+    return {
+        "mode": "recovery",
+        "completedStories": completed_ids,
+        "currentStory": current_id,
+        "attemptNumber": current_attempt,
+        "lastFailure": failure_type,
+        "remainingIterations": remaining,
+        "pendingStories": pending_ids,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Working tree snapshots (git stash)
+# ---------------------------------------------------------------------------
+
+
+def ensure_ralph_gitignore(project_dir: Path) -> None:
+    """Ensure .ralph/ is in .gitignore so git stash -u doesn't steal it."""
+    ralph_dir = project_dir / ".ralph"
+    if not ralph_dir.exists():
+        return
+
+    gitignore = project_dir / ".gitignore"
+    if gitignore.exists():
+        content = gitignore.read_text(encoding="utf-8")
+        import re
+        if re.search(r"^\.?ralph/?$|^\.?ralph/\*$", content, re.MULTILINE):
+            return
+        with gitignore.open("a", encoding="utf-8") as f:
+            f.write(".ralph/\n")
+    else:
+        gitignore.write_text(".ralph/\n", encoding="utf-8")
+
+
+def snapshot_working_tree(
+    state_path: Path, project_dir: Path, story_id: str
+) -> schemas.SnapshotEntry | None:
+    """Capture uncommitted changes via git stash and record in session-state."""
+    if not project_dir.exists():
+        return None
+
+    ensure_ralph_gitignore(project_dir)
+
+    # Check if working tree is dirty
+    try:
+        diff_out = subprocess.run(
+            ["git", "diff", "--quiet"],
+            cwd=project_dir, capture_output=True,
+        )
+        staged_out = subprocess.run(
+            ["git", "diff", "--cached", "--quiet"],
+            cwd=project_dir, capture_output=True,
+        )
+        untracked = subprocess.run(
+            ["git", "ls-files", "--others", "--exclude-standard"],
+            cwd=project_dir, capture_output=True, text=True,
+        )
+
+        is_dirty = (
+            diff_out.returncode != 0
+            or staged_out.returncode != 0
+            or untracked.stdout.strip()
+        )
+        if not is_dirty:
+            return None
+    except FileNotFoundError:
+        return None
+
+    import time
+
+    stash_msg = f"ralph-snapshot-{story_id}-{int(time.time())}"
+
+    try:
+        # Try with pathspec exclusion first, fall back without
+        subprocess.run(
+            ["git", "stash", "push", "-u", "-m", stash_msg, "--", ":!.ralph/"],
+            cwd=project_dir, capture_output=True, check=True,
+        )
+    except subprocess.CalledProcessError:
+        try:
+            subprocess.run(
+                ["git", "stash", "push", "-u", "-m", stash_msg],
+                cwd=project_dir, capture_output=True, check=True,
+            )
+        except subprocess.CalledProcessError:
+            return None
+
+    # Get stash ID
+    stash_result = subprocess.run(
+        ["git", "stash", "list", "-1", "--format=%H"],
+        cwd=project_dir, capture_output=True, text=True,
+    )
+    stash_id = stash_result.stdout.strip()
+
+    # Get changed files
+    files_result = subprocess.run(
+        ["git", "stash", "show", "--name-only", "stash@{0}"],
+        cwd=project_dir, capture_output=True, text=True,
+    )
+    changed_files = [
+        f for f in files_result.stdout.strip().split("\n") if f
+    ][:50]
+
+    now = _now()
+    now_dt = _now_dt()
+    entry = schemas.SnapshotEntry(
+        stash_id=stash_id,
+        story_id=story_id,
+        message=stash_msg,
+        captured_at=now_dt,
+        files=changed_files,
+    )
+
+    # Record in session-state under recovery.snapshots
+    state = load_state(state_path)
+    if state.recovery is None:
+        state.recovery = schemas.RecoveryContext()
+    state.recovery.snapshots.append(entry)
+    save_state(state_path, state)
+
+    return entry
+
+
+def restore_working_tree(
+    state_path: Path, project_dir: Path
+) -> bool:
+    """Restore working tree from most recent snapshot (pop the stash)."""
+    if not state_path.exists() or not project_dir.exists():
+        return False
+
+    state = load_state(state_path)
+    if not state.recovery or not state.recovery.snapshots:
+        return False
+
+    snapshot = state.recovery.snapshots[-1]
+    stash_id = snapshot.stash_id
+    story_id = snapshot.story_id
+
+    # Verify stash still exists
+    list_result = subprocess.run(
+        ["git", "stash", "list", "--format=%H"],
+        cwd=project_dir, capture_output=True, text=True,
+    )
+    if stash_id not in list_result.stdout:
+        return False
+
+    # Pop the stash
+    pop_result = subprocess.run(
+        ["git", "stash", "pop", stash_id],
+        cwd=project_dir, capture_output=True, text=True,
+    )
+    if pop_result.returncode != 0:
+        return False
+
+    # Remove the restored snapshot
+    state.recovery.snapshots = state.recovery.snapshots[:-1]
+    save_state(state_path, state)
+
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Recovery config helpers
+# ---------------------------------------------------------------------------
+
+
+def get_timeout_override(recovery_path: Path, story_id: str) -> int:
+    """Get timeout override for a story (returns 0 if no override)."""
+    if not recovery_path.exists():
+        return 0
+    config = schemas.RecoveryConfig.from_file(recovery_path)
+    return config.story_timeout_overrides.get(story_id, 0)
+
+
+def set_timeout_override(
+    recovery_path: Path, story_id: str, new_timeout: int
+) -> schemas.RecoveryConfig:
+    """Set timeout override for a story."""
+    if recovery_path.exists():
+        config = schemas.RecoveryConfig.from_file(recovery_path)
+    else:
+        config = schemas.RecoveryConfig()
+
+    config.story_timeout_overrides[story_id] = new_timeout
+    config.total_recovery_count += 1
+    config.to_file(recovery_path)
+    return config

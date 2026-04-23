@@ -234,6 +234,17 @@ COMPLETED_STORIES=$((TOTAL_STORIES - PENDING_STORIES))
 echo "  Stories: $COMPLETED_STORIES/$TOTAL_STORIES completed, $PENDING_STORIES pending"
 echo ""
 
+# --- Workflow guard: validate PRD story order at startup ---
+PRD_VALIDATION=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" workflow_validate_prd "$PRD_FILE" 2>/dev/null || echo '{"ok":true}')
+PRD_OK=$(echo "$PRD_VALIDATION" | jq -r '.ok // true')
+if [ "$PRD_OK" != "true" ]; then
+  PRD_VIOLATION=$(echo "$PRD_VALIDATION" | jq -r '.violation // "Unknown PRD violation"')
+  echo "CRITICAL: PRD story order violation detected at startup"
+  echo "  → $PRD_VIOLATION"
+  _log_event "CRITICAL" "ralph" "prd_order_violation_startup" "{\"violation\":\"$PRD_VIOLATION\"}"
+  exit 1
+fi
+
 # --- Session state initialization ---
 
 PROJECT_NAME=$(basename "$PROJECT_DIR" 2>/dev/null || echo "unknown")
@@ -447,6 +458,23 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   CURRENT_STORY_ID=$(jq -r '.userStories[] | select(.passes == false) | .id' "$PRD_FILE" 2>/dev/null | head -1 || echo "")
   CURRENT_STORY_TITLE=$(jq -r --arg sid "$CURRENT_STORY_ID" '.userStories[] | select(.id == $sid) | .title' "$PRD_FILE" 2>/dev/null || echo "")
 
+  # --- Workflow guard: verify we are on the correct story ---
+  if [ -n "$CURRENT_STORY_ID" ]; then
+    ORDER_CHECK=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" workflow_validate_story_order "$PRD_FILE" \
+      --input "{\"current_story_id\":\"$CURRENT_STORY_ID\"}" 2>/dev/null || echo '{"ok":true}')
+    ORDER_OK=$(echo "$ORDER_CHECK" | jq -r '.ok // true')
+    if [ "$ORDER_OK" != "true" ]; then
+      ORDER_VIOLATION=$(echo "$ORDER_CHECK" | jq -r '.violation // "Unknown order violation"')
+      echo ""
+      echo "CRITICAL: Story order violation detected"
+      echo "  → $ORDER_VIOLATION"
+      _log_event "CRITICAL" "ralph" "story_order_violation" \
+        "{\"iteration\":$i,\"violation\":\"$ORDER_VIOLATION\"}"
+      state_mark_session_status "$STATE_FILE" "needs_review"
+      exit 1
+    fi
+  fi
+
   echo ""
   echo "==============================================================="
   echo "  Ralph Iteration $i of $MAX_ITERATIONS ($TOOL)"
@@ -565,6 +593,21 @@ for i in $(seq 1 $MAX_ITERATIONS); do
         _log_event "WARN" "ralph" "recovery_triggered" "{\"signal_type\":\"UNKNOWN\",\"raw\":\"$SIGNAL\"}"
         ;;
     esac
+  fi
+
+  # --- Workflow guard: verify PRD integrity after agent work ---
+  POST_ITERATION_CHECK=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" workflow_validate_prd "$PRD_FILE" 2>/dev/null || echo '{"ok":true}')
+  POST_OK=$(echo "$POST_ITERATION_CHECK" | jq -r '.ok // true')
+  if [ "$POST_OK" != "true" ]; then
+    POST_VIOLATION=$(echo "$POST_ITERATION_CHECK" | jq -r '.violation // "Unknown PRD violation"')
+    echo ""
+    echo "CRITICAL: PRD story order violation detected after iteration $i"
+    echo "  → $POST_VIOLATION"
+    echo "  The agent may have incorrectly marked a story complete out of order."
+    _log_event "CRITICAL" "ralph" "prd_order_violation_post_iteration" \
+      "{\"iteration\":$i,\"violation\":\"$POST_VIOLATION\"}"
+    state_mark_session_status "$STATE_FILE" "needs_review"
+    exit 1
   fi
 
   # Write per-iteration state
