@@ -10,21 +10,6 @@ const router = createRouter({
       component: HomeView,
     },
     {
-      path: '/info',
-      name: 'recruitment-info',
-      component: () => import('../views/RecruitmentInfoView.vue'),
-    },
-    {
-      path: '/dynamic',
-      name: 'recruitment-dynamic',
-      component: () => import('../views/RecruitmentInfoView.vue'),
-    },
-    {
-      path: '/policy',
-      name: 'policy',
-      component: () => import('../views/RecruitmentInfoView.vue'),
-    },
-    {
       path: '/login',
       name: 'login',
       component: () => import('../views/LoginView.vue'),

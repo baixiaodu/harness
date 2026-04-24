@@ -1,22 +1,22 @@
 /* ============================================
-   Railway Talent Information Network - Design Tokens
-   Extracted from Axure prototypes
+   Design Tokens
    ============================================ */
 
 :root {
   /* ============================================
      Color Palette - Brand Colors
      ============================================ */
-  --railway-red: #B22222;
-  --railway-red-hover: #8B1A1A;
-  --railway-red-light: #D43D3D;
-  --railway-red-dark: #6B1515;
+  --primary-color: #1890ff;
+  --primary-color-hover: #40a9ff;
+  --primary-color-light: #e6f7ff;
+  --primary-color-dark: #096dd9;
 
   /* Background Colors */
   --bg-color: #f8f9fa;
   --bg-white: #ffffff;
   --bg-dark: #e9ecef;
   --bg-lighter: #fafbfc;
+  --bg-hover: #f5f5f5;
 
   /* Text Colors */
   --text-primary: #212529;

@@ -1,31 +1,20 @@
 <template>
   <header class="site-header">
-    <div class="site-header__left">
-      <img
-        src="/assets/CR-Shanghai_logo.png"
-        alt="Logo"
-        class="site-header__logo"
-      >
-      <div class="site-header__company">
-        <span class="site-header__company-cn">中国铁路上海局集团有限公司</span>
-        <span class="site-header__company-en">China Railway Shanghai Group Co., Ltd.</span>
-      </div>
-      <div class="site-header__title">
-        机关公开招聘管理系统
-      </div>
+    <div class="site-header__brand">
+      <span class="site-header__title">{{ projectName }}</span>
     </div>
-    <div class="site-header__right">
+    <div class="site-header__actions">
       <RouterLink
         to="/login"
-        class="site-header__btn site-header__btn--login"
+        class="site-header__link"
       >
-        登录
+        Login
       </RouterLink>
       <RouterLink
         to="/register"
-        class="site-header__btn site-header__btn--register"
+        class="site-header__link site-header__link--primary"
       >
-        注册
+        Register
       </RouterLink>
     </div>
   </header>
@@ -33,94 +22,51 @@
 
 <script setup lang="ts">
 import { RouterLink } from 'vue-router'
+const projectName = import.meta.env.VITE_APP_TITLE || 'My App'
 </script>
 
 <style scoped>
 .site-header {
-  background: var(--bg-white);
-  padding: 10px 5%;
-  border-bottom: 2px solid var(--railway-red);
   display: flex;
   justify-content: space-between;
   align-items: center;
-  box-shadow: var(--shadow-md);
-  position: sticky;
-  top: 0;
-  z-index: var(--z-sticky);
+  padding: 1rem 2rem;
+  border-bottom: 1px solid var(--border-color, #e5e5e5);
+  background: var(--bg-white, #fff);
 }
 
-.site-header__left {
-  display: flex;
-  align-items: center;
-}
-
-.site-header__logo {
-  width: 40px;
-  height: 40px;
-  margin-right: 15px;
-  object-fit: contain;
-}
-
-.site-header__company {
-  display: flex;
-  flex-direction: column;
-}
-
-.site-header__company-cn {
-  font-size: var(--font-size-lg);
-  font-weight: var(--font-weight-bold);
-  color: var(--text-primary);
-  display: block;
-}
-
-.site-header__company-en {
-  font-size: 9px;
-  color: var(--text-muted);
-  display: block;
-  text-transform: uppercase;
+.site-header__brand {
+  font-size: 1.25rem;
+  font-weight: 600;
 }
 
 .site-header__title {
-  margin-left: 20px;
-  padding-left: 20px;
-  border-left: 1px solid var(--border-color);
-  font-size: var(--font-size-lg);
-  font-weight: var(--font-weight-bold);
-  color: var(--railway-red);
+  color: var(--text-primary, #333);
 }
 
-.site-header__right {
+.site-header__actions {
   display: flex;
-  gap: var(--spacing-sm);
+  gap: 1rem;
 }
 
-.site-header__btn {
-  padding: 6px 20px;
-  border-radius: var(--radius-full);
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-bold);
-  cursor: pointer;
-  border: 1px solid var(--railway-red);
+.site-header__link {
+  padding: 0.5rem 1rem;
+  border-radius: 4px;
   text-decoration: none;
-  transition: var(--transition-normal);
+  color: var(--text-secondary, #666);
+  transition: background 0.2s;
 }
 
-.site-header__btn--login {
-  background: var(--railway-red);
-  color: var(--bg-white);
+.site-header__link:hover {
+  background: var(--bg-hover, #f5f5f5);
 }
 
-.site-header__btn--login:hover {
-  background: var(--railway-red-hover);
+.site-header__link--primary {
+  background: var(--primary-color, #1890ff);
+  color: #fff;
 }
 
-.site-header__btn--register {
-  color: var(--railway-red);
-  background: var(--bg-white);
-}
-
-.site-header__btn--register:hover {
-  background: var(--railway-red);
-  color: var(--bg-white);
+.site-header__link--primary:hover {
+  background: var(--primary-color-hover, #40a9ff);
 }
 </style>

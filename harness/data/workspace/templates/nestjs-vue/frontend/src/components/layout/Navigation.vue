@@ -27,10 +27,7 @@ interface MenuItem {
 }
 
 const menuItems: MenuItem[] = [
-  { label: '首页', path: '/' },
-  { label: '招聘信息', path: '/info' },
-  { label: '招聘动态', path: '/dynamic' },
-  { label: '相关政策', path: '/policy' },
+  { label: 'Home', path: '/' },
 ]
 
 const route = useRoute()
@@ -39,7 +36,8 @@ const activePath = computed(() => route.path)
 
 <style scoped>
 .site-nav {
-  background: var(--railway-red);
+  background: var(--bg-white, #fff);
+  border-bottom: 1px solid var(--border-color, #e5e5e5);
   width: 100%;
 }
 
@@ -52,24 +50,20 @@ const activePath = computed(() => route.path)
 }
 
 .site-nav__link {
-  color: var(--bg-white);
-  padding: 15px 45px;
+  color: var(--text-primary, #333);
+  padding: 12px 24px;
   display: block;
-  font-size: var(--font-size-md);
-  font-weight: var(--font-weight-bold);
-  transition: var(--transition-normal);
-  position: relative;
-  z-index: var(--z-dropdown);
+  font-size: 14px;
   text-decoration: none;
+  transition: color 0.2s;
 }
 
 .site-nav__link:hover {
-  background: rgba(0, 0, 0, 0.1);
-  box-shadow: var(--shadow-lg);
-  transform: translateY(-2px);
+  color: var(--primary-color, #1890ff);
 }
 
-.site-nav__item--active {
-  background: rgba(0, 0, 0, 0.2);
+.site-nav__item--active .site-nav__link {
+  color: var(--primary-color, #1890ff);
+  font-weight: 500;
 }
 </style>

@@ -34,16 +34,16 @@
           class="menu-subgroup"
           :data-testid="`sidebar-menu-subgroup-${item.name}`"
         >
-          <a
+          <RouterLink
             v-for="child in item.children"
             :key="child.name"
+            :to="child.path || '/'"
             class="menu-subitem"
             :class="{ active: isChildActive(child) }"
             :data-testid="`sidebar-menu-item-${child.name}`"
-            @click="handleSubItemClick(child)"
           >
             <span class="menu-label">{{ child.label }}</span>
-          </a>
+          </RouterLink>
         </div>
       </div>
     </nav>
@@ -52,7 +52,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, RouterLink } from 'vue-router'
 
 interface MenuItem {
   name: string
@@ -65,54 +65,29 @@ interface MenuItem {
 const menuItems: MenuItem[] = [
   {
     name: 'dashboard',
-    label: '工作台',
+    label: 'Dashboard',
     icon: '📊',
-    path: '/dashboard',
+    path: '/',
   },
   {
-    name: 'talent',
-    label: '人才管理',
+    name: 'users',
+    label: 'Users',
     icon: '👥',
     children: [
-      { name: 'talent-list', label: '人才列表', path: '/talent/list' },
-      { name: 'talent-add', label: '添加人才', path: '/talent/add' },
-      { name: 'talent-review', label: '人才审核', path: '/talent/review' },
+      { name: 'user-list', label: 'User List', path: '/users' },
+      { name: 'user-roles', label: 'Roles', path: '/users/roles' },
     ],
   },
   {
-    name: 'training',
-    label: '培训管理',
-    icon: '📚',
-    children: [
-      { name: 'training-plan', label: '培训计划', path: '/training/plan' },
-      { name: 'training-course', label: '培训课程', path: '/training/course' },
-      { name: 'training-record', label: '培训记录', path: '/training/record' },
-    ],
-  },
-  {
-    name: 'evaluation',
-    label: '人才评价',
-    icon: '🏆',
-    children: [
-      { name: 'evaluation-criteria', label: '评价标准', path: '/evaluation/criteria' },
-      { name: 'evaluation-task', label: '评价任务', path: '/evaluation/task' },
-      { name: 'evaluation-result', label: '评价结果', path: '/evaluation/result' },
-    ],
-  },
-  {
-    name: 'system',
-    label: '系统设置',
+    name: 'settings',
+    label: 'Settings',
     icon: '⚙️',
-    children: [
-      { name: 'system-user', label: '用户管理', path: '/system/user' },
-      { name: 'system-role', label: '角色管理', path: '/system/role' },
-      { name: 'system-config', label: '系统配置', path: '/system/config' },
-    ],
+    path: '/settings',
   },
 ]
 
 const route = useRoute()
-const expandedGroups = ref<string[]>(['talent'])
+const expandedGroups = ref<string[]>(['users'])
 
 const isParentActive = (item: MenuItem): boolean => {
   if (!item.children) return false
@@ -130,11 +105,6 @@ const toggleGroup = (groupName: string): void => {
   } else {
     expandedGroups.value = [...expandedGroups.value, groupName]
   }
-}
-
-const handleSubItemClick = (child: MenuItem): void => {
-  // Navigation logic - will be wired up with router
-  console.log('Navigate to:', child.path)
 }
 </script>
 
@@ -166,12 +136,12 @@ const handleSubItemClick = (child: MenuItem): void => {
 }
 
 .menu-item-title:hover {
-  background-color: var(--railway-red-light);
-  color: var(--bg-white);
+  background-color: var(--primary-color-light);
+  color: var(--primary-color);
 }
 
 .menu-item-title.active {
-  background-color: var(--railway-red);
+  background-color: var(--primary-color);
   color: var(--bg-white);
   font-weight: var(--font-weight-semibold);
 }
@@ -213,11 +183,11 @@ const handleSubItemClick = (child: MenuItem): void => {
 
 .menu-subitem:hover {
   background-color: var(--bg-lighter);
-  color: var(--railway-red);
+  color: var(--primary-color);
 }
 
 .menu-subitem.active {
-  background-color: var(--railway-red);
+  background-color: var(--primary-color);
   color: var(--bg-white);
   font-weight: var(--font-weight-semibold);
 }
