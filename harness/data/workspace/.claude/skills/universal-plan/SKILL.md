@@ -60,7 +60,6 @@ User Requirement (any format)
 │ See: internals/phase-templates.md       │
 └─────────────────────────────────────────┘
     │
-    │
     ▼
 ┌─────────────────────────────────────────┐
 │ Step 6: Deep Analysis (conditional)     │
@@ -199,40 +198,28 @@ If **no trigger** matches, skip this step entirely and proceed to Step 7.
 
 ### 6a. Spawn Parallel Sub-agents
 
-Launch 3 Agent tool calls **in a single message** (parallel execution). Each agent is defined in `.claude/agents/`:
+Launch 3 Agent tool calls **in a single message** (parallel execution):
 
-| Sub-agent | Agent file | Perspective | Model |
-|-----------|-----------|-------------|-------|
-| **Implementer** | `.claude/agents/implementer.md` | Technical approach, affected files, architecture, implementation order | sonnet |
-| **Critic** | `.claude/agents/critic.md` | Edge cases, security, performance, failure modes, hidden dependencies | sonnet |
-| **PM** | `.claude/agents/pm.md` | Task granularity, contract boundaries, model delegation, execution ordering | sonnet |
-
-Pass each sub-agent:
-- Complete requirement description from the user
-- Detected tech stack (from Step 2)
-- Atomic task list (from Step 3, draft)
-- Dependency graph (from Step 4, draft)
-- Instruction to follow their agent definition's output format exactly
+| Sub-agent | File | Perspective |
+|-----------|------|-------------|
+| **Implementer** | `.claude/agents/implementer.md` | Technical approach, architecture, implementation order |
+| **Critic** | `.claude/agents/critic.md` | Edge cases, security, performance, failure modes |
+| **PM** | `.claude/agents/pm.md` | Task granularity, contract boundaries, execution ordering |
 
 **Rules:**
 - Sub-agents do NOT see each other's output
 - Sub-agents must NOT write code or create files
-- Each sub-agent returns a structured analysis (bullet points, max 500 words)
+- Each returns structured analysis (bullet points, max 500 words)
 
 ### 6b. Expert AI Council
 
-Launch a single Agent tool call using the council agent (`.claude/agents/council.md`):
+Launch a single Agent call using `.claude/agents/council.md`:
 
 ```
-Implementer Analysis ──┐
-Critic Analysis ───────┼──→ Council ──→ Unified Review Report
-PM Analysis ───────────┘
+Implementer ──┐
+Critic ───────┼──→ Council ──→ Unified Review Report
+PM ───────────┘
 ```
-
-Pass the Council:
-- All three sub-agent analyses
-- Original atomic task list and dependency graph
-- Phase template selection
 
 The Council produces a **Unified Review Report** covering:
 1. **Discrepancies** — where sub-agents disagree
@@ -242,117 +229,19 @@ The Council produces a **Unified Review Report** covering:
 
 ### 6c. Apply Review to Plan
 
-Merge the Council's Unified Review Report into the plan:
-
-- Add/modify atomic tasks based on omissions discovered
-- Adjust dependency edges based on hidden dependencies
-- Update risk level if Critic raised new concerns
-- Add mitigation items to Risk Assessment section
+Merge the Council's report into the plan:
+- Add/modify tasks based on omissions
+- Adjust dependency edges
+- Update risk level and mitigations
 - **Do NOT add new phases** — refinements stay within existing phase structure
 
-**If this step was skipped (no trigger)**, use the draft from Steps 3–5 directly.
+If no trigger matched in Step 6, use the draft from Steps 3–5 directly.
 
 ## Step 7: Generate Plan
 
-### Context Budget Management
-
-Before generating the plan, assess context window usage:
-
-```
-Current Context Usage Estimate:
-├── System prompt: ~2K tokens
-├── Tool schemas: ~3K tokens
-├── Memory files: ~1K tokens
-├── Conversation history: ~X tokens
-└── Available for plan: ~{remaining} tokens
-```
-
-**Context compression rules (trigger when >70% usage):**
-
-| Priority | Action | What happens |
-|----------|--------|-------------|
-| P0 | Keep intact | System prompt, current user message, tool schemas |
-| P1 | Summarize | Earlier conversation turns → bullet-point summary |
-| P2 | Compress | Tool call details older than 5 turns → result only |
-| P3 | Archive | Completed analysis steps → conclusion only |
-| P4 | Evict | Oldest tool calls → "[Tool result archived]" |
-
-**Never compress:**
-- Current requirement being planned
-- Dependency graph (needed for phase routing)
-- Atomic task list (core output)
-- User's last 3 messages
-
-### Output Rules (CRITICAL)
-
 **Step 7 ONLY outputs the plan as conversation text. NO files are written. NO tools are called.**
 
-The plan is presented as markdown text in the response. It is NOT written to disk.
-
-```markdown
-# Implementation Plan: {Requirement Summary}
-
-## Overview
-- **Type**: {Feature | Bug | Refactor | Performance | Docs | Infra | Mixed}
-- **Scope**: {Brief description}
-- **Total Atomic Tasks**: N
-- **Estimated Duration**: {Sum of complexities}
-- **Tech Stack**: {Detected from project}
-- **Risk Level**: {Low | Medium | High}
-
-## Context
-- **Project**: $PROJECT_NAME
-- **Backend**: {framework + language}
-- **Frontend**: {framework + language}
-- **Database**: {type}
-- **Key Conventions**: {list relevant patterns}
-
-## Atomic Tasks
-
-### [US-001] {Story Title}
-- **Type**: {backend|frontend|integration|test|config|docs}
-- **Complexity**: {S|M|L|XL}
-- **Description**: {One sentence}
-- **Inputs**: {Dependencies}
-- **Outputs**: {Artifacts produced}
-- **Acceptance Criteria**:
-  1. {Criterion 1}
-  2. {Criterion 2}
-
-## Dependency Graph
-
-```text
-{ASCII diagram or list format}
-```
-
-## Phase Breakdown
-
-### Phase 1: {Title}
-**Tasks**: US-001, US-002, ...
-**Goal**: {One sentence}
-**Deliverable**: {What completes this phase}
-**Parallelizable**: Yes/No
-
-## Risk Assessment
-
-| Risk | Likelihood | Impact | Mitigation |
-|------|-----------|--------|------------|
-| {Description} | Low/Med/High | Low/Med/High | {Action} |
-
-## Verification Strategy
-
-### Unit Tests
-- {What to unit test}
-
-### Integration Tests
-- {What to integration test}
-
-### E2E Tests (if applicable)
-- {Critical user journey}
-
-## Rollback Plan
-- {How to revert if things go wrong}
-```
+→ **Full output format template:** `internals/output-format.md`
 
 ### Phase Assignment Rules
 
@@ -368,7 +257,7 @@ The plan is presented as markdown text in the response. It is NOT written to dis
 **CRITICAL: After outputting the plan, STOP. Do NOT write code. Do NOT spawn agents. Do NOT create files.**
 
 Required behavior:
-1. Output the complete plan as **conversation text only** (Step 7 format)
+1. Output the complete plan as **conversation text only**
 2. Ask: "Confirm this plan, or would you like to modify it?"
 3. Wait for user response
 4. If user requests changes → revise the plan text, then ask again
@@ -377,118 +266,43 @@ Required behavior:
    - Generate `projects/.ralph/phases/phase-N-plan.md` for each phase
    - Tell user to run `/implement` or `harness run --manifest`
 
-**Step 7 = TEXT OUTPUT ONLY. NO FILES. NO TOOLS. Violation = skill failure.**
-
 ## Phase Orchestration (After Confirmation)
 
 After user confirms the plan, follow this exact sequence. **Do NOT deviate. Do NOT write source code.**
 
-### Step 0: Task → Story Mapping (CRITICAL)
+→ **Full file format details:** `internals/phase-files.md`
 
-The conversation plan uses `US-NNN` identifiers. When writing phase files, you must preserve these exact IDs and transform each task into a story with acceptance criteria.
+### Execution Order
 
-**Mapping rules:**
-1. Each `US-NNN` task from the conversation plan becomes one story in the phase file
-2. Story heading: `## US-NNN: {Task Title}` (use the exact ID from the plan)
-3. The task's `Description` and `Acceptance Criteria` become bullet points under the heading
-4. If a task has no explicit acceptance criteria, use its description as the single acceptance criterion
+1. **Task → Story Mapping**: Preserve `US-NNN` IDs. Each task becomes a story with `## US-NNN: Title` heading and bullet-point acceptance criteria.
+2. **Write manifest.json**: `projects/.ralph/phases/manifest.json`
+3. **Write phase-N-plan.md**: One file per phase
+4. **Output final message**:
+   ```
+   Plan files generated. To start execution, run:
 
-**Example conversion:**
+     /implement
 
-Conversation plan:
-```
-[US-001] Create User entity
-- Description: Create Prisma User model with email, passwordHash, name, status
-- Acceptance Criteria:
-  1. User model has id, email, passwordHash, name, status, roleId, createdAt
-  2. Role model has id, name, description, associated permissions
-```
+   or
 
-Phase file output:
-```markdown
-## US-001: Create User entity
-- Create Prisma User model with email, passwordHash, name, status
-- User model has id, email, passwordHash, name, status, roleId, createdAt
-- Role model has id, name, description, associated permissions
-```
-
-### Step A: Create `projects/.ralph/phases/manifest.json`
-
-```json
-{
-  "version": 1,
-  "project": "$PROJECT_NAME",
-  "totalPhases": 5,
-  "phases": [
-    {
-      "number": 1,
-      "title": "Phase Title",
-      "planFile": "phase-1-plan.md",
-      "tasks": ["US-001", "US-002"],
-      "branchName": "agent/$PROJECT_NAME",
-      "description": "One sentence describing what this phase delivers"
-    }
-  ]
-}
-```
-
-### Step B: Create `projects/.ralph/phases/phase-N-plan.md` for each phase
-
-**CRITICAL: This format MUST match what `convert_plan_to_prd` parses.**
-Stories are identified by `## US-XXX` headings. Bullet points under each heading become acceptance criteria.
-
-```markdown
-# Phase N: [Title]
-
-branch: agent/$PROJECT_NAME
-
-## US-001: [Story title]
-- Acceptance criterion 1
-- Acceptance criterion 2
-- Acceptance criterion 3
-
-## US-002: [Story title]
-- Acceptance criterion 1
-- Acceptance criterion 2
-```
-
-**Rules:**
-- Each story must have a `## US-XXX: Title` heading (US-001, US-002, ...)
-- Bullet points (`- `) under the heading are acceptance criteria
-- Do NOT use `## Tasks`, `## Dependencies`, or `## Verification` sections — they are ignored by the parser
-- Story IDs must start with `US-` followed by digits
-
-### Step C: Final Message (Do NOT write code here)
-
-After all files are written, output exactly:
-
-```
-Plan files generated. To start execution, run:
-
-  /implement
-
-or
-
-  harness run --manifest projects/.ralph/phases/manifest.json
-```
+     harness run --manifest projects/.ralph/phases/manifest.json
+   ```
 
 **File Path Enforcement:**
 - manifest.json → `projects/.ralph/phases/manifest.json`
 - phase plans → `projects/.ralph/phases/phase-N-plan.md`
 - **NEVER write to** `templates/`, `projects/$PROJECT_NAME/src/`, or any source directory
 
-**NEVER write source code, schema files, or component code at this stage. The actual implementation is handled by the `/implement` skill or `harness run`.**
+**NEVER write source code at this stage. Implementation is handled by `/implement` or `harness run`.**
 
-## Common Violations (DO NOT DO THESE)
+## Common Violations
 
-| Violation | What happens | Why it's wrong |
-|-----------|-------------|----------------|
-| Write `task_plan.md` to `templates/` during Step 7 | Violates HARD STOP | Plan text must be conversation output only; files go to `projects/.ralph/phases/` AFTER confirmation |
-| Write `.prisma` schema | Skips manifest generation | Schema belongs in Phase 1, executed by Ralph |
-| Create Vue/React components | Skips phase planning | UI belongs in designated UI phase |
-| Write API controllers | Skips backend phase | Backend code belongs in designated API phase |
-| Add tasks to Claude Code task list | Bypasses Ralph loop | Task list is ephemeral; manifest is the SSOT |
-| Directly call tools like Write/Edit on source files | Violates skill contract | Only manifest + plan files should be written, and ONLY after user confirmation |
+- ❌ Write plan to `templates/` during Step 7 — violates HARD STOP; files go to `projects/.ralph/phases/` AFTER confirmation
+- ❌ Write `.prisma` schema — skips manifest generation; belongs in Phase 1, executed by Ralph
+- ❌ Create Vue/React components — skips phase planning; UI belongs in designated UI phase
+- ❌ Write API controllers — skips backend phase; belongs in designated API phase
+- ❌ Add tasks to Claude Code task list — bypasses Ralph loop; task list is ephemeral, manifest is the SSOT
+- ❌ Directly call Write/Edit on source files — violates skill contract; only manifest + plan files after confirmation
 
 → **Execution details, loop protection, concurrency control:** `internals/execution.md`
 
@@ -532,6 +346,8 @@ If no project exists at `projects/$PROJECT_NAME/`:
 | Module | Path | Contents |
 |--------|------|----------|
 | Phase Templates | `internals/phase-templates.md` | 6 phase templates + assignment rules |
-| Execution | `internals/execution.md` | Manifest format, loop protection, concurrency |
-| Security | `internals/security.md` | Permission matrix, sensitive ops, planning-phase guards |
-| Efficiency | `internals/efficiency.md` | Prompt caching, tool batching, model routing, token budget |
+| Output Format | `internals/output-format.md` | Full plan output template + context budget |
+| Phase Files | `internals/phase-files.md` | manifest.json + phase-N-plan.md format |
+| Execution | `internals/execution.md` | Loop protection, concurrency, manifest format |
+| Security | `internals/security.md` | Permission matrix, sensitive ops, guards |
+| Efficiency | `internals/efficiency.md` | Prompt caching, tool batching, token budget |
