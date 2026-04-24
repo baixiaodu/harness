@@ -462,6 +462,10 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   CURRENT_STORY_ID=$(jq -r '.userStories[] | select(.passes == false) | .id' "$PRD_FILE" 2>/dev/null | head -1 || echo "")
   CURRENT_STORY_TITLE=$(jq -r --arg sid "$CURRENT_STORY_ID" '.userStories[] | select(.id == $sid) | .title' "$PRD_FILE" 2>/dev/null || echo "")
 
+  # Remember which story this iteration started with (for post-iteration commit)
+  ITERATION_STORY_ID="$CURRENT_STORY_ID"
+  ITERATION_STORY_TITLE="$CURRENT_STORY_TITLE"
+
   # --- Per-story timeout: read from prd.json or use default ---
   CURRENT_TIMEOUT=$DEFAULT_TIMEOUT
   if [ -n "$CURRENT_STORY_ID" ] && [ -f "$PRD_FILE" ]; then
@@ -671,6 +675,25 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     --argjson duration_seconds "$ITERATION_DURATION" \
     '{project_dir: $project_dir, iteration: $iteration, story_id: $story_id, story_title: $story_title, exit_code: $exit_code, duration_seconds: $duration_seconds}' \
   | python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" append_context "$RALPH_RUNTIME_DIR" --input - > /dev/null 2>&1 || true
+
+  # --- Auto-commit after successful story completion ---
+  if [ "$EXIT_CODE" -eq 0 ] && [ -n "$ITERATION_STORY_ID" ] && [ -f "$PRD_FILE" ] && [ -d "$PROJECT_DIR/.git" ]; then
+    STORY_NOW_PASSES=$(jq -r --arg sid "$ITERATION_STORY_ID" '.userStories[] | select(.id == $sid) | .passes' "$PRD_FILE" 2>/dev/null || echo "false")
+    if [ "$STORY_NOW_PASSES" = "true" ]; then
+      cd "$PROJECT_DIR" 2>/dev/null || true
+      local changed_files
+      changed_files=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')
+      if [ "$changed_files" -gt 0 ]; then
+        echo "  [git] Committing $changed_files changed file(s) for completed story $ITERATION_STORY_ID"
+        git add -A 2>/dev/null
+        git commit -m "feat(${ITERATION_STORY_ID}): ${ITERATION_STORY_TITLE}" 2>/dev/null || true
+        _log_event "INFO" "ralph" "story_committed" "{\"story_id\":\"$ITERATION_STORY_ID\",\"story_title\":\"$ITERATION_STORY_TITLE\",\"files_changed\":$changed_files}"
+      else
+        echo "  [git] Story $ITERATION_STORY_ID marked complete but no code changes detected"
+        _log_event "WARN" "ralph" "story_complete_no_changes" "{\"story_id\":\"$ITERATION_STORY_ID\",\"story_title\":\"$ITERATION_STORY_TITLE\"}"
+      fi
+    fi
+  fi
 
   # --- Git diff verification: did this iteration produce real changes? ---
   handle_no_changes
