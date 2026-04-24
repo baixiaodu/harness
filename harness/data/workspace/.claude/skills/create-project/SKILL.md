@@ -1,21 +1,39 @@
 ---
 name: create-project
 description: |
-  Create a new project from the nestjs-vue template.
+  Create a new project in the workspace.
+  Defaults to scaffold-only (no backend/frontend). Use --template for full stack.
   Handles git init inside project directory (prevents workspace-root mistakes).
   TRIGGER when: asked to create a new project, initialize a project, scaffold a project.
 ---
 
-# Create Project from Template
+# Create Project
 
-Creates a new project at `projects/<name>/` from the `templates/nestjs-vue/` template.
+Creates a new project at `projects/<name>/`.
+
+**Default mode: scaffold only** — creates `.ralph/`, `tasks/`, `IDENTITY.md`, `MEMORY.md`, `.gitignore`, and initializes git.  
+**Full mode** — additionally copies `backend/` + `frontend/` + `docker-compose.yml` from the template.
 
 ## Usage
 
-Trigger the `/create-project` skill and pass the project name, or run the bundled script directly:
+Trigger the `/create-project` skill and pass the project name:
 
 ```bash
-.claude/skills/create-project/create-project.sh <project-name>
+# Scaffold only (default)
+.claude/skills/create-project/create-project.sh "$PROJECT_NAME"
+
+# Full template with backend+frontend
+.claude/skills/create-project/create-project.sh "$PROJECT_NAME" --full
+```
+
+Or run via CLI:
+
+```bash
+# Scaffold only
+harness new "$PROJECT_NAME"
+
+# Full template
+harness new "$PROJECT_NAME" --template nestjs-vue
 ```
 
 ## Steps
@@ -32,11 +50,17 @@ fi
 ### 2. Run create-project.sh
 
 ```bash
+# Scaffold only (default)
 .claude/skills/create-project/create-project.sh "$PROJECT_NAME"
+
+# Full template
+.claude/skills/create-project/create-project.sh "$PROJECT_NAME" --full
 ```
 
 The script:
-- Copies `templates/nestjs-vue/` to `projects/$PROJECT_NAME/`
+- Creates `projects/$PROJECT_NAME/`
+- In scaffold mode: copies `.gitignore` and creates generic `README.md`
+- In full mode: copies entire `templates/nestjs-vue/` including `backend/` + `frontend/`
 - Removes template `node_modules` (fresh install needed per project)
 - **cds into project dir before any git command** — prevents workspace-root git mistakes
 - Initializes git on branch `agent/$PROJECT_NAME`
@@ -51,7 +75,7 @@ git log --oneline -1
 
 Expected output: `feat: initial project scaffold`
 
-### 4. Install dependencies
+### 4. Install dependencies (full mode only)
 
 ```bash
 cd "projects/$PROJECT_NAME/backend" && npm install
@@ -92,8 +116,14 @@ If `create-project.sh` is not used, manually:
 
 ## Post-Creation Checklist
 
-- [ ] `projects/$PROJECT_NAME/backend/node_modules/` exists
-- [ ] `projects/$PROJECT_NAME/frontend/node_modules/` exists
+Scaffold mode:
+- [ ] `projects/$PROJECT_NAME/.gitignore` exists
+- [ ] `projects/$PROJECT_NAME/README.md` exists
+- [ ] `projects/$PROJECT_NAME/tasks/` directory exists
 - [ ] `cd "projects/$PROJECT_NAME" && git log --oneline -1` shows commit
 - [ ] `cd "projects/$PROJECT_NAME" && git status` is clean
 - [ ] `projects/.ralph/` has latest scripts synced
+
+Full mode (additional):
+- [ ] `projects/$PROJECT_NAME/backend/node_modules/` exists
+- [ ] `projects/$PROJECT_NAME/frontend/node_modules/` exists

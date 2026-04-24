@@ -14,7 +14,7 @@ from harness.discovery import find_workspace
 def register_new(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     parser = subparsers.add_parser("new", help="Create a new project in the workspace")
     parser.add_argument("name", help="Project name")
-    parser.add_argument("--template", default="nestjs-vue", help="Project template (default: nestjs-vue)")
+    parser.add_argument("--template", default=None, help="Include full template (backend+frontend). Omit for scaffold-only.")
     parser.set_defaults(func=handle_new)
 
 
@@ -86,17 +86,37 @@ def handle_new(args: argparse.Namespace) -> int:
         print(error(f"Project '{args.name}' already exists at {project_path}"), file=sys.stderr)
         return 1
 
-    template_path = workspace / "templates" / args.template
-    if not template_path.is_dir():
-        print(error(f"Template '{args.template}' not found at {template_path}"), file=sys.stderr)
-        print(info(f"Available templates: {', '.join(p.name for p in (workspace / 'templates').iterdir() if p.is_dir()) or 'none'}"), file=sys.stderr)
-        return 1
-
-    print(info(f"Creating project '{args.name}' from template '{args.template}'"))
-
-    # Copy template
     import shutil
-    shutil.copytree(template_path, project_path)
+
+    if args.template:
+        # Full template mode: copy everything including backend/frontend
+        template_path = workspace / "templates" / args.template
+        if not template_path.is_dir():
+            print(error(f"Template '{args.template}' not found at {template_path}"), file=sys.stderr)
+            print(info(f"Available templates: {', '.join(p.name for p in (workspace / 'templates').iterdir() if p.is_dir()) or 'none'}"), file=sys.stderr)
+            return 1
+        print(info(f"Creating project '{args.name}' with template '{args.template}'"))
+        shutil.copytree(template_path, project_path)
+        print(info("Copied full template (backend + frontend)"))
+    else:
+        # Scaffold-only mode: create minimal project structure
+        print(info(f"Creating project '{args.name}' (scaffold only)"))
+        project_path.mkdir(parents=True, exist_ok=True)
+        # Copy .gitignore from default template for basic hygiene
+        default_template = workspace / "templates" / "nestjs-vue"
+        src_gitignore = default_template / ".gitignore"
+        if src_gitignore.exists():
+            shutil.copy2(src_gitignore, project_path / ".gitignore")
+        # Create generic README
+        (project_path / "README.md").write_text(
+            f"# {args.name}\n\n"
+            "Project scaffold created by Harness.\n\n"
+            "## Next Steps\n\n"
+            f"- Run `harness run {args.name}` to start Ralph loop\n"
+            "- Or add a template: delete this project and re-run with `--template nestjs-vue`\n",
+            encoding="utf-8",
+        )
+        print(info("Created scaffold (no backend/frontend). Use --template to add full stack."))
 
     # 1. Ensure IDENTITY.md exists
     identity_path = project_path / "IDENTITY.md"
