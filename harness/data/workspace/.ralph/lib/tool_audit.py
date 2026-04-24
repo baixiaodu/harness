@@ -154,6 +154,31 @@ def _load_deny_list() -> list[tuple[re.Pattern[str], str, str]]:
             "Emptying JSON state files",
             "warn",
         ),
+        (
+            re.compile(r"sudo\s+"),
+            "Root/superuser operations prohibited",
+            "block",
+        ),
+        (
+            re.compile(r"chmod\s+.*777"),
+            "World-writable permissions prohibited",
+            "block",
+        ),
+        (
+            re.compile(r"curl\s+.*\|\s*(ba)?sh"),
+            "Remote pipe-to-shell execution prohibited",
+            "block",
+        ),
+        (
+            re.compile(r"npm\s+(i|install)\s+(-g|--global)"),
+            "Global npm install prohibited",
+            "warn",
+        ),
+        (
+            re.compile(r"chown\s+"),
+            "File ownership changes prohibited",
+            "block",
+        ),
     ]
     _DENY_LIST = rules
     return rules

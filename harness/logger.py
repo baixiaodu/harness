@@ -115,6 +115,8 @@ class HarnessLogger:
         scope: str,
         event: str,
         data: dict[str, Any] | None = None,
+        *,
+        session_id: str | None = None,
     ) -> None:
         if not _should_log(level):
             return
@@ -124,26 +126,42 @@ class HarnessLogger:
             "scope": scope,
             "event": event,
         }
-        if self._session_id:
-            record["session_id"] = self._session_id
+        sid = session_id or self._session_id
+        if sid:
+            record["session_id"] = sid
         if data:
             record["data"] = data
         self._write(record)
 
-    def debug(self, scope: str, event: str, data: dict[str, Any] | None = None) -> None:
-        self._log("DEBUG", scope, event, data)
+    def debug(
+        self, scope: str, event: str, data: dict[str, Any] | None = None,
+        *, session_id: str | None = None,
+    ) -> None:
+        self._log("DEBUG", scope, event, data, session_id=session_id)
 
-    def info(self, scope: str, event: str, data: dict[str, Any] | None = None) -> None:
-        self._log("INFO", scope, event, data)
+    def info(
+        self, scope: str, event: str, data: dict[str, Any] | None = None,
+        *, session_id: str | None = None,
+    ) -> None:
+        self._log("INFO", scope, event, data, session_id=session_id)
 
-    def warn(self, scope: str, event: str, data: dict[str, Any] | None = None) -> None:
-        self._log("WARN", scope, event, data)
+    def warn(
+        self, scope: str, event: str, data: dict[str, Any] | None = None,
+        *, session_id: str | None = None,
+    ) -> None:
+        self._log("WARN", scope, event, data, session_id=session_id)
 
-    def error(self, scope: str, event: str, data: dict[str, Any] | None = None) -> None:
-        self._log("ERROR", scope, event, data)
+    def error(
+        self, scope: str, event: str, data: dict[str, Any] | None = None,
+        *, session_id: str | None = None,
+    ) -> None:
+        self._log("ERROR", scope, event, data, session_id=session_id)
 
-    def critical(self, scope: str, event: str, data: dict[str, Any] | None = None) -> None:
-        self._log("CRITICAL", scope, event, data)
+    def critical(
+        self, scope: str, event: str, data: dict[str, Any] | None = None,
+        *, session_id: str | None = None,
+    ) -> None:
+        self._log("CRITICAL", scope, event, data, session_id=session_id)
 
     @contextmanager
     def session(self, session_id: str) -> Generator[None, None, None]:

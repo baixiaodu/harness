@@ -187,6 +187,7 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
             data.get("last_output_lines", []),
             data.get("last_progress_entry", "N/A"),
             Path(data["progress_path"]) if data.get("progress_path") else None,
+            failure_type=data.get("failure_type") or None,
         )
         return {"snapshot": json.loads(snap.model_dump_json()), "state": json.loads(state.model_dump_json())}
 
@@ -586,6 +587,7 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
         return {"ok": ok, "violation": violation}
 
     if command == "log_event":
+        import fcntl
         import os
         from datetime import datetime, timedelta, timezone
 
@@ -607,8 +609,14 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
         if data.get("data"):
             record["data"] = data["data"]
 
-        with open(log_file, "a", encoding="utf-8", buffering=1) as f:
-            f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+        line = json.dumps(record, ensure_ascii=False, default=str) + "\n"
+        fd = os.open(str(log_file), os.O_CREAT | os.O_WRONLY | os.O_APPEND)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            os.write(fd, line.encode("utf-8"))
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
         return {"ok": True}
 
     raise ValueError(f"Unknown command: {command}")

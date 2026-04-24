@@ -16,13 +16,13 @@ _python_cli() {
 # Parse ISO 8601 timestamp to epoch seconds
 # Usage: _ralph_date_to_epoch "2026-04-16T10:30:00+08:00"
 _ralph_date_to_epoch() {
-  python3 -c "from datetime import datetime; print(int(datetime.fromisoformat('$1').timestamp()))" 2>/dev/null || echo 0
+  python3 -c "import sys; from datetime import datetime; print(int(datetime.fromisoformat(sys.argv[1]).timestamp()))" "$1" 2>/dev/null || echo 0
 }
 
 # Add seconds to current time and format as ISO 8601 (CST+8)
 # Usage: _ralph_date_add_seconds 300
 _ralph_date_add_seconds() {
-  python3 -c "from datetime import datetime, timedelta, timezone; CST8=timezone(timedelta(hours=8)); print((datetime.now(CST8) + timedelta(seconds=$1)).strftime('%Y-%m-%dT%H:%M:%S+08:00'))" 2>/dev/null
+  python3 -c "import sys; from datetime import datetime, timedelta, timezone; CST8=timezone(timedelta(hours=8)); print((datetime.now(CST8) + timedelta(seconds=int(sys.argv[1]))).strftime('%Y-%m-%dT%H:%M:%S+08:00'))" "$1" 2>/dev/null
 }
 
 # --- Signal file utilities (with locking) ---
@@ -130,7 +130,7 @@ state_record_failure() {
   local failure_file="$1" state_file="$2"
   local story_id="$3" story_title="$4" iteration="$5"
   local exit_code="$6" timeout="$7" duration="$8"
-  local output="$9" progress_file="${10}"
+  local output="$9" progress_file="${10}" failure_type_override="${11:-}"
 
   # Extract last 10 output lines as JSON array
   local lines_json
@@ -145,8 +145,11 @@ state_record_failure() {
   local progress_path="null"
   [ -f "$progress_file" ] && progress_path="\"$progress_file\""
 
+  local ft_arg=""
+  [ -n "$failure_type_override" ] && ft_arg=",\"failure_type\":\"$failure_type_override\""
+
   _python_cli record_failure "$failure_file" --input \
-    "{\"state_path\":\"$state_file\",\"story_id\":\"$story_id\",\"story_title\":\"$story_title\",\"iteration\":$iteration,\"exit_code\":$exit_code,\"timeout\":$timeout,\"duration\":$duration,\"last_output_lines\":$lines_json,\"last_progress_entry\":\"$progress_entry\",\"progress_path\":$progress_path}"
+    "{\"state_path\":\"$state_file\",\"story_id\":\"$story_id\",\"story_title\":\"$story_title\",\"iteration\":$iteration,\"exit_code\":$exit_code,\"timeout\":$timeout,\"duration\":$duration,\"last_output_lines\":$lines_json,\"last_progress_entry\":\"$progress_entry\",\"progress_path\":$progress_path$ft_arg}"
 }
 
 # --- Story completion ---
@@ -211,36 +214,9 @@ state_snapshot_working_tree() {
   local script_dir="$1" project_dir="$2" story_id="$3"
   local state_file="$script_dir/session-state.json"
   [ -d "$project_dir" ] || { echo "[snapshot] No project dir — skip" >&2; return; }
-  cd "$project_dir" 2>/dev/null || return
-
-  if git diff --quiet 2>/dev/null && git diff --cached --quiet 2>/dev/null; then
-    if [ -z "$(git ls-files --others --exclude-standard 2>/dev/null)" ]; then
-      echo "[snapshot] Working tree clean — skip" >&2; return
-    fi
-  fi
-
-  # Ensure .ralph/ in .gitignore
-  if [ -d "$project_dir/.ralph" ]; then
-    if [ -f "$project_dir/.gitignore" ]; then
-      grep -qE '^\.?ralph/?$' "$project_dir/.gitignore" 2>/dev/null || echo ".ralph/" >> "$project_dir/.gitignore"
-    else
-      echo ".ralph/" > "$project_dir/.gitignore"
-    fi
-  fi
-
-  local stash_msg="ralph-snapshot-${story_id}-$(date +%s)"
-  git stash push -u -m "$stash_msg" --quiet -- ':!.ralph/' 2>/dev/null || \
-    git stash push -u -m "$stash_msg" --quiet 2>/dev/null || return
-  local stash_id
-  stash_id=$(git stash list -1 --format='%H' 2>/dev/null || echo "")
-
-  if [ -f "$state_file" ] && [ -n "$stash_id" ]; then
-    local changed_files
-    changed_files=$(git stash show --name-only stash@{0} 2>/dev/null | grep -v "^$" | head -50 | jq -R -s 'split("\n") | map(select(length > 0))' 2>/dev/null || echo "[]")
-    _python_cli snapshot_working_tree "$state_file" --input \
-      "{\"project_dir\":\"$project_dir\",\"story_id\":\"$story_id\",\"stash_id\":\"$stash_id\",\"message\":\"$stash_msg\",\"files\":$changed_files}"
-    echo "[snapshot] Stashed for $story_id → $stash_id" >&2
-  fi
+  _python_cli snapshot_working_tree "$state_file" --input \
+    "{\"project_dir\":\"$project_dir\",\"story_id\":\"$story_id\"}" > /dev/null 2>&1 || true
+  echo "[snapshot] Captured working tree for $story_id" >&2
 }
 
 state_restore_working_tree() {

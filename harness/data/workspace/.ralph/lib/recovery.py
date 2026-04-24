@@ -1,4 +1,17 @@
-"""Recovery engine — port of ralph-recovery.sh failure diagnosis and auto-fix."""
+"""Recovery engine — port of ralph-recovery.sh failure diagnosis and auto-fix.
+
+Recovery Fallback Chain
+-----------------------
+Each failure type has a chain of recovery actions, indexed by attempt number.
+If the primary action doesn't resolve the issue (consecutive failures), the
+next action in the chain is tried automatically before giving up and skipping.
+
+    timeout:     increased_timeout → simplify_and_commit → skip_story
+    oom_kill:    clear_build_cache → clean_artifacts → simplify_and_commit
+    crash:       retry_as_is → clear_build_cache → simplify_and_commit
+    idle_loop:   simplify_and_commit → skip_story
+    *:           retry_as_is → simplify_and_commit → skip_story
+"""
 
 from __future__ import annotations
 
@@ -10,6 +23,21 @@ from . import schemas
 
 RECOVERY_MAX_ATTEMPTS = 3
 TIMEOUT_CAP = 3600  # 1 hour
+
+# Per-failure-type fallback chains indexed by attempt_number (0 = primary, 1+ = escalation)
+_FALLBACK_CHAINS: dict[str, list[str]] = {
+    "timeout": ["increased_timeout", "simplify_and_commit", "skip_story"],
+    "oom_kill": ["clear_build_cache", "clean_artifacts", "simplify_and_commit"],
+    "crash": ["retry_as_is", "clear_build_cache", "simplify_and_commit"],
+    "missing_dependency": ["reinstall_deps", "clear_build_cache", "simplify_and_commit"],
+    "disk_full": ["clean_artifacts", "clear_build_cache", "simplify_and_commit"],
+    "port_in_use": ["kill_port_holder", "clear_build_cache", "simplify_and_commit"],
+    "permission_denied": ["fix_permissions", "simplify_and_commit", "skip_story"],
+    "idle_loop": ["simplify_and_commit", "skip_story"],
+    "unknown": ["retry_as_is", "simplify_and_commit", "skip_story"],
+}
+
+_DEFAULT_CHAIN = ["retry_as_is", "simplify_and_commit", "skip_story"]
 
 
 def classify_failure(exit_code: int, output_lines: list[str]) -> str:
@@ -38,6 +66,39 @@ def classify_failure(exit_code: int, output_lines: list[str]) -> str:
         ]):
             return "permission_denied"
     return "crash"
+
+
+def _count_failures_for_story(state_path: Path, story_id: str) -> int:
+    """Count how many failures this story has accumulated."""
+    try:
+        from .state import load_state
+        state = load_state(state_path)
+        return sum(1 for e in state.failure_history if e.story_id == story_id)
+    except Exception:
+        return 0
+
+
+def resolve_recovery_action(
+    failure_type: str,
+    state_path: Path,
+    story_id: str,
+) -> str:
+    """Resolve recovery action using the fallback chain based on attempt count.
+
+    Primary action = chain[0] (first attempt).
+    Secondary     = chain[1] (first retry).
+    Tertiary      = chain[2] (last attempt before skip).
+
+    Returns one of: increased_timeout, clear_build_cache, reinstall_deps,
+                    clean_artifacts, kill_port_holder, fix_permissions,
+                    simplify_and_commit, retry_as_is, skip_story
+    """
+    chain = _FALLBACK_CHAINS.get(failure_type, _DEFAULT_CHAIN)
+    prev_count = _count_failures_for_story(state_path, story_id)
+
+    # Index into the chain by previous attempt count (capped at last entry)
+    idx = min(prev_count, len(chain) - 1)
+    return chain[idx]
 
 
 def get_recovery_action(failure_type: str) -> str:
@@ -193,10 +254,47 @@ def record_recovery(recovery_path: Path, story_id: str, action: str,
 
 
 def skip_story(story_id: str, state_path: Path,
-               reason: str = "max_recovery_attempts_exceeded") -> schemas.SessionState:
-    """Mark story as skipped and set session status to needs_review."""
+               reason: str = "max_recovery_attempts_exceeded",
+               prd_path: Path | None = None) -> schemas.SessionState:
+    """Mark story as skipped and set session status to needs_review.
+
+    Updates both session-state.json and (optionally) prd.json to maintain
+    consistency between the actual state and the declarative story list.
+    """
     from . import state as st
 
+    # --- Sync prd.json first (declarative source of truth) ---
+    if prd_path and prd_path.exists():
+        try:
+            import fcntl
+            import json
+            import os
+
+            lock_path = prd_path.with_suffix(prd_path.suffix + ".lock")
+            lfd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
+            try:
+                fcntl.flock(lfd, fcntl.LOCK_EX)
+                prd = json.loads(prd_path.read_text(encoding="utf-8"))
+                for story in prd.get("userStories", []):
+                    if story.get("id") == story_id:
+                        story["skipped"] = True
+                        story["skipReason"] = reason
+                        story["passes"] = True
+                        break
+                tmp = prd_path.with_suffix(".tmp")
+                try:
+                    tmp.write_text(json.dumps(prd, indent=2), encoding="utf-8")
+                    tmp.rename(prd_path)
+                except Exception:
+                    tmp.unlink(missing_ok=True)
+                    raise
+            finally:
+                fcntl.flock(lfd, fcntl.LOCK_UN)
+                os.close(lfd)
+        except Exception:
+            pass  # Best-effort: prd sync failure should not block session update
+
+    # --- Sync session-state.json ---
     state = st.load_state(state_path)
     if story_id in state.pending_stories:
         state.pending_stories = [s for s in state.pending_stories if s != story_id]
@@ -226,19 +324,30 @@ def handle_failure(failure_path: Path, state_path: Path,
     # Check max attempts
     if check_max_attempts(failure.attempt_number, failure.max_recovery_attempts):
         skip_story(failure.story_id, state_path,
-                   f"Exceeded {failure.max_recovery_attempts} recovery attempts")
+                   f"Exceeded {failure.max_recovery_attempts} recovery attempts",
+                   prd_path=ralph_dir / "prd.json")
         return "skip_story"
 
     # Restore working tree
+    output = ""
     restored = st.restore_working_tree(state_path, project_dir)
     if not restored:
-        output += " [warning] working-tree restore failed — proceeding with clean state"
+        output = " [warning] working-tree restore failed — proceeding with clean state"
 
-    # Classify failure
+    # Classify failure with fallback chain escalation
     failure_type = classify_failure(
         failure.exit_code, failure.last_output_lines,
     )
-    action = get_recovery_action(failure_type)
+    action = resolve_recovery_action(
+        failure_type, state_path, failure.story_id,
+    )
+
+    # --- skip_story is a terminal recovery action, not a retry ---
+    if action == "skip_story":
+        skip_story(failure.story_id, state_path,
+                   f"fallback_chain: {failure_type} exhausted",
+                   prd_path=ralph_dir / "prd.json")
+        return "skip_story"
 
     # Apply recovery
     output = ""

@@ -300,25 +300,63 @@ def detect_memory_pressure() -> tuple[schemas.AlertEntry | None, int]:
 # Auto-heal actions
 # ---------------------------------------------------------------------------
 
-def skip_story(story_id: str, prd_path: Path, reason: str) -> None:
-    """Mark story as skipped in prd.json."""
+def skip_story(story_id: str, prd_path: Path, reason: str,
+               state_path: Path | None = None) -> None:
+    """Mark story as skipped in prd.json and sync session-state.json.
+
+    Updates both files atomically to maintain consistency between the
+    declarative (prd.json) and actual (session-state.json) state views.
+    """
+    import fcntl
+    import json
+    import os
+
     if not prd_path.exists():
         return
-    import json
-    prd = json.loads(prd_path.read_text(encoding="utf-8"))
-    for story in prd.get("userStories", []):
-        if story.get("id") == story_id:
-            story["skipped"] = True
-            story["skipReason"] = reason
-            story["passes"] = True
-            break
-    tmp = prd_path.with_suffix(".tmp")
+
+    lock_path = prd_path.with_suffix(prd_path.suffix + ".lock")
+    lfd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
     try:
-        tmp.write_text(json.dumps(prd, indent=2), encoding="utf-8")
-        tmp.rename(prd_path)
-    except Exception:
-        tmp.unlink(missing_ok=True)
-        raise
+        fcntl.flock(lfd, fcntl.LOCK_EX)
+
+        # --- Update prd.json ---
+        prd = json.loads(prd_path.read_text(encoding="utf-8"))
+        for story in prd.get("userStories", []):
+            if story.get("id") == story_id:
+                story["skipped"] = True
+                story["skipReason"] = reason
+                story["passes"] = True
+                break
+        tmp = prd_path.with_suffix(".tmp")
+        try:
+            tmp.write_text(json.dumps(prd, indent=2), encoding="utf-8")
+            tmp.rename(prd_path)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
+
+        # --- Sync session-state.json (if available) ---
+        if state_path and state_path.exists():
+            try:
+                from . import state as st
+
+                state = st.load_state(state_path)
+                if story_id in state.pending_stories:
+                    state.pending_stories = [
+                        s for s in state.pending_stories if s != story_id
+                    ]
+                if story_id not in state.skipped_stories:
+                    state.skipped_stories.append(story_id)
+                # Only downgrade status if still running (not already terminal)
+                if state.session.status == "running":
+                    state.session.status = "needs_review"
+                st.save_state(state_path, state)
+            except Exception:
+                # Best-effort: skip_state sync failure should not block prd update
+                pass
+    finally:
+        fcntl.flock(lfd, fcntl.LOCK_UN)
+        os.close(lfd)
 
 
 def clear_build_caches(project_dir: Path) -> None:

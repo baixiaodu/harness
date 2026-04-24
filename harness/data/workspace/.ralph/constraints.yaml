@@ -354,6 +354,42 @@ audit_rules:
     severity: warn
     target: tool
 
+  - id: audit-sudo
+    pattern: "sudo\\s+"
+    reason: "Root/superuser operations prohibited"
+    severity: block
+    target: tool
+
+  - id: audit-chmod-777
+    pattern: "chmod\\s+.*777"
+    reason: "World-writable permissions prohibited"
+    severity: block
+    target: tool
+
+  - id: audit-curl-pipe-sh
+    pattern: "curl\\s+.*\\|\\s*(ba)?sh"
+    reason: "Remote pipe-to-shell execution prohibited"
+    severity: block
+    target: tool
+
+  - id: audit-npm-global
+    pattern: "npm\\s+(i|install)\\s+(-g|--global)"
+    reason: "Global npm install prohibited"
+    severity: warn
+    target: tool
+
+  - id: audit-pip-system
+    pattern: "pip\\s+(i|install)\\s+(?!-r\\s+requirements)"
+    reason: "System pip install without requirements file"
+    severity: warn
+    target: tool
+
+  - id: audit-chown
+    pattern: "chown\\s+"
+    reason: "File ownership changes prohibited"
+    severity: block
+    target: tool
+
   # Output audits: checked against raw model output text
   - id: audit-ask-user-en
     pattern: "(?i)(shall i|should i|do you want me to|need me to start|can i proceed)"

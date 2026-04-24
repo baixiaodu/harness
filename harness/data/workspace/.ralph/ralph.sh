@@ -133,14 +133,22 @@ else
   echo "  Project directory: $PROJECT_DIR"
   # Verify project has node_modules (dependencies installed)
   if [ -d "$PROJECT_DIR/backend" ] && [ ! -d "$PROJECT_DIR/backend/node_modules" ]; then
-    echo "  Backend node_modules missing — running npm install..."
-    cd "$PROJECT_DIR/backend" && npm install 2>&1 | tail -5
-    echo "  Backend install done"
+    if [ "${RALPH_AUTO_INSTALL:-}" = "1" ]; then
+      echo "  Backend node_modules missing — running npm install..."
+      cd "$PROJECT_DIR/backend" && npm install 2>&1 | tail -5
+      echo "  Backend install done"
+    else
+      echo "  WARNING: Backend node_modules missing. Set RALPH_AUTO_INSTALL=1 to auto-install."
+    fi
   fi
   if [ -d "$PROJECT_DIR/frontend" ] && [ ! -d "$PROJECT_DIR/frontend/node_modules" ]; then
-    echo "  Frontend node_modules missing — running npm install..."
-    cd "$PROJECT_DIR/frontend" && npm install 2>&1 | tail -5
-    echo "  Frontend install done"
+    if [ "${RALPH_AUTO_INSTALL:-}" = "1" ]; then
+      echo "  Frontend node_modules missing — running npm install..."
+      cd "$PROJECT_DIR/frontend" && npm install 2>&1 | tail -5
+      echo "  Frontend install done"
+    else
+      echo "  WARNING: Frontend node_modules missing. Set RALPH_AUTO_INSTALL=1 to auto-install."
+    fi
   fi
 fi
 
@@ -217,14 +225,17 @@ fi
 STORIES_WITHOUT_DESC=$(jq '[.userStories[] | select(.description == "" or .description == null)] | length' "$PRD_FILE" 2>/dev/null || echo "0")
 if [ "$STORIES_WITHOUT_DESC" -gt 0 ] 2>/dev/null; then
   echo "  [auto-fix] $STORIES_WITHOUT_DESC stories have empty descriptions — populating from acceptance criteria"
-  TMP_PRD="${PRD_FILE}.tmp"
-  jq '
-    .userStories |= map(
-      if (.description == "" or .description == null) and (.acceptanceCriteria | length > 0) then
-        .description = "Acceptance criteria:\n" + (.acceptanceCriteria | map("  - " + .) | join("\n"))
-      else . end
-    )
-  ' "$PRD_FILE" > "$TMP_PRD" && mv "$TMP_PRD" "$PRD_FILE"
+  (
+    flock -x 200
+    TMP_PRD="${PRD_FILE}.tmp"
+    jq '
+      .userStories |= map(
+        if (.description == "" or .description == null) and (.acceptanceCriteria | length > 0) then
+          .description = "Acceptance criteria:\n" + (.acceptanceCriteria | map("  - " + .) | join("\n"))
+        else . end
+      )
+    ' "$PRD_FILE" > "$TMP_PRD" && mv "$TMP_PRD" "$PRD_FILE"
+  ) 200>"${PRD_FILE}.lock"
 fi
 
 # Count pending stories
@@ -333,10 +344,13 @@ if [ -f "$STATE_FILE" ]; then
 
     if [ -n "$PREV_STORY" ] && [ "$PREV_STORY" != "" ] && [ "$FAILURE_COUNT" -ge 4 ]; then
       echo "[post-recovery] Story $PREV_STORY has $FAILURE_COUNT failures — forcing skip"
-      TMP_SKIP="${PRD_FILE}.tmp"
-      jq --arg sid "$PREV_STORY" '
-        .userStories |= map(if .id == $sid then . + {skipped: true, skipReason: "Post-recovery: too many failures", passes: true} else . end)
-      ' "$PRD_FILE" > "$TMP_SKIP" 2>/dev/null && mv "$TMP_SKIP" "$PRD_FILE"
+      (
+        flock -x 200
+        TMP_SKIP="${PRD_FILE}.tmp"
+        jq --arg sid "$PREV_STORY" '
+          .userStories |= map(if .id == $sid then . + {skipped: true, skipReason: "Post-recovery: too many failures", passes: true} else . end)
+        ' "$PRD_FILE" > "$TMP_SKIP" 2>/dev/null && mv "$TMP_SKIP" "$PRD_FILE"
+      ) 200>"${PRD_FILE}.lock"
       echo "[post-recovery] Story $PREV_STORY marked as skipped in prd.json"
     else
       echo "[post-recovery] Recovery looks viable (failures: $FAILURE_COUNT) — continuing"
@@ -465,6 +479,9 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   # Remember which story this iteration started with (for post-iteration commit)
   ITERATION_STORY_ID="$CURRENT_STORY_ID"
   ITERATION_STORY_TITLE="$CURRENT_STORY_TITLE"
+
+  # Capture currently completed stories before iteration (for detecting newly completed ones)
+  BEFORE_STORY_COMPLETED_IDS=$(jq -r '.userStories[] | select(.passes == true) | .id' "$PRD_FILE" 2>/dev/null | tr '\n' ' ')
 
   # --- Per-story timeout: read from prd.json or use default ---
   CURRENT_TIMEOUT=$DEFAULT_TIMEOUT
@@ -676,23 +693,33 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     '{project_dir: $project_dir, iteration: $iteration, story_id: $story_id, story_title: $story_title, exit_code: $exit_code, duration_seconds: $duration_seconds}' \
   | python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" append_context "$RALPH_RUNTIME_DIR" --input - > /dev/null 2>&1 || true
 
-  # --- Auto-commit after successful story completion ---
-  if [ "$EXIT_CODE" -eq 0 ] && [ -n "$ITERATION_STORY_ID" ] && [ -f "$PRD_FILE" ] && [ -d "$PROJECT_DIR/.git" ]; then
-    STORY_NOW_PASSES=$(jq -r --arg sid "$ITERATION_STORY_ID" '.userStories[] | select(.id == $sid) | .passes' "$PRD_FILE" 2>/dev/null || echo "false")
-    if [ "$STORY_NOW_PASSES" = "true" ]; then
-      cd "$PROJECT_DIR" 2>/dev/null || true
-      local changed_files
-      changed_files=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')
-      if [ "$changed_files" -gt 0 ]; then
-        echo "  [git] Committing $changed_files changed file(s) for completed story $ITERATION_STORY_ID"
-        git add -A 2>/dev/null
-        git commit -m "feat(${ITERATION_STORY_ID}): ${ITERATION_STORY_TITLE}" 2>/dev/null || true
-        _log_event "INFO" "ralph" "story_committed" "{\"story_id\":\"$ITERATION_STORY_ID\",\"story_title\":\"$ITERATION_STORY_TITLE\",\"files_changed\":$changed_files}"
-      else
-        echo "  [git] Story $ITERATION_STORY_ID marked complete but no code changes detected"
-        _log_event "WARN" "ralph" "story_complete_no_changes" "{\"story_id\":\"$ITERATION_STORY_ID\",\"story_title\":\"$ITERATION_STORY_TITLE\"}"
+  # --- Auto-commit newly completed stories (any exit code) ---
+  if [ -f "$PRD_FILE" ] && [ -d "$PROJECT_DIR/.git" ]; then
+    AFTER_STORY_COMPLETED_IDS=$(jq -r '.userStories[] | select(.passes == true) | .id' "$PRD_FILE" 2>/dev/null | tr '\n' ' ')
+
+    for sid in $AFTER_STORY_COMPLETED_IDS; do
+      # Check if this story was already completed before the iteration
+      if ! echo " $BEFORE_STORY_COMPLETED_IDS " | grep -q " $sid "; then
+        # Newly completed story — record in session state
+        title=$(jq -r --arg sid "$sid" '.userStories[] | select(.id == $sid) | .title' "$PRD_FILE" 2>/dev/null || echo "$sid")
+
+        echo "  [git] Story $sid ($title) completed — recording and committing"
+        _log_event "INFO" "ralph" "story_completed" "{\"story_id\":\"$sid\",\"story_title\":\"$title\",\"exit_code\":$EXIT_CODE}"
+
+        state_record_story_complete "$STATE_FILE" "$sid" "$EXIT_CODE" "$ITERATION_DURATION"
+
+        cd "$PROJECT_DIR" 2>/dev/null || true
+        changed_files=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')
+        if [ "$changed_files" -gt 0 ]; then
+          git add -A 2>/dev/null
+          git commit -m "feat(${sid}): ${title}" 2>/dev/null || true
+          _log_event "INFO" "ralph" "story_committed" "{\"story_id\":\"$sid\",\"files_changed\":$changed_files}"
+        else
+          echo "  [git] Story $sid completed but no code changes detected"
+          _log_event "WARN" "ralph" "story_complete_no_changes" "{\"story_id\":\"$sid\"}"
+        fi
       fi
-    fi
+    done
   fi
 
   # --- Git diff verification: did this iteration produce real changes? ---

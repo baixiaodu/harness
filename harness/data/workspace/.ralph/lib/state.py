@@ -223,26 +223,35 @@ def record_failure(
     last_output_lines: list[str] | None = None,
     last_progress_entry: str = "N/A",
     progress_path: Path | None = None,
+    failure_type: str | None = None,
 ) -> tuple[schemas.FailureSnapshot, schemas.SessionState]:
     """Write failure-snapshot.json and append to failureHistory in session-state."""
     now = _now()
     now_dt = _now_dt()
 
-    # Classify failure type
-    failure_type = "unknown"
-    diagnosis = ""
-    if exit_code == 124:
-        failure_type = "timeout"
-        diagnosis = f"Story {story_id} timed out after {timeout}s"
+    # Classify failure type (with override support for idle_loop, budget_exhausted, etc.)
+    if failure_type:
+        ft = failure_type
+    elif exit_code == 124:
+        ft = "timeout"
     elif exit_code == 137:
-        failure_type = "oom_kill"
-        diagnosis = "Process killed by OOM (exit 137)"
+        ft = "oom_kill"
     elif exit_code == 134:
-        failure_type = "abort"
-        diagnosis = "Process aborted (exit 134)"
+        ft = "abort"
     elif exit_code != 0:
-        failure_type = "crash"
-        diagnosis = f"Process crashed with exit code {exit_code}"
+        ft = "crash"
+    else:
+        ft = "unknown"
+
+    diagnosis_map = {
+        "timeout": f"Story {story_id} timed out after {timeout}s",
+        "oom_kill": "Process killed by OOM (exit 137)",
+        "abort": "Process aborted (exit 134)",
+        "crash": f"Process crashed with exit code {exit_code}",
+        "idle_loop": f"Agent idle loop detected — {duration}s iterations",
+        "budget_exhausted": f"Story exceeded iteration budget",
+    }
+    diagnosis = diagnosis_map.get(ft, f"Failure: {ft}")
 
     # Count previous failures for this story
     prev_count = 0
@@ -259,7 +268,7 @@ def record_failure(
         iteration=iteration,
         attempt_number=attempt_num,
         exit_code=exit_code,
-        failure_type=failure_type,
+        failure_type=ft,
         timeout_seconds=timeout,
         duration_seconds=duration,
         timestamp=now_dt,
@@ -268,7 +277,7 @@ def record_failure(
         recovery_attempts=0,
         max_recovery_attempts=3,
         skipped=False,
-        diagnosis=schemas.DiagnosisEntry(category=failure_type, details=diagnosis),
+        diagnosis=schemas.DiagnosisEntry(category=ft, details=diagnosis),
     )
     snapshot.to_file(failure_path)
 
@@ -280,7 +289,7 @@ def record_failure(
                 story_id=story_id,
                 attempt_number=attempt_num,
                 exit_code=exit_code,
-                failure_type=failure_type,
+                failure_type=ft,
                 timestamp=now_dt,
                 diagnosis=diagnosis,
                 recovery_action="pending",
@@ -317,7 +326,7 @@ def record_failure(
                     story_id=story_id,
                     attempt_number=attempt_num,
                     exit_code=exit_code,
-                    failure_type=failure_type,
+                    failure_type=ft,
                     timestamp=now_dt,
                     diagnosis=diagnosis,
                     recovery_action="pending",
@@ -336,9 +345,13 @@ def record_story_complete(
     exit_code: int = 0,
     duration: int = 0,
 ) -> schemas.SessionState:
-    """Move a story from pending to completed."""
+    """Move a story from pending to completed (idempotent — skip if already recorded)."""
     state = load_state(path)
-    now = _now()
+
+    # Idempotent: skip if this story is already recorded as completed
+    if any(s.id == story_id for s in state.completed_stories):
+        return state
+
     now_dt = _now_dt()
 
     state.completed_stories.append(
@@ -518,14 +531,134 @@ def ensure_ralph_gitignore(project_dir: Path) -> None:
         gitignore.write_text(".ralph/\n", encoding="utf-8")
 
 
+_MAX_STASH_UNTRACKED_FILES = 200
+"""Max untracked files allowed before stash falls back to auto-commit."""
+
+_COMMON_BLOAT_DIRS = {
+    "node_modules", ".next", "dist", ".cache", ".venv", ".turbo",
+    ".expo", "build", ".output", "target", "vendor", ".tox",
+}
+
+
+def _check_working_tree_size(project_dir: Path) -> int:
+    """Count untracked files (excluding gitignored). Returns 0 on error."""
+    try:
+        result = subprocess.run(
+            ["git", "ls-files", "--others", "--exclude-standard"],
+            cwd=project_dir, capture_output=True, text=True,
+        )
+        return len([f for f in result.stdout.strip().split("\n") if f])
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return 0
+
+
+def _ensure_bloat_gitignore(project_dir: Path) -> None:
+    """Add common large directories to .gitignore if they exist but aren't tracked."""
+    gitignore_path = project_dir / ".gitignore"
+    existing = gitignore_path.read_text(encoding="utf-8") if gitignore_path.exists() else ""
+
+    new_entries: list[str] = []
+    for d in _COMMON_BLOAT_DIRS:
+        candidate = project_dir / d
+        if candidate.is_dir() and d not in existing:
+            new_entries.append(d)
+
+    if new_entries:
+        with gitignore_path.open("a", encoding="utf-8") as f:
+            f.write("\n# Added by Ralph snapshot guard\n")
+            for entry in new_entries:
+                f.write(f"{entry}/\n")
+
+
+def _fallback_commit_snapshot(project_dir: Path, story_id: str) -> bool:
+    """Auto-commit working tree changes as fallback when stash is too large.
+
+    Returns True if commit was made, False otherwise.
+    """
+    try:
+        # Stage all changes
+        add_result = subprocess.run(
+            ["git", "add", "-A"],
+            cwd=project_dir, capture_output=True,
+        )
+        if add_result.returncode != 0:
+            return False
+
+        # Only commit if there's something to commit
+        diff_result = subprocess.run(
+            ["git", "diff", "--cached", "--quiet"],
+            cwd=project_dir, capture_output=True,
+        )
+        if diff_result.returncode == 0:
+            return False
+
+        msg = f"chore: snapshot {story_id} — working tree too large for stash, {datetime.now(CST8).strftime('%Y-%m-%d')}"
+        subprocess.run(
+            ["git", "commit", "-m", msg],
+            cwd=project_dir, capture_output=True,
+        )
+        return True
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return False
+
+
+def _record_commit_snapshot(
+    state_path: Path, project_dir: Path, story_id: str
+) -> schemas.SnapshotEntry | None:
+    """Record a fallback commit as a SnapshotEntry (no stash_id available)."""
+    # Get the HEAD commit hash as pseudo-stash-id
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=project_dir, capture_output=True, text=True,
+        )
+        commit_hash = result.stdout.strip()
+    except (subprocess.SubprocessError, FileNotFoundError):
+        commit_hash = ""
+
+    if not commit_hash:
+        return None
+
+    # Get changed files from the last commit
+    files_result = subprocess.run(
+        ["git", "diff", "--name-only", "HEAD~1..HEAD"],
+        cwd=project_dir, capture_output=True, text=True,
+    )
+    changed_files = [
+        f for f in files_result.stdout.strip().split("\n") if f
+    ][:50]
+
+    now_dt = _now_dt()
+    entry = schemas.SnapshotEntry(
+        stash_id=f"commit:{commit_hash[:12]}",
+        story_id=story_id,
+        message=f"fallback-snapshot-{story_id}",
+        captured_at=now_dt,
+        files=changed_files,
+    )
+
+    state = load_state(state_path)
+    if state.recovery is None:
+        state.recovery = schemas.RecoveryContext()
+    state.recovery.snapshots.append(entry)
+    save_state(state_path, state)
+
+    return entry
+
+
 def snapshot_working_tree(
     state_path: Path, project_dir: Path, story_id: str
 ) -> schemas.SnapshotEntry | None:
-    """Capture uncommitted changes via git stash and record in session-state."""
+    """Capture uncommitted changes via git stash and record in session-state.
+
+    Falls back to auto-commit when the working tree is too large for a stash
+    (e.g. thousands of untracked files from node_modules, build artifacts).
+    """
     if not project_dir.exists():
         return None
 
     ensure_ralph_gitignore(project_dir)
+    _ensure_bloat_gitignore(project_dir)
 
     # Check if working tree is dirty
     try:
@@ -553,6 +686,13 @@ def snapshot_working_tree(
         return None
 
     import time
+
+    # --- Size check: avoid bloated stash on large untracked trees ---
+    untracked_count = _check_working_tree_size(project_dir)
+    if untracked_count > _MAX_STASH_UNTRACKED_FILES:
+        # Fall back: auto-commit changes instead of stashing
+        _fallback_commit_snapshot(project_dir, story_id)
+        return _record_commit_snapshot(state_path, project_dir, story_id)
 
     stash_msg = f"ralph-snapshot-{story_id}-{int(time.time())}"
 
@@ -587,7 +727,6 @@ def snapshot_working_tree(
         f for f in files_result.stdout.strip().split("\n") if f
     ][:50]
 
-    now = _now()
     now_dt = _now_dt()
     entry = schemas.SnapshotEntry(
         stash_id=stash_id,

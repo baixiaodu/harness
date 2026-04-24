@@ -36,18 +36,8 @@ handle_idle_loop() {
 
   state_snapshot_working_tree "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" "$CURRENT_STORY_ID" 2>/dev/null || true
 
-  cat > "$RALPH_RUNTIME_DIR/failure-snapshot.json" << EOF
-{
-  "version": 1, "storyId": "$CURRENT_STORY_ID", "storyTitle": "$CURRENT_STORY_TITLE",
-  "iteration": $iter, "attemptNumber": 1, "exitCode": 0, "failureType": "idle_loop",
-  "timeoutSeconds": 0, "durationSeconds": $duration,
-  "timestamp": "$(date -u +"%Y-%m-%dT%H:%M:%S+08:00")",
-  "lastOutputLines": ["Idle loop detected — $MAX_CONSECUTIVE_IDLE iterations under ${idle_threshold}s"],
-  "lastProgressEntry": "Agent spinning — no progress in last $MAX_CONSECUTIVE_IDLE iterations",
-  "recoveryAttempts": 0, "maxRecoveryAttempts": 2, "skipped": false,
-  "diagnosis": {"category": "idle_loop", "details": "Agent completed $MAX_CONSECUTIVE_IDLE iterations in under ${idle_threshold}s each with no meaningful changes"}
-}
-EOF
+  state_record_failure "$RALPH_RUNTIME_DIR/failure-snapshot.json" "$STATE_FILE" \
+    "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$iter" 0 0 "$duration" "$OUTPUT" "$PROGRESS_FILE" "idle_loop"
 
   if [ -d "$PROJECT_DIR" ]; then
     cd "$PROJECT_DIR" 2>/dev/null || true
@@ -274,16 +264,8 @@ handle_story_budget() {
   echo "  → Marking as skipped and moving to next story"
   _log_event "WARN" "ralph" "story_budget_exhausted" "{\"story_id\":\"$CURRENT_STORY_ID\",\"iterations\":$story_iter_count,\"limit\":$story_max_iter}"
 
-  cat > "$RALPH_RUNTIME_DIR/failure-snapshot.json" << EOF
-{
-  "version": 1, "storyId": "$CURRENT_STORY_ID", "storyTitle": "$CURRENT_STORY_TITLE",
-  "iteration": $iter, "attemptNumber": $story_iter_count, "exitCode": 1,
-  "failureType": "budget_exhausted", "timeoutSeconds": 0, "durationSeconds": 0,
-  "timestamp": "$(date -u +"%Y-%m-%dT%H:%M:%S+08:00")",
-  "lastOutputLines": ["Story exceeded iteration budget of $story_max_iter"],
-  "diagnosis": {"category": "budget_exhausted", "details": "Story consumed $story_iter_count/$story_max_iter iterations"}
-}
-EOF
+  state_record_failure "$RALPH_RUNTIME_DIR/failure-snapshot.json" "$STATE_FILE" \
+    "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$iter" 1 0 0 "" "$PROGRESS_FILE" "budget_exhausted"
 
   bash "$RALPH_TEMPLATES_DIR/ralph-recovery.sh" "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" 2>/dev/null || true
   CONSECUTIVE_TIMEOUTS=0
