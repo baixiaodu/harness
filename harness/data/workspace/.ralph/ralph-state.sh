@@ -11,6 +11,20 @@ _python_cli() {
   "$RALPH_PYTHON" "$RALPH_TEMPLATES_DIR/lib/cli.py" "$@"
 }
 
+# --- Portable flock wrapper (macOS compatibility) ---
+# Uses util-linux flock if available, falls back to python3 fcntl.flock
+_flock_x() {
+  if command -v flock &>/dev/null; then
+    flock -x "$@"
+  else
+    python3 -c "
+import fcntl, sys
+fd = int(sys.argv[1])
+fcntl.flock(fd, fcntl.LOCK_EX)
+" "$@"
+  fi
+}
+
 # --- Cross-platform date utilities (single-source: Python) ---
 
 # Parse ISO 8601 timestamp to epoch seconds
@@ -101,11 +115,16 @@ fi
 state_init() {
   local state_file="$1" project_name="$2" project_dir="$3"
   local session_name="$4" tool="$5" max_iterations="$6"
+  local phase_num="${7:-}" total_phases="${8:-}" phase_title="${9:-}"
   local prd_file="$(dirname "$state_file")/prd.json"
   local prd_path="null"
   [ -f "$prd_file" ] && prd_path="\"$prd_file\""
+  local phase_json=""
+  if [ -n "$phase_num" ] && [ -n "$total_phases" ]; then
+    phase_json=",\"phase_num\":$phase_num,\"total_phases\":$total_phases,\"phase_title\":\"$phase_title\""
+  fi
   _python_cli init_state "$state_file" --input \
-    "{\"project_name\":\"$project_name\",\"project_dir\":\"$project_dir\",\"session_name\":\"$session_name\",\"tool\":\"$tool\",\"max_iterations\":$max_iterations,\"prd_path\":$prd_path}"
+    "{\"project_name\":\"$project_name\",\"project_dir\":\"$project_dir\",\"session_name\":\"$session_name\",\"tool\":\"$tool\",\"max_iterations\":$max_iterations,\"prd_path\":$prd_path$phase_json}"
 }
 
 state_set_phase() {

@@ -78,6 +78,18 @@ def _count_failures_for_story(state_path: Path, story_id: str) -> int:
         return 0
 
 
+def _update_last_failure_recovery_action(state_path: Path, action: str) -> None:
+    """Write back the resolved recovery_action to the last FailureEntry."""
+    try:
+        from .state import load_state, save_state
+        state = load_state(state_path)
+        if state.failure_history:
+            state.failure_history[-1].recovery_action = action
+            save_state(state_path, state)
+    except Exception:
+        pass  # best-effort: don't let write-back failure block recovery
+
+
 def resolve_recovery_action(
     failure_type: str,
     state_path: Path,
@@ -396,6 +408,11 @@ def handle_failure(failure_path: Path, state_path: Path,
         ralph_dir / "recovery-config.json",
         failure.story_id, action, output, failure.attempt_number,
     )
+
+    # Write back the resolved recovery_action to the state's failure_history
+    # so it's never left as "pending" — enables downstream consumers to
+    # inspect what was actually done for each failure entry.
+    _update_last_failure_recovery_action(state_path, action)
 
     # Mark session as recovering
     st.mark_session_status(state_path, "recovering")

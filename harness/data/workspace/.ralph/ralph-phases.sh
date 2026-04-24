@@ -215,7 +215,10 @@ mkdir -p "$RALPH_RUNTIME_DIR/phases"
 # Initialize session state if it doesn't exist yet
 if [ ! -f "$STATE_FILE" ]; then
   SESSION_NAME="ralph-${PROJECT_NAME}"
-  state_init "$STATE_FILE" "$PROJECT_NAME" "${PROJECT_DIR:-$RALPH_RUNTIME_DIR}" "$SESSION_NAME" "$TOOL" "$MAX_ITERATIONS"
+  # Extract current phase title from manifest for initial phase context
+  PHASE_TITLE=$(jq -r --arg n "$PHASE_NUM" '.phases[] | select((.number // .phase) == ($n|tonumber)) | .title // ""' "$MANIFEST" 2>/dev/null || echo "")
+  state_init "$STATE_FILE" "$PROJECT_NAME" "${PROJECT_DIR:-$RALPH_RUNTIME_DIR}" "$SESSION_NAME" "$TOOL" "$MAX_ITERATIONS" \
+    "$PHASE_NUM" "$TOTAL_PHASES" "$PHASE_TITLE"
 fi
 
 # Use while-loop so dynamically added sub-phases (from auto-split) are visited
@@ -432,7 +435,10 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
 
     # --- Phase exhaustion auto-split (Layer 4 Recovery) ---
     # Check if there are still pending stories
-    PENDING_COUNT=$(jq '[.userStories[] | select(.passes == false)] | length' "$PRD_FILE" 2>/dev/null || echo "0")
+    PENDING_COUNT=$(jq '[.userStories[] | select(.passes == false)] | length' "$PRD_FILE" 2>/dev/null || echo "")
+    if [ -z "$PENDING_COUNT" ]; then
+      PENDING_COUNT=$(jq '[.pending_stories | length] | .[0]' "$STATE_FILE" 2>/dev/null || echo "0")
+    fi
 
     if [ "$PENDING_COUNT" -gt 0 ] 2>/dev/null; then
       echo "  [phase-exhaust] $PENDING_COUNT stories still pending after phase $PHASE_NUM"
@@ -496,7 +502,11 @@ PHASE_EOF
   # US-FINAL is always last and handles archive/branch/CI — if it hasn't run yet,
   # we still want to advance to the next phase. The next phase's US-FINAL will
   # create its own feature branch with all previous phases' work included.
-  PENDING_NON_FINAL=$(jq '[.userStories[] | select(.passes == false and (.id | startswith("US-FINAL") | not))] | length' "$PRD_FILE" 2>/dev/null || echo "999")
+  PENDING_NON_FINAL=$(jq '[.userStories[] | select(.passes == false and (.id | startswith("US-FINAL") | not))] | length' "$PRD_FILE" 2>/dev/null || echo "")
+  # Fallback: if PRD_FILE was archived by US-FINAL, read from session state
+  if [ -z "$PENDING_NON_FINAL" ]; then
+    PENDING_NON_FINAL=$(jq '[.pending_stories[] | select(startswith("US-FINAL") | not)] | length' "$STATE_FILE" 2>/dev/null || echo "999")
+  fi
 
   # --- Phase issue detection (P1-5) ---
   # Warn if phase appears complete but has pending non-US-FINAL stories

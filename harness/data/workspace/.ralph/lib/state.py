@@ -88,10 +88,15 @@ def init_state(
     tool: str,
     max_iterations: int,
     prd_path: Path | None = None,
+    *,
+    phase_num: int | None = None,
+    total_phases: int | None = None,
+    phase_title: str = "",
 ) -> schemas.SessionState:
     """Create a brand-new session-state.json for a fresh Ralph run.
 
     Reads pending/completed story IDs from prd.json if available.
+    Accepts optional phase info for multi-phase mode init.
     """
     now = _now()
     now_dt = _now_dt()
@@ -145,6 +150,14 @@ def init_state(
         ),
         skipped_stories=[],
     )
+
+    # Set phase context immediately for multi-phase mode
+    if phase_num is not None and total_phases is not None:
+        state.phase = schemas.PhaseInfo(
+            current=phase_num,
+            total=total_phases,
+            title=phase_title,
+        )
 
     state.to_file(path)
     return state
@@ -345,7 +358,15 @@ def record_story_complete(
     exit_code: int = 0,
     duration: int = 0,
 ) -> schemas.SessionState:
-    """Move a story from pending to completed (idempotent — skip if already recorded)."""
+    """Move a story from pending to completed (idempotent — skip if already recorded).
+
+    Only records stories that completed with exit code 0. Timeouts (124),
+    crashes, and other failures are NOT recorded as completed — they go
+    through the recovery pipeline instead.
+    """
+    if exit_code != 0:
+        return load_state(path)
+
     state = load_state(path)
 
     # Idempotent: skip if this story is already recorded as completed
@@ -655,6 +676,9 @@ def snapshot_working_tree(
     (e.g. thousands of untracked files from node_modules, build artifacts).
     """
     if not project_dir.exists():
+        return None
+    # Skip snapshot when no story is active (phase transitions, idle iterations)
+    if not story_id:
         return None
 
     ensure_ralph_gitignore(project_dir)

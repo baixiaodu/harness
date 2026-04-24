@@ -226,7 +226,7 @@ STORIES_WITHOUT_DESC=$(jq '[.userStories[] | select(.description == "" or .descr
 if [ "$STORIES_WITHOUT_DESC" -gt 0 ] 2>/dev/null; then
   echo "  [auto-fix] $STORIES_WITHOUT_DESC stories have empty descriptions — populating from acceptance criteria"
   (
-    flock -x 200
+    _flock_x 200
     TMP_PRD="${PRD_FILE}.tmp"
     jq '
       .userStories |= map(
@@ -282,7 +282,7 @@ cleanup_on_exit() {
         status_label="stopped"
       fi
       (
-        flock -x 200
+        _flock_x 200
         jq --arg st "$status_label" --arg now "$(date -u +%Y-%m-%dT%H:%M:%S+08:00)" \
           '.session.status = $st | .session.lastIterationEnd = $now' \
           "$STATE_FILE" > "$tmp" 2>/dev/null && mv "$tmp" "$STATE_FILE"
@@ -309,7 +309,7 @@ if [ -f "$STATE_FILE" ]; then
     if [ "$PHASE_CONTEXT" != "null" ] && [ -n "$PHASE_CONTEXT" ]; then
       TMP_STATE="${STATE_FILE}.tmp"
       (
-        flock -x 200
+        _flock_x 200
         jq --argjson phase "$PHASE_CONTEXT" '.phase = $phase' "$STATE_FILE" > "$TMP_STATE" && mv "$TMP_STATE" "$STATE_FILE"
       ) 200>"${STATE_FILE}.lock"
       echo "[state] Phase context restored: $(echo "$PHASE_CONTEXT" | jq -r '.title // "unknown"')"
@@ -345,7 +345,7 @@ if [ -f "$STATE_FILE" ]; then
     if [ -n "$PREV_STORY" ] && [ "$PREV_STORY" != "" ] && [ "$FAILURE_COUNT" -ge 4 ]; then
       echo "[post-recovery] Story $PREV_STORY has $FAILURE_COUNT failures — forcing skip"
       (
-        flock -x 200
+        _flock_x 200
         TMP_SKIP="${PRD_FILE}.tmp"
         jq --arg sid "$PREV_STORY" '
           .userStories |= map(if .id == $sid then . + {skipped: true, skipReason: "Post-recovery: too many failures", passes: true} else . end)
@@ -358,7 +358,7 @@ if [ -f "$STATE_FILE" ]; then
     # Reset state to running so we don't re-enter recovery checks next restart
     STATE_TMP="${STATE_FILE}.tmp"
     (
-      flock -x 200
+      _flock_x 200
       jq '.session.status = "running"' "$STATE_FILE" > "$STATE_TMP" 2>/dev/null && mv "$STATE_TMP" "$STATE_FILE"
     ) 200>"${STATE_FILE}.lock"
   fi
