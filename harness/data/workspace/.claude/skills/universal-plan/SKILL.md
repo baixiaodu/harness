@@ -28,12 +28,22 @@ The sole output is a plan document + a confirmation question. Execution happens 
 ```
 User Requirement (any format)
     │
-    ▼
-┌─────────────────────────────────────────┐
-│ Step 1: Requirement Classification      │
-│ Detect type: Feature / Bug / Refactor   │
-│ / Performance / Docs / Infra / Mixed    │
-└─────────────────────────────────────────┘
+    ├── Clear/Concrete ───────────────────────┐
+    │                                       │
+    └── Vague/Exploratory ──→ Phase 0:      │
+                             Brainstorming  │
+                             Mode           │
+                              │              │
+                              ▼              │
+                          Requirements     │
+                          Memo ─────────────┤
+                                            │
+                                            ▼
+┌───────────────────────────────────────────────┐
+│ Step 1: Requirement Classification             │
+│     Uses Memo if available, else raw input     │
+│ Feature / Bug / Refactor / Perf / Docs / Infra │
+└───────────────────────────────────────────────┘
     │
     ▼
 ┌─────────────────────────────────────────┐
@@ -79,7 +89,63 @@ User Requirement (any format)
 └─────────────────────────────────────────┘
 ```
 
+---
+
+## Phase 0: Brainstorming Mode (Optional Entry Gate)
+
+Before entering the 7-step pipeline, check whether the user's input is exploratory or concrete.
+
+### Entry Condition
+
+**Enter brainstorming mode when ANY of these are true:**
+- Input contains brainstorming keywords: "brainstorm", "想法", "想", "thought about", "maybe about", "脑暴", "探讨一个想法", "头脑风暴"
+- Input is vague or exploratory (< 3 sentences with uncertainty markers)
+- User has NOT specified concrete technical requirements (no specific framework, no "add/implement/fix" action verbs with clear scope)
+
+**Skip brainstorming mode when:**
+- Input is clear, structured, and concrete (e.g., "Add JWT auth to the NestJS backend")
+- User explicitly says "skip brainstorming" or "直接开始"
+
+→ **Full heuristics and detection rules:** `internals/brainstorming.md`
+
+### Process
+
+1. Acknowledge the idea and initialize an empty **Requirements Memo**
+2. Enter the Q&A loop — ask ONE question at a time, in order
+3. After each answer: synthesize, update the memo, proceed to next question
+4. At any point, user can say "够了", "done", or "finalize" to exit
+5. On exit: render the complete memo, ask for confirmation, then transition to Step 1
+
+### Q&A Sequence
+
+| # | Question | Memo Field | Purpose |
+|---|----------|------------|---------|
+| 1 | "Tell me about the core problem or opportunity you see." | Core Problem | Open-ended exploration |
+| 2 | "Who would use or benefit from this?" | Target Users | Stakeholder identification |
+| 3 | "What are the 2-3 must-have capabilities?" | Key Capabilities | Scope conception |
+| 4 | "What's in scope vs. explicitly out of scope?" | Scope Boundaries | Boundary setting |
+| 5 | "How would you know this is successful?" | Success Criteria | Validation criteria |
+| 6 | "Any realistic constraints — tech, timeline, team?" | Constraints | Constraint discovery |
+| 7 | "Anything else we haven't covered?" | Additional Notes | Open floor |
+
+**Each turn**: acknowledge answer, compact memo update, ask next question. Show full memo only when user says "够了".
+
+→ **Full Q&A prompts, synthesis rules, examples:** `internals/brainstorming.md`
+
+### Exit and Transition
+
+When user says "够了" / "done" / "finalize" (or after Q7):
+
+1. Compile and display the complete **Requirements Memo**
+2. Ask: "Does this memo accurately capture your idea?"
+3. If YES → "Proceeding to Step 1 with the memo as input." → enter Step 1
+4. If NO → ask what to refine, update memo, continue
+
 ## Step 1: Requirement Classification
+
+**Input priority:**
+1. If a **Requirements Memo** exists (from Phase 0), use it as the primary input. Classify based on the memo's "Core Problem" and "Key Capabilities" sections.
+2. If no memo exists, use the raw user input directly (backwards compatible).
 
 Analyze the user's input to determine the primary type:
 
@@ -337,13 +403,17 @@ When a request contains multiple types (e.g., "fix this bug and refactor the mod
 2. Order by dependency: bug fix before refactor
 3. Generate a combined manifest with phases from all sub-plans
 
-### Vague Requirements
+### Vague Requirements (Brainstorming Mode Aware)
 
-When the requirement is unclear or underspecified:
-1. Identify ambiguity points
-2. Make reasonable assumptions
-3. **Explicitly list assumptions** in the plan
-4. Ask user to confirm assumptions before proceeding
+When the requirement is unclear or underspecified AND the user skipped brainstorming mode:
+1. Offer to enter Phase 0 (Brainstorming Mode) now
+2. If user declines, follow the original path:
+   a. Identify ambiguity points
+   b. Make reasonable assumptions
+   c. **Explicitly list assumptions** in the plan
+   d. Ask user to confirm assumptions before proceeding
+
+**If the requirement came from brainstorming mode (Requirements Memo exists), this section is typically unnecessary — the memo already clarified ambiguities.**
 
 ### No Existing Project
 
@@ -356,6 +426,7 @@ If no project exists at `projects/$PROJECT_NAME/`:
 
 | Module | Path | Contents |
 |--------|------|----------|
+| Phase 0: Brainstorming | `internals/brainstorming.md` | Entry conditions, Q&A flow, memo format, edge cases |
 | Phase Templates | `internals/phase-templates.md` | 6 phase templates + assignment rules |
 | Output Format | `internals/output-format.md` | Full plan output template + context budget |
 | Phase Files | `internals/phase-files.md` | manifest.json + phase-N-plan.md format |
