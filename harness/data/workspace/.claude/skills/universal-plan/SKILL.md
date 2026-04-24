@@ -174,9 +174,10 @@ Build a dependency graph to determine execution order and parallelization.
 Select phase template based on requirement type and complexity.
 
 **Adaptive rules:**
-- Small feature (≤5 atomic tasks): Single phase
-- Medium feature (6-15 tasks): 4-5 phases
-- Large feature (>15 tasks): Full 7 phases
+- Small feature (≤5 atomic tasks): 1-2 phases (Foundation + combined Core)
+- Medium feature (6-10 tasks): 3 phases (Foundation + Backend + Frontend)
+- Large feature (11-15 tasks): 4-5 phases (+ Integration + Polish)
+- **>15 tasks: MUST split into multiple independent features** — each gets its own plan
 
 **Available templates:** `feature`, `bug`, `refactor`, `performance`, `docs`, `infra`
 
@@ -355,12 +356,12 @@ The plan is presented as markdown text in the response. It is NOT written to dis
 
 ### Phase Assignment Rules
 
-1. **Foundation first**: DB schema, shared types → Phase 1 or 2
-2. **API before UI**: Backend endpoints before frontend pages
-3. **Parallel maximization**: No-dependency tasks → same phase
-4. **Testing co-located**: Tests in same phase as feature, or next phase
-5. **Integration last**: Only after all components built
-6. **Polish at end**: Docs, cleanup → final phase
+1. **Foundation first**: DB schema, shared types, base config → Phase 1
+2. **API before UI**: Backend endpoints → Phase 2; Frontend pages/components → Phase 3
+3. **Test embedded**: Every backend/frontend story MUST include its own unit test as acceptance criteria — testing is not a separate phase
+4. **Parallel maximization**: No-dependency tasks → same phase
+5. **Integration immediately after Core**: Phase 4 follows Phase 3 directly — no gap between UI and integration
+6. **Polish at end**: Docs, cleanup, performance tweaks, edge cases → Phase 5 only
 
 ## HARD STOP: Wait for Confirmation
 

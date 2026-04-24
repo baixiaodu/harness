@@ -5,19 +5,20 @@ Select phase template based on requirement type and complexity.
 ## Template: Feature
 
 ```
-Phase 1: Infrastructure    → Setup, config, scaffolding (if needed)
-Phase 2: Foundation        → Core data model, base API, shared components
-Phase 3: Core Features     → Primary user-facing functionality
-Phase 4: Secondary         → Supporting features, edge cases
-Phase 5: Integration       → Wire everything together
-Phase 6: Testing           → Unit, integration, E2E tests
-Phase 7: Polish            → Refinement, docs, cleanup
+Phase 1: Foundation      → Data model, shared types, base config, necessary scaffolding
+Phase 2: Core Backend    → API endpoints, business logic, auth/middleware (each with unit tests)
+Phase 3: Core Frontend   → UI components, pages, state management (each with unit tests)
+Phase 4: Integration     → Frontend-backend wiring, E2E tests, API contract verification
+Phase 5: Polish          → Docs, cleanup, performance, edge cases
 ```
 
+**Testing is embedded — NOT a separate phase.** Every backend and frontend story includes its own unit tests. Integration/E2E tests are the final story of Phase 4.
+
 **Adaptive rules:**
-- Small feature (<=5 atomic tasks): Merge into single phase
-- Medium feature (6-15 tasks): Use Phases 2-6
-- Large feature (>15 tasks): Full 7 phases
+- Small feature (<=5 atomic tasks): 1-2 phases (Foundation + combined Core)
+- Medium feature (6-10 tasks): 3 phases (Foundation + Backend + Frontend)
+- Large feature (11-15 tasks): 4-5 phases (+ Integration + Polish)
+- **>15 tasks: MUST split into multiple independent features** — each gets its own plan
 
 ## Template: Bug
 
@@ -69,9 +70,9 @@ Phase 4: Rollout           → Deploy, monitor, verify
 
 Assign atomic tasks to phases following these rules:
 
-1. **Foundation first**: Database schema, shared types, base utilities → Phase 1 or 2
-2. **API before UI**: Backend endpoints must be assigned to earlier phases than frontend pages that consume them
-3. **Parallel maximization**: Identify tasks with no inter-dependencies and assign to same phase
-4. **Testing co-located**: Tests for a feature go in the same phase as the feature, or the next phase
-5. **Integration last**: Only after all components are built
-6. **Polish at end**: Docs, cleanup, performance tweaks → final phase
+1. **Foundation first**: Database schema, shared types, base utilities → Phase 1
+2. **API before UI**: Backend endpoints → Phase 2; Frontend pages/components → Phase 3
+3. **Test embedded**: Every backend/frontend story MUST include its own unit test as acceptance criteria — testing is not a separate phase
+4. **Parallel maximization**: Identify tasks with no inter-dependencies and assign to same phase
+5. **Integration immediately after Core**: Phase 4 follows Phase 3 directly — no gap between UI and integration
+6. **Polish at end**: Docs, cleanup, performance tweaks, edge cases → Phase 5 only
