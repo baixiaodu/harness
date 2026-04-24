@@ -50,10 +50,12 @@ def run_ralph(
     if manifest:
         # Manifest path must be absolute — subprocess cwd is project_dir,
         # so relative paths would resolve incorrectly.
+        # Resolve relative to cwd (workspace root) since that's where the
+        # user typically runs harness commands.
         if manifest.is_absolute():
             manifest_abs = manifest
         else:
-            manifest_abs = (project_dir / manifest).resolve()
+            manifest_abs = (Path.cwd() / manifest).resolve()
         cmd.extend(["--manifest", str(manifest_abs)])
     if phase is not None:
         cmd.extend(["--phase", str(phase)])
