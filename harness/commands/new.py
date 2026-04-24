@@ -65,7 +65,17 @@ def _sync_ralph_symlinks(workspace_ralph: Path, project_ralph: Path) -> list[str
 def handle_new(args: argparse.Namespace) -> int:
     workspace = find_workspace()
     if workspace is None:
-        print(error("Not inside a harness workspace. Run 'harness init' first."), file=sys.stderr)
+        # Diagnose why find_workspace() failed
+        cwd = Path.cwd()
+        diag = []
+        if not (cwd / ".ralph").is_dir():
+            diag.append("missing .ralph/ directory")
+        elif not (cwd / ".ralph" / "ralph-state.sh").is_file():
+            diag.append(".ralph/ exists but missing ralph-state.sh")
+        if not (cwd / "IDENTITY.md").is_file():
+            diag.append("missing IDENTITY.md")
+        detail = f" ({'; '.join(diag)})" if diag else ""
+        print(error(f"Not inside a harness workspace{detail}. Run 'harness init' first."), file=sys.stderr)
         return 1
 
     projects_dir = workspace / "projects"

@@ -59,10 +59,19 @@ def handle_init(args: argparse.Namespace) -> int:
     force = args.force
 
     # Check if target already looks like a workspace
-    if not force and (target / ".ralph").is_dir() and (target / "IDENTITY.md").is_file():
+    # Must match find_workspace() conditions: .ralph/ + ralph-state.sh + IDENTITY.md
+    has_ralph = (target / ".ralph").is_dir()
+    has_state = (target / ".ralph" / "ralph-state.sh").is_file()
+    has_identity = (target / "IDENTITY.md").is_file()
+
+    if not force and has_ralph and has_state and has_identity:
         print(error(f"Target {target} already looks like a harness workspace."), file=sys.stderr)
         print(info("Use --force to overwrite, or 'harness sync' to update."), file=sys.stderr)
         return 1
+
+    # If partially initialized (e.g. ralph-state.sh missing), warn but continue
+    if has_ralph and not has_state:
+        print(warn(f"Target {target} has .ralph/ but missing ralph-state.sh — re-copying..."))
 
     # Determine source template
     if args.template:
