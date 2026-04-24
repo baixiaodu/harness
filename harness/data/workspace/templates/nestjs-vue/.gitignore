@@ -39,6 +39,10 @@ coverage/
 # Ralph temporary files (archived runs are kept)
 .ralph/prd.json
 .ralph/progress.txt
+.ralph/session-state.json
+.ralph/overseer-status.json
+.ralph/recovery-config.json
+.ralph/failure-snapshot.json
 
 # Backend specific
 backend/prisma/*.db
