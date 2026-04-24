@@ -25,7 +25,12 @@ from harness.logger import get_logger
 
 
 def _get_version() -> str:
-    """Read version from pyproject.toml to avoid hard-coded drift."""
+    """Read version from installed package metadata (preferred) or pyproject.toml (dev)."""
+    try:
+        from importlib.metadata import version
+        return version("harness")
+    except Exception:
+        pass
     try:
         project_root = Path(__file__).parent.parent
         pyproject = project_root / "pyproject.toml"
@@ -35,7 +40,7 @@ def _get_version() -> str:
                     return line.split("=")[-1].strip().strip('"')
     except Exception:
         pass
-    return "0.1.2"
+    return "0.0.0"
 
 
 VERSION = _get_version()
