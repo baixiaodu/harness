@@ -1,0 +1,2 @@
+include harness/data/workspace/.claude/**/*
+recursive-include harness/data/workspace/.claude *
