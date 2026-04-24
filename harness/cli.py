@@ -20,6 +20,7 @@ from harness.commands import (
     register_run,
     register_status,
     register_sync,
+    register_sync_skills,
 )
 from harness.logger import get_logger
 
@@ -64,6 +65,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_logs(subparsers)
     register_audit(subparsers)
     register_sync(subparsers)
+    register_sync_skills(subparsers)
     register_bootstrap(subparsers)
     register_recover(subparsers)
     register_doctor(subparsers)

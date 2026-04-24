@@ -11,6 +11,7 @@ from harness.commands.status import register_status
 from harness.commands.logs import register_logs
 from harness.commands.audit import register_audit
 from harness.commands.sync import register_sync
+from harness.commands.sync_skills import register_sync_skills
 from harness.commands.bootstrap import register_bootstrap
 from harness.commands.recover import register_recover
 from harness.commands.doctor import register_doctor
