@@ -112,7 +112,7 @@ ls projects/$PROJECT_NAME/src/ 2>/dev/null || ls projects/$PROJECT_NAME/frontend
 Break the requirement into **atomic tasks** — the smallest unit of work that can be independently completed and verified.
 
 **Each atomic task must have:**
-- **ID**: `AT-NNN`
+- **ID**: `US-NNN` (User Story — used by Ralph parser)
 - **Type**: `backend` | `frontend` | `integration` | `test` | `config` | `docs`
 - **Description**: One sentence, action-oriented
 - **Inputs**: Dependencies from other tasks
@@ -130,16 +130,16 @@ Break the requirement into **atomic tasks** — the smallest unit of work that c
 **Example:**
 ```
 "Add user authentication with JWT"
-├── [AT-001] Create User entity
-├── [AT-002] Password hashing utility
-├── [AT-003] POST /auth/register endpoint
-├── [AT-004] POST /auth/login endpoint
-├── [AT-005] JWT generation/validation
-├── [AT-006] Auth middleware
-├── [AT-007] Login UI page
-├── [AT-008] Register UI page
-├── [AT-009] Auth state management
-└── [AT-010] E2E test: full auth flow
+├── [US-001] Create User entity
+├── [US-002] Password hashing utility
+├── [US-003] POST /auth/register endpoint
+├── [US-004] POST /auth/login endpoint
+├── [US-005] JWT generation/validation
+├── [US-006] Auth middleware
+├── [US-007] Login UI page
+├── [US-008] Register UI page
+├── [US-009] Auth state management
+└── [US-010] E2E test: full auth flow
 ```
 
 ## Step 4: Dependency Analysis
@@ -232,13 +232,12 @@ The plan is presented as markdown text in the response. It is NOT written to dis
 
 ## Atomic Tasks
 
-### [AT-001] {Task Title}
+### [US-001] {Story Title}
 - **Type**: {backend|frontend|integration|test|config|docs}
 - **Complexity**: {S|M|L|XL}
 - **Description**: {One sentence}
 - **Inputs**: {Dependencies}
 - **Outputs**: {Artifacts produced}
-- **Verification**: {How to verify}
 - **Acceptance Criteria**:
   1. {Criterion 1}
   2. {Criterion 2}
@@ -252,7 +251,7 @@ The plan is presented as markdown text in the response. It is NOT written to dis
 ## Phase Breakdown
 
 ### Phase 1: {Title}
-**Tasks**: AT-XXX, AT-YYY, ...
+**Tasks**: US-001, US-002, ...
 **Goal**: {One sentence}
 **Deliverable**: {What completes this phase}
 **Parallelizable**: Yes/No
@@ -306,6 +305,35 @@ Required behavior:
 ## Phase Orchestration (After Confirmation)
 
 After user confirms the plan, follow this exact sequence. **Do NOT deviate. Do NOT write source code.**
+
+### Step 0: Task → Story Mapping (CRITICAL)
+
+The conversation plan uses `US-NNN` identifiers. When writing phase files, you must preserve these exact IDs and transform each task into a story with acceptance criteria.
+
+**Mapping rules:**
+1. Each `US-NNN` task from the conversation plan becomes one story in the phase file
+2. Story heading: `## US-NNN: {Task Title}` (use the exact ID from the plan)
+3. The task's `Description` and `Acceptance Criteria` become bullet points under the heading
+4. If a task has no explicit acceptance criteria, use its description as the single acceptance criterion
+
+**Example conversion:**
+
+Conversation plan:
+```
+[US-001] Create User entity
+- Description: Create Prisma User model with email, passwordHash, name, status
+- Acceptance Criteria:
+  1. User model has id, email, passwordHash, name, status, roleId, createdAt
+  2. Role model has id, name, description, associated permissions
+```
+
+Phase file output:
+```markdown
+## US-001: Create User entity
+- Create Prisma User model with email, passwordHash, name, status
+- User model has id, email, passwordHash, name, status, roleId, createdAt
+- Role model has id, name, description, associated permissions
+```
 
 ### Step A: Create `projects/.ralph/phases/manifest.json`
 
