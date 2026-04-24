@@ -60,9 +60,16 @@ User Requirement (any format)
 │ See: internals/phase-templates.md       │
 └─────────────────────────────────────────┘
     │
+    │
     ▼
 ┌─────────────────────────────────────────┐
-│ Step 6: Generate Plan                   │
+│ Step 6: Deep Analysis (conditional)     │
+│ Spawn sub-agents for complex plans      │
+└─────────────────────────────────────────┘
+    │
+    ▼
+┌─────────────────────────────────────────┐
+│ Step 7: Generate Plan                   │
 │ Output plan with budget management      │
 └─────────────────────────────────────────┘
     │
@@ -175,7 +182,76 @@ Select phase template based on requirement type and complexity.
 
 → **Full template definitions:** `internals/phase-templates.md`
 
-## Step 6: Generate Plan
+## Step 6: Deep Analysis (conditional)
+
+When the plan meets **any** of these triggers, spawn parallel sub-agents before generating the final plan:
+
+| Trigger | Condition |
+|---------|-----------|
+| **High risk** | Risk Level = `High` |
+| **Large scope** | Atomic tasks > 10 |
+| **Multi-stack** | Backend + Frontend + Infra all involved |
+| **Mixed type** | Multiple requirement types in one request |
+| **User asks** | User explicitly requests "deep analysis" or "multi-perspective review" |
+
+If **no trigger** matches, skip this step entirely and proceed to Step 7.
+
+### 6a. Spawn Parallel Sub-agents
+
+Launch 3 Agent tool calls **in a single message** (parallel execution). Each agent is defined in `.claude/agents/`:
+
+| Sub-agent | Agent file | Perspective | Model |
+|-----------|-----------|-------------|-------|
+| **Implementer** | `.claude/agents/implementer.md` | Technical approach, affected files, architecture, implementation order | sonnet |
+| **Critic** | `.claude/agents/critic.md` | Edge cases, security, performance, failure modes, hidden dependencies | sonnet |
+| **PM** | `.claude/agents/pm.md` | Task granularity, contract boundaries, model delegation, execution ordering | sonnet |
+
+Pass each sub-agent:
+- Complete requirement description from the user
+- Detected tech stack (from Step 2)
+- Atomic task list (from Step 3, draft)
+- Dependency graph (from Step 4, draft)
+- Instruction to follow their agent definition's output format exactly
+
+**Rules:**
+- Sub-agents do NOT see each other's output
+- Sub-agents must NOT write code or create files
+- Each sub-agent returns a structured analysis (bullet points, max 500 words)
+
+### 6b. Expert AI Council
+
+Launch a single Agent tool call using the council agent (`.claude/agents/council.md`):
+
+```
+Implementer Analysis ──┐
+Critic Analysis ───────┼──→ Council ──→ Unified Review Report
+PM Analysis ───────────┘
+```
+
+Pass the Council:
+- All three sub-agent analyses
+- Original atomic task list and dependency graph
+- Phase template selection
+
+The Council produces a **Unified Review Report** covering:
+1. **Discrepancies** — where sub-agents disagree
+2. **Omissions** — what the draft plan missed
+3. **Refinements** — recommended changes to tasks, dependencies, or phases
+4. **Risk Adjustments** — revised risk level with justification
+
+### 6c. Apply Review to Plan
+
+Merge the Council's Unified Review Report into the plan:
+
+- Add/modify atomic tasks based on omissions discovered
+- Adjust dependency edges based on hidden dependencies
+- Update risk level if Critic raised new concerns
+- Add mitigation items to Risk Assessment section
+- **Do NOT add new phases** — refinements stay within existing phase structure
+
+**If this step was skipped (no trigger)**, use the draft from Steps 3–5 directly.
+
+## Step 7: Generate Plan
 
 ### Context Budget Management
 
@@ -208,7 +284,7 @@ Current Context Usage Estimate:
 
 ### Output Rules (CRITICAL)
 
-**Step 6 ONLY outputs the plan as conversation text. NO files are written. NO tools are called.**
+**Step 7 ONLY outputs the plan as conversation text. NO files are written. NO tools are called.**
 
 The plan is presented as markdown text in the response. It is NOT written to disk.
 
@@ -291,7 +367,7 @@ The plan is presented as markdown text in the response. It is NOT written to dis
 **CRITICAL: After outputting the plan, STOP. Do NOT write code. Do NOT spawn agents. Do NOT create files.**
 
 Required behavior:
-1. Output the complete plan as **conversation text only** (Step 6 format)
+1. Output the complete plan as **conversation text only** (Step 7 format)
 2. Ask: "Confirm this plan, or would you like to modify it?"
 3. Wait for user response
 4. If user requests changes → revise the plan text, then ask again
@@ -300,7 +376,7 @@ Required behavior:
    - Generate `projects/.ralph/phases/phase-N-plan.md` for each phase
    - Tell user to run `/implement` or `harness run --manifest`
 
-**Step 6 = TEXT OUTPUT ONLY. NO FILES. NO TOOLS. Violation = skill failure.**
+**Step 7 = TEXT OUTPUT ONLY. NO FILES. NO TOOLS. Violation = skill failure.**
 
 ## Phase Orchestration (After Confirmation)
 
@@ -406,7 +482,7 @@ or
 
 | Violation | What happens | Why it's wrong |
 |-----------|-------------|----------------|
-| Write `task_plan.md` to `templates/` during Step 6 | Violates HARD STOP | Plan text must be conversation output only; files go to `projects/.ralph/phases/` AFTER confirmation |
+| Write `task_plan.md` to `templates/` during Step 7 | Violates HARD STOP | Plan text must be conversation output only; files go to `projects/.ralph/phases/` AFTER confirmation |
 | Write `.prisma` schema | Skips manifest generation | Schema belongs in Phase 1, executed by Ralph |
 | Create Vue/React components | Skips phase planning | UI belongs in designated UI phase |
 | Write API controllers | Skips backend phase | Backend code belongs in designated API phase |
