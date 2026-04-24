@@ -447,6 +447,17 @@ MAX_CONSECUTIVE_NO_CHANGES=5  # 5 zero-change iterations = confirmed empty run
 LAST_COMMIT_HASH="$RALPH_RUNTIME_DIR/.last-commit-hash"
 
 for i in $(seq 1 $MAX_ITERATIONS); do
+  # --- Check for pause marker (memory pressure) ---
+  if [ -f "$RALPH_RUNTIME_DIR/.pause" ]; then
+    PAUSE_REASON=$(cat "$RALPH_RUNTIME_DIR/.pause")
+    echo ""
+    echo "PAUSED: $PAUSE_REASON"
+    echo "  Close other applications to free memory, then remove $RALPH_RUNTIME_DIR/.pause to resume"
+    _log_event "WARN" "ralph" "iteration_paused" "{\"reason\":\"$PAUSE_REASON\",\"iteration\":$i}"
+    sleep 30
+    continue
+  fi
+
   ITERATION_START=$(date +%s)
   CURRENT_STORY_ID=$(jq -r '.userStories[] | select(.passes == false) | .id' "$PRD_FILE" 2>/dev/null | head -1 || echo "")
   CURRENT_STORY_TITLE=$(jq -r --arg sid "$CURRENT_STORY_ID" '.userStories[] | select(.id == $sid) | .title' "$PRD_FILE" 2>/dev/null || echo "")
@@ -459,6 +470,15 @@ for i in $(seq 1 $MAX_ITERATIONS); do
       CURRENT_TIMEOUT=$STORY_TIMEOUT_VAL
     fi
   fi
+  # Auto-detect scaffold/init stories and extend default timeout
+  if [ "$CURRENT_TIMEOUT" -le 900 ] && [ -n "$CURRENT_STORY_TITLE" ]; then
+    if echo "$CURRENT_STORY_TITLE" | grep -qiE "初始化|init|scaffold|骨架|npm install|migrate|migration|prisma|nestjs|vue|vite|webpack|esbuild|eslint|prettier"; then
+      CURRENT_TIMEOUT=1800
+      echo "[ralph] Detected scaffold/init story — timeout extended to ${CURRENT_TIMEOUT}s"
+      _log_event "INFO" "ralph" "timeout_auto_extended" "{\"story_id\":\"$CURRENT_STORY_ID\",\"reason\":\"scaffold_detected\",\"timeout\":$CURRENT_TIMEOUT}"
+    fi
+  fi
+
   # US-FINAL always gets extended timeout
   if [ -n "$CURRENT_STORY_ID" ] && echo "$CURRENT_STORY_ID" | grep -qE '^US-FINAL'; then
     CURRENT_TIMEOUT=$LONG_TIMEOUT
@@ -540,6 +560,15 @@ for i in $(seq 1 $MAX_ITERATIONS); do
       alert_detail=$(echo "$alert" | jq -r '.detail')
       _log_event "WARN" "ralph" "overseer_alert" "{\"alert_type\":\"$alert_type\",\"target\":\"$alert_target\",\"detail\":\"$alert_detail\"}"
     done
+
+    # --- Memory pressure: create pause marker for next iteration ---
+    MEMORY_ALERT=$(echo "$OVERSEER_CHECK" | jq -r '.alerts[] | select(.type == "memory_pressure" or .type == "memory_danger") | .type' | head -1)
+    if [ -n "$MEMORY_ALERT" ]; then
+      echo "$MEMORY_ALERT — system memory critically low ($(echo "$OVERSEER_CHECK" | jq -r '.alerts[] | select(.type | startswith("memory_")) | .value')MB free)" > "$RALPH_RUNTIME_DIR/.pause"
+      echo ""
+      echo "  [overseer] $MEMORY_ALERT — next iteration will pause until memory is freed"
+      _log_event "WARN" "ralph" "pause_marker_set" "{\"alert_type\":\"$MEMORY_ALERT\",\"story_id\":\"$CURRENT_STORY_ID\"}"
+    fi
   fi
 
   ITERATION_END=$(date +%s)

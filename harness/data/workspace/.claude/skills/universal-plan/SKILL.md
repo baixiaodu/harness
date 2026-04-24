@@ -131,7 +131,18 @@ Break the requirement into **atomic tasks** — the smallest unit of work that c
 - One DB entity = one task
 - One UI screen = one task
 - One reusable component = one task
+- One `npm install` or dependency installation = one task
 - If a task has "and" in description → split it
+
+**Scaffold/Init tasks — MUST split:**
+Stories like "初始化项目骨架" or "Initialize project" are too large for a single iteration. Split into:
+- **Project scaffold**: `nest new` / `npm create vite` → basic project structure
+- **Toolchain config**: ESLint, Prettier, tsconfig strict mode
+- **Database integration**: Prisma install + schema file + PostgreSQL connection config
+- **Initial migration**: `prisma migrate dev` + connection verification
+- **Lint check**: `npm run lint` passes
+
+Each sub-task gets its own `US-NNN` ID and ≤3 acceptance criteria.
 
 **Example:**
 ```
