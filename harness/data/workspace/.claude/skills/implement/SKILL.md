@@ -21,48 +21,47 @@ Detect input source and execute a full Ralph implementation loop in a tmux sessi
 
 ```mermaid
 flowchart TD
-    A["Step 0: Bootstrap + Resolve PROJECT_NAME + Auto-repair + Ready-State"] --> B
-    B["Step 1: Sync .ralph/ scripts to project"] --> C
-    C["Step 2–3: Guards<br>tmux alive? unmerged branches?"] -->|SKIP| S1["HEARTBEAT_OK"]
-    C -->|PASS| D["Step 4: Detect Input Source"]
-    D -->|manifest.json| MANI["Adapter A: Manifest Mode"]
-    D -->|no manifest| ROAD["Adapter B: Roadmap Mode"]
-    MANI --> MANI2["Read manifest → validate → convert to prd.json"]
-    ROAD --> ROAD2["Pick top item → /prd → /ralph → prd.json"]
+    A["Step 0: Bootstrap + PROJECT_NAME + Ready-State"] --> B
+    B["Step 1: Sync .ralph/"] --> C
+    C["Step 2-3: Guards<br>tmux? unmerged?"] -->|SKIP| S1["HEARTBEAT_OK"]
+    C -->|PASS| D["Step 4: Detect Source"]
+    D -->|manifest.json| MANI["Adapter A: Manifest"]
+    D -->|no manifest| ROAD["Adapter B: Roadmap"]
+    MANI --> MANI2["Validate → convert to prd.json"]
+    ROAD --> ROAD2["Pick item → /prd → /ralph → prd.json"]
     MANI2 --> E["Step 5: Validate prd.json"]
     ROAD2 --> E
-    E -->|FAIL| ERR1["FATAL: PRD invalid"]
-    E -->|OK| F["Step 6: Inject US-FINAL (idempotent)"]
-    F --> G["Step 7: Critic Review<br>(auto-skip if manifest mode)"]
-    G -->|FAIL 2x| ERR2["FATAL: PRD unresolvable"]
-    G -->|OK| H["Step 8: Verify CLAUDE.md Rules"]
-    H --> I["Step 9: Launch Ralph in tmux"]
-    I -->|FAIL| ERR3["FATAL: tmux launch failed"]
-    I -->|OK| J["Step 10: Memory Protocol → HEARTBEAT_OK"]
+    E -->|FAIL| ERR1["FATAL"]
+    E -->|OK| F["Step 6: Inject US-FINAL"]
+    F --> G["Step 7: Critic (auto-skip manifest)"]
+    G -->|FAIL 2x| ERR2["FATAL"]
+    G -->|OK| H["Step 8-9: Verify CLAUDE.md → Launch Ralph"]
+    H -->|FAIL| ERR3["FATAL"]
+    H -->|OK| J["Step 10: Memory → HEARTBEAT_OK"]
 ```
 
 ## Quick Reference
 
-| Step | What | On fail |
-|------|------|---------|
+| Step | What | Fail |
+|------|------|------|
 | 0 | Bootstrap + PROJECT_NAME + auto-repair + ready-state | Abort |
-| 1 | Sync `.ralph/` scripts from workspace to project | Abort |
+| 1 | Sync `.ralph/` from workspace to project | Abort |
 | 2-3 | Guards: tmux alive? unmerged branches? | SKIP / merge-completed |
-| 4 | Detect manifest.json (multi) vs ROADMAP.md (single) | — |
+| 4 | Detect manifest (multi) vs ROADMAP (single) | — |
 | 5 | Validate prd.json has stories | FATAL |
-| 6 | Inject US-FINAL (idempotent — skip if present) | — |
-| 7 | Critic review (auto-skip for manifest mode, max 2 rounds) | FATAL |
-| 8-9 | Verify CLAUDE.md → Launch Ralph in tmux | FATAL |
-| 10 | Memory Protocol → report | — |
+| 6 | Inject US-FINAL (idempotent) | — |
+| 7 | Critic (auto-skip manifest, max 2 rounds) | FATAL |
+| 8-9 | Verify CLAUDE.md → Launch Ralph tmux | FATAL |
+| 10 | Memory Protocol → HEARTBEAT_OK | — |
 
-→ **Step details:** `steps/00-bootstrap.md` through `steps/06-launch.md`
+→ **Step details:** `steps/00-bootstrap.md` (0), `steps/01-sync.md` (1), `steps/02-guards.md` (2-3), `steps/05-critic.md` (7), `steps/06-launch.md` (8-10). Steps 4-6 are defined below.
 
-## Step 0–3: Shared Pipeline (source-agnostic, always runs)
+## Step 0–3: Shared Pipeline (always runs)
 
-- **Step 0**: Bootstrap, resolve `$PROJECT_NAME`, auto-repair, ready-state via `/ready-state`
-- **Step 1**: Sync `.ralph/` scripts from workspace to project
-- **Step 2**: Guard — tmux session alive and fresh? → SKIP
-- **Step 3**: Guard — unmerged `feat/*` branches? → call `/merge-completed`
+- **0**: Bootstrap, resolve `$PROJECT_NAME`, auto-repair, ready-state
+- **1**: Sync `.ralph/` scripts from workspace
+- **2**: tmux session alive and fresh? → SKIP
+- **3**: unmerged `feat/*` branches? → `/merge-completed`
 
 ## Step 4: Detect Input Source
 
@@ -71,44 +70,77 @@ MANIFEST_FILE="projects/.ralph/phases/manifest.json"
 MODE="single"; [ -f "$MANIFEST_FILE" ] && MODE="multi"
 ```
 
-### Adapter A: Manifest Mode (multi)
+### Adapter A: Manifest Mode (multi, from `/universal-plan`)
 
-Triggered when `projects/.ralph/phases/manifest.json` exists (from `/universal-plan`):
-1. Read manifest → validate each phase plan file exists
-2. Convert manifest → prd.json via `project.py convert_plan_to_prd`
-3. Do NOT create task card (already approved plan)
+```bash
+MANIFEST_FILE="projects/.ralph/phases/manifest.json"
+PROJECT_DIR="projects/$PROJECT_NAME"
+PRD_FILE="$PROJECT_DIR/.ralph/prd.json"
+
+# Validate phase plan files
+for i in $(seq 1 "$(jq '.totalPhases' "$MANIFEST_FILE")"); do
+  PLAN=$(jq -r ".phases[$((i-1))].planFile" "$MANIFEST_FILE")
+  [ -f "projects/.ralph/phases/$PLAN" ] || { echo "FATAL: missing $PLAN"; exit 1; }
+done
+# Convert manifest → prd.json
+python3 -c "
+import sys, json; sys.path.insert(0, '$PROJECT_DIR/.ralph/lib')
+from project import convert_plan_to_prd; from pathlib import Path
+manifest = json.loads(Path('$MANIFEST_FILE').read_text())
+plan_text = ''.join(Path('projects/.ralph/phases') / p['planFile'] for p in manifest['phases'])
+prd = convert_plan_to_prd(plan_text)
+Path('$PRD_FILE').write_text(json.dumps(prd, indent=2, ensure_ascii=False))
+print(f'Converted {len(prd[\"userStories\"])} stories')
+" || { echo "FATAL: conversion failed"; exit 1; }
+```
+Do NOT create task card — already approved.
 
 ### Adapter B: Roadmap Mode (single)
 
-Triggered when no manifest exists:
-1. Pick top item from ROADMAP.md → create task card in `tasks/_backlog/`
-2. Archive previous run if prd.json + progress.txt exist
-3. Run `/prd` skill → run `/ralph` skill → prd.json
+1. Pick top item from ROADMAP.md → `tasks/_backlog/001-slug.md`
+2. Archive previous run if prd.json exists
+3. Run `/prd` skill → `/ralph` skill → prd.json
 
 ## Step 5: Validate prd.json
 
-`jq empty` → verify `userStories | length > 0`.
+```bash
+jq empty "projects/$PROJECT_NAME/.ralph/prd.json" || exit 1
+[ "$(jq '.userStories|length' "projects/$PROJECT_NAME/.ralph/prd.json")" -gt 0 ] || exit 1
+```
 
 ## Step 6: Inject US-FINAL (Idempotent)
 
-Check if US-FINAL exists in prd.json. If not, inject as highest-priority story (covers archiving, branch creation, MERGE_REQUEST.md, CI verification). Idempotent: if `ralph-phases.sh` already injected, skip.
+```bash
+PRD="projects/$PROJECT_NAME/.ralph/prd.json"
+HAS_FINAL=$(jq '[.userStories[].id] | contains(["US-FINAL"])' "$PRD")
+if [ "$HAS_FINAL" = "true" ]; then
+  echo "US-FINAL already present — skip"
+else
+  MAX_P=$(jq '[.userStories[].priority] | max' "$PRD")
+  # Inject as highest-priority story covering: archiving, branch, MERGE_REQUEST.md, CI verify
+  # Use MAX_P+1 for priority, ID=TASK_ID_PADDED+1 or use unique suffix
+fi
+```
 
 ## Step 7: Critic Review (Conditional)
 
-- **Manifest mode** → auto-skip (plan already user-approved)
-- **Roadmap mode** → run critic (max 2 rounds). Blocking FAIL → FATAL
+Manifest mode → auto-skip. Roadmap mode → run critic (max 2 rounds). Blocking FAIL → FATAL.
+
+→ **Full details**: `steps/05-critic.md`
 
 ## Step 8–10: Shared Pipeline
 
-- **Step 8**: Verify CLAUDE.md required sections
-- **Step 9**: Launch Ralph in tmux. Iteration limit: multi=20, single=10-20 based on story count
-- **Step 10**: Memory Protocol → report → HEARTBEAT_OK
+- **8**: Verify CLAUDE.md has required sections
+- **9**: Launch Ralph in tmux. Iterations: multi=20, single=10-20 based on story count
+- **10**: Memory Protocol → report → HEARTBEAT_OK
 
-Launch command: `tmux new-session -d -s "ralph-${PROJECT_NAME}" -c "projects/$PROJECT_NAME" ".ralph/ralph.sh [--manifest] $MAX_ITER"`
+Launch: `tmux new-session -d -s "ralph-${PROJECT_NAME}" -c "projects/$PROJECT_NAME" ".ralph/ralph.sh [--manifest] $MAX_ITER 2>&1 | tee ralph-\$(date +%Y%m%d-%H%M).log"`
+
+→ **Full details**: `steps/06-launch.md`
 
 ## After Completion
 
-- **Manifest mode**: Archive manifest + phase files to `.ralph/archives/$(date)/manifest/`
+- **Manifest mode**: Archive `manifest.json` + phase files to `.ralph/archives/$(date)/manifest/`
 - **Roadmap mode**: Archiving handled by US-FINAL inside Ralph loop
 
 ## Git Repository Rule
