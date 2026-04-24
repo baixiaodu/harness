@@ -10,27 +10,36 @@ Referenced by SKILL.md Phase 0 when user input is vague or exploratory.
 **Enter Phase 0 when ANY of these conditions are true:**
 
 1. **Keywords detected** (user explicitly wants to explore):
-   - English: `brainstorm`, `thinking about`, `what if`, `idea for`, `considering`, `maybe`
-   - Chinese: `脑暴`, `头脑风暴`, `想一个`, `有个想法`, `探讨`, `如果我想`, `考虑一下`
+   - English: `brainstorm`, `/brainstorm`, `thinking about`, `what if`, `idea for`, `considering`, `maybe`
+   - Chinese: `脑暴`, `头脑风暴`, `想一个`, `有个想法`, `探讨`, `如果我想`, `考虑一下`,
+     `规划`, `给我规划`, `帮我规划`, `帮我想想`, `讨论一下`, `设计方案`, `你觉得`,
+     `帮我分析一下需求`, `我想讨论`
 
 2. **Vague structure** (fewer than 3 sentences AND no concrete specifics):
    - No action verb (`add`, `implement`, `fix`, `refactor`, `create`, `build`, `update`, `migrate`)
    - No tech-stack reference (`NestJS`, `React`, `Prisma`, `PostgreSQL`, etc.)
    - Contains uncertainty markers (`maybe`, `perhaps`, `possibly`, `maybe`, `也许`, `可能`)
 
-3. **User explicitly requests brainstorming**:
+3. **Chinese planning requests (MUST enter Phase 0):**
+   - Any input in Chinese containing `规划`, `设计`, `方案`, `想想`, `讨论`, `你觉得`, `帮我想`
+   - This overrides the "action verb" check — even "帮我规划一个店铺" → Phase 0
+
+4. **User explicitly requests brainstorming**:
    - "Let's brainstorm", "help me think through", "我们先讨论一下", "帮我分析一下需求"
 
-**Skip Phase 0 (backwards compatible) when:**
+**Skip Phase 0 (backwards compatible) ONLY when:**
 
-- Input has clear action verb + target scope (e.g., "Add JWT auth to NestJS backend")
+- Input has specific tech-stack references + concrete action verbs + clear scope (e.g., "Add JWT auth with refresh tokens to NestJS /auth endpoints")
 - User explicitly says "skip brainstorming", "直接开始", "不用讨论了"
 - Input is a follow-up to an existing plan (already has context)
+
+**IMPORTANT — Chinese input fallback:** If you are unsure whether the input is concrete enough, err on the side of entering Phase 0. It is better to ask one extra question than to generate a plan based on incorrect assumptions.
 
 ### Commands While in Phase 0
 
 | User Says | Behavior |
 |-----------|----------|
+| `brainstorm`, `/brainstorm`, `我想讨论` | **Force enter Phase 0** from any state (even if input seems concrete) |
 | `够了`, `done`, `finalize`, `好了` | Exit Phase 0, compile memo, confirm |
 | `skip`, `跳过` | Skip to next question |
 | `我不确定`, `I don't know` | Accept brief answer, move to next |

@@ -5,8 +5,13 @@ description: |
   and generates a structured implementation plan with task breakdown, dependency graph, and execution routing.
   Framework-agnostic, tech-stack-aware, adaptive phase planning.
   TRIGGER when: user says "plan" (bare word, not "plan this feature" or "write a prd"),
-  "拆解", "拆分任务", "设计方案", "给我个计划", or asks to break down ANY requirement before implementation.
+  "拆解", "拆分任务", "设计方案", "给我个计划", "规划", "给我规划",
+  "帮我想想", "讨论一下", "brainstorm",
+  or asks to break down ANY requirement before implementation.
   ALSO TRIGGER: when user describes a feature/bug/refactor without asking to implement immediately.
+  Supports brainstorming mode (Phase 0): auto-detects vague/exploratory input and
+  guides users through structured Q&A to converge requirements before planning.
+  Use "brainstorm" or "我想讨论一下" to explicitly enter brainstorming mode.
   DO NOT trigger when user explicitly asks for a PRD document — that routes to /prd skill.
 ---
 
@@ -93,17 +98,23 @@ User Requirement (any format)
 
 ## Phase 0: Brainstorming Mode (Optional Entry Gate)
 
-Before entering the 7-step pipeline, check whether the user's input is exploratory or concrete.
+**MUST evaluate entry conditions below before touching Step 1-7.** Do not skip this evaluation even if the user's input seems like a request for planning.
 
 ### Entry Condition
 
-**Enter brainstorming mode when ANY of these are true:**
-- Input contains brainstorming keywords: "brainstorm", "想法", "想", "thought about", "maybe about", "脑暴", "探讨一个想法", "头脑风暴"
-- Input is vague or exploratory (< 3 sentences with uncertainty markers)
-- User has NOT specified concrete technical requirements (no specific framework, no "add/implement/fix" action verbs with clear scope)
+**Enter brainstorming mode IMMEDIATELY when ANY of these are true (do not skip):**
 
-**Skip brainstorming mode when:**
-- Input is clear, structured, and concrete (e.g., "Add JWT auth to the NestJS backend")
+1. **User says "brainstorm", `/brainstorm`, "我想讨论", "帮我分析", "想一个"** — explicit entry command
+2. **Input contains any Chinese planning/design keyword:** "规划", "给我规划", "帮我规划", "帮我想想", "讨论一下", "设计方案", "你觉得"
+3. **Input is vague or exploratory** (< 3 sentences with uncertainty markers, or no specific tech stack / framework mentioned)
+4. **Input describes a general concept** without concrete technical requirements — even if it includes action verbs
+
+**CRITICAL — Chinese input rule:**
+- If the user's input is in Chinese and contains "规划", "设计", "方案", "想想", "讨论", "你觉得", "帮我想" — **MUST enter Phase 0**. Do NOT skip even if the input includes action verbs (e.g., "帮我规划一个店铺功能" → Phase 0, not Step 1).
+- The only exception is when the user explicitly says "直接开始" or "skip brainstorming".
+
+**Skip brainstorming mode ONLY when:**
+- Input contains specific tech-stack references AND concrete action verbs AND clear scope boundaries (e.g., "Add JWT auth with refresh tokens to the NestJS /auth endpoints")
 - User explicitly says "skip brainstorming" or "直接开始"
 
 → **Full heuristics and detection rules:** `internals/brainstorming.md`
@@ -142,6 +153,9 @@ When user says "够了" / "done" / "finalize" (or after Q7):
 4. If NO → ask what to refine, update memo, continue
 
 ## Step 1: Requirement Classification
+
+**IMPORTANT — Phase 0 gate:**
+You MUST NOT reach Step 1 until Phase 0 entry conditions have been evaluated. If the input triggers any Phase 0 condition, go back to Phase 0 first. Step 1 is ONLY for inputs that have explicitly passed (or been skipped by) Phase 0.
 
 **Input priority:**
 1. If a **Requirements Memo** exists (from Phase 0), use it as the primary input. Classify based on the memo's "Core Problem" and "Key Capabilities" sections.
