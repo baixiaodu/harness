@@ -1,51 +1,48 @@
+
+# IDE
+# OS
+# Project specific
 # Python
-__pycache__/
-*.py[cod]
+# Testing
+# Virtual environments
 *$py.class
+*.egg
+*.egg-info/
+*.log
+*.py[cod]
+*.pyc
 *.so
+*.swo
+*.swp
+*~
+.DS_Store
 .Python
+.coverage
+.eggs/
+.env
+.env.local
+.idea/
+.installed.cfg
+.pytest_cache/
+.ralph/logs/
+.tox/
+.venv
+.vscode/
+ENV/
+Thumbs.db
+__pycache__/
 build/
 develop-eggs/
 dist/
 downloads/
 eggs/
-.eggs/
+env/
+htmlcov/
 lib/
 lib64/
+logs/
 parts/
 sdist/
 var/
-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-
-# Virtual environments
 venv/
-ENV/
-env/
-.venv
-
-# Testing
-.pytest_cache/
-.coverage
-htmlcov/
-.tox/
-
-# IDE
-.idea/
-.vscode/
-*.swp
-*.swo
-*~
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Project specific
-*.log
-logs/
-.ralph/logs/
-.env
-.env.local
+wheels/
