@@ -138,19 +138,51 @@ def handle_new(args: argparse.Namespace) -> int:
     except OSError as e:
         print(warn(f"Could not link phases/: {e}"))
 
-    # 6. Initialize git if not present
+    # 6. Initialize git and create initial commit
     git_dir = project_path / ".git"
     if not git_dir.exists():
-        result = subprocess.run(
-            ["git", "init"],
+        branch_name = f"agent/{args.name}"
+        init_result = subprocess.run(
+            ["git", "init", "-b", branch_name],
             cwd=project_path,
             capture_output=True,
             text=True,
         )
-        if result.returncode == 0:
-            print(info("Initialized git repository"))
+        if init_result.returncode != 0:
+            print(warn(f"git init failed: {init_result.stderr.strip()}"))
         else:
-            print(warn(f"git init failed: {result.stderr.strip()}"))
+            # Configure git user for the commit (required in CI/automated environments)
+            subprocess.run(
+                ["git", "config", "user.email", "harness@local"],
+                cwd=project_path,
+                capture_output=True,
+            )
+            subprocess.run(
+                ["git", "config", "user.name", "Harness"],
+                cwd=project_path,
+                capture_output=True,
+            )
+            # Stage and commit all template files
+            add_result = subprocess.run(
+                ["git", "add", "."],
+                cwd=project_path,
+                capture_output=True,
+                text=True,
+            )
+            if add_result.returncode == 0:
+                commit_result = subprocess.run(
+                    ["git", "commit", "-m", "feat: initial project scaffold"],
+                    cwd=project_path,
+                    capture_output=True,
+                    text=True,
+                )
+                if commit_result.returncode == 0:
+                    print(info(f"Initialized git repository on branch '{branch_name}'"))
+                    print(info("Created initial commit with template files"))
+                else:
+                    print(warn(f"git commit failed: {commit_result.stderr.strip()}"))
+            else:
+                print(warn(f"git add failed: {add_result.stderr.strip()}"))
 
     print(ok(f"Project '{args.name}' created at {project_path}"))
     print()
