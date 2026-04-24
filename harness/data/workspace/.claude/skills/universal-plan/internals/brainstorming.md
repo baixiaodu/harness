@@ -40,10 +40,12 @@ Referenced by SKILL.md Phase 0 when user input is vague or exploratory.
 | User Says | Behavior |
 |-----------|----------|
 | `brainstorm`, `/brainstorm`, `我想讨论` | **Force enter Phase 0** from any state (even if input seems concrete) |
-| `够了`, `done`, `finalize`, `好了` | Exit Phase 0, compile memo, confirm |
-| `skip`, `跳过` | Skip to next question |
-| `我不确定`, `I don't know` | Accept brief answer, move to next |
-| `回到上个问题`, `go back` | Re-ask previous question |
+| **确认**, `confirm`, `yes`, `好` | Confirm current field, proceed to next question |
+| **修改**, `modify`, `改一下`, `重说` | Re-open current field for revision, then re-display and re-ask |
+| **跳过**, `skip`, `过`, `下一个` | Skip current field (leave blank), proceed to next question |
+| **够了**, `done`, `finalize`, `好了` | Exit Phase 0 early, show partial memo for final confirmation |
+| `我不确定`, `I don't know` | Accept brief answer, enter "TBD" in field, then show 确认/修改/跳过 |
+| `回到上个问题`, `go back` | Go back to previous question, re-ask with option to update |
 
 ## 2. Q&A Sequence (7 Questions)
 
@@ -189,23 +191,37 @@ Open   Constrain  Measure  Boundaries
 {Anything else captured}
 ```
 
-### Per-turn Update Format
+### Per-turn Output Format
 
-After each answer, show a **compact single-line update** (not the full memo):
+After each answer, show the **current progress + next question + action prompt**:
 
-> **Memo update** | 核心问题: {brief} | 目标用户: (pending)
+```
+## 当前进度 (Progress)
+核心问题: {confirmed value} ✅
+目标用户: (pending)
+核心能力: (pending)
+范围边界: (pending)
+成功标准: (pending)
+约束条件: (pending)
+补充: (pending)
 
-Show the **full memo only on exit** (user says "够了" / "done").
+## 当前问题
+Q3: What are the 2-3 must-have capabilities?
+
+→ 确认 / 修改 / 跳过 / 够了
+```
+
+Only show ✅ for confirmed fields. Show the full progress list every turn so the user always sees where they are.
 
 ### Synthesis Rules
 
 | Situation | Action |
 |-----------|--------|
-| User gives short answer | Accept as-is, move to next question |
-| User gives very long answer | Extract key sentence, show synthesis |
-| User answers covers upcoming questions | Fill those memo fields, skip to next unanswered |
-| User contradicts earlier answer | Note both views, ask for clarification |
-| User asks question back | Answer briefly if possible, redirect |
+| User gives short answer | Accept as-is, show in progress, prompt 确认/修改/跳过 |
+| User gives very long answer | Extract key sentence, show synthesis, prompt 确认/修改/跳过 |
+| User answers covers upcoming questions | Fill those memo fields, skip to next unanswered, prompt 确认/修改/跳过 |
+| User contradicts earlier answer | Note both views, ask for clarification, then prompt 确认/修改/跳过 for current field |
+| User asks question back | Answer briefly if possible, redirect, then prompt 确认/修改/跳过 |
 
 ## 4. Turn Flow
 
@@ -213,18 +229,42 @@ Show the **full memo only on exit** (user says "够了" / "done").
 
 ```
 Turn 1 (User): "I'm thinking about adding notification system"
+
 Turn 2 (Agent → Q1):
   "Let's explore that. Q1: What's the core problem you see?"
-  Memo update: 核心问题: (pending)
+  (shows empty progress + Q1 + action prompt)
+
 Turn 3 (User): "Users miss important updates when reports finish"
-Turn 4 (Agent → Q2):
-  "Memo update | 核心问题: Timely user notification on report completion"
-  "Q2: Who specifically would benefit?"
-Turn 5 (User): "Mainly end users, sometimes admins"
-Turn 6 (Agent → Q3):
-  "Memo update | ... | 目标用户: End users + admins"
-  "Q3: 2-3 must-have capabilities?"
-  ...continues through Q7...
+
+Turn 4 (Agent — shows progress + 确认/修改/跳过):
+  ## 当前进度
+  核心问题: Users miss timely report completion notifications ✅
+  目标用户: (pending)
+  ...
+  → 确认 / 修改 / 跳过 / 够了
+
+Turn 5 (User): "确认"
+
+Turn 6 (Agent → Q2):
+  ## 当前进度
+  核心问题: Users miss timely report completion notifications ✅
+  目标用户: (pending)
+  ...
+  ## 当前问题
+  Q2: Who specifically would benefit?
+  → 确认 / 修改 / 跳过 / 够了
+
+Turn 7 (User): "Mainly end users, sometimes admins"
+
+Turn 8 (Agent — shows progress + 确认/修改/跳过):
+  ## 当前进度
+  核心问题: Users miss timely report completion notifications ✅
+  目标用户: End users + admins ✅
+  ...
+  → 确认 / 修改 / 跳过 / 够了
+
+Turn 9 (User): "确认"
+  ...continues through Q7 with same 确认/修改/跳过 pattern...
 ```
 
 ### Early Exit Flow
@@ -232,10 +272,11 @@ Turn 6 (Agent → Q3):
 ```
 Turn N (User): "够了"
 Agent:
-  1. Show full Requirements Memo
-  2. Ask: "Does this accurately capture your idea?"
-  3. If YES → "Proceeding to Step 1" → generate plan
-  4. If NO → "What would you like to refine?" → update memo → confirm again
+  1. Show complete Requirements Memo (all fields, confirmed or blank)
+  2. Ask: "请确认以下需求备忘录：确认 / 修改 / 重新开始？"
+  3. If 确认 → "Proceeding to Step 1" → enter Step 1
+  4. If 修改 → "Which field would you like to update?" → update → re-display → re-ask
+  5. If 重新开始 → reset memo, restart Phase 0 from Q1
 ```
 
 ### Adaptive Skip Flow

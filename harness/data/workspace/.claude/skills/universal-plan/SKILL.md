@@ -119,13 +119,47 @@ User Requirement (any format)
 
 → **Full heuristics and detection rules:** `internals/brainstorming.md`
 
-### Process
+### Process (确认/修改/跳过 Pattern)
 
+After each question is answered, ALWAYS pause for user confirmation before moving to the next question.
+
+**Per-step flow:**
+
+```
+Ask Q1 → User answers → Show current field → 确认/修改/跳过? → Next question
+                                          ↓
+                                    确认 → proceed
+                                    修改 → update field, re-show
+                                    跳过 → skip field, proceed
+```
+
+**Steps:**
 1. Acknowledge the idea and initialize an empty **Requirements Memo**
-2. Enter the Q&A loop — ask ONE question at a time, in order
-3. After each answer: synthesize, update the memo, proceed to next question
-4. At any point, user can say "够了", "done", or "finalize" to exit
-5. On exit: render the complete memo, ask for confirmation, then transition to Step 1
+2. Ask Q1, wait for user's answer
+3. **Synthesize the answer** and show the updated field inline
+4. **Show the current memo state** (only field just filled + previous confirmed fields)
+5. **Ask: "确认 / 修改 / 跳过？"** — wait for user response
+   - **确认** → field is confirmed, proceed to next question
+   - **修改** → user provides revised input, update field, re-display, re-ask 确认/修改/跳过
+   - **跳过** → leave field blank, proceed to next question
+6. Repeat for Q2–Q7, always confirming each field before advancing
+7. After Q7 (or user says "够了"): show **complete memo**, ask final confirmation
+8. On confirm → enter Step 1
+
+**Each turn output format:**
+
+```
+## 当前进度 (Progress)
+核心问题: {confirmed value} ✅
+目标用户: (pending)
+核心能力: (pending)
+...
+
+## 当前问题
+Q3: What are the 2-3 must-have capabilities?
+
+→ 确认 / 修改 / 跳过 / 够了
+```
 
 ### Q&A Sequence
 
@@ -139,18 +173,22 @@ User Requirement (any format)
 | 6 | "Any realistic constraints — tech, timeline, team?" | Constraints | Constraint discovery |
 | 7 | "Anything else we haven't covered?" | Additional Notes | Open floor |
 
-**Each turn**: acknowledge answer, compact memo update, ask next question. Show full memo only when user says "够了".
+**Each turn output must include:**
+1. **Progress bar** — ✅ for confirmed fields, (pending) for remaining
+2. **Current question** — the next question to answer
+3. **Action prompt** — "确认 / 修改 / 跳过 / 够了"
 
 → **Full Q&A prompts, synthesis rules, examples:** `internals/brainstorming.md`
 
-### Exit and Transition
+### Exit and Final Confirmation
 
-When user says "够了" / "done" / "finalize" (or after Q7):
+When user says "够了" / "done" / "finalize" (or after Q7 cycle completes):
 
-1. Compile and display the complete **Requirements Memo**
-2. Ask: "Does this memo accurately capture your idea?"
-3. If YES → "Proceeding to Step 1 with the memo as input." → enter Step 1
-4. If NO → ask what to refine, update memo, continue
+1. Display the **complete Requirements Memo** (all fields, confirmed or skipped)
+2. Ask: "请确认以下需求备忘录：确认 / 修改 / 重新开始？"
+   - **确认** → "Proceeding to Step 1 with the memo as input." → enter Step 1
+   - **修改** → ask which field to refine → update → re-display → re-ask confirm
+   - **重新开始** → reset memo, restart Phase 0 from Q1
 
 ## Step 1: Requirement Classification
 
