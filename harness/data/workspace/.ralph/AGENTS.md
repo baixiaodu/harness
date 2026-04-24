@@ -115,7 +115,8 @@ If there are still stories with `passes: false`, end your response normally (ano
 4. **No premature completion**: Do NOT mark `passes: true` if acceptance criteria are not met. It is better to leave `passes: false` and report blockers.
 5. **No cross-story work**: Do NOT create files, modify code, or run commands that belong to a different story. Focus ONLY on the current story's scope.
 6. **Completion verification**: Before marking `passes: true`, re-read `prd.json` to confirm the story you completed is indeed the first pending one.
-7. **Violation = halt**: If you discover you are working on the wrong story, STOP immediately and report the violation. Do NOT continue.
+7. **No skills during loop**: You are inside a Ralph loop. You MUST NOT trigger any skill (e.g., `session-end`, `implement`, `universal-plan`, `ci-check`, etc.). Do NOT call `Skill(...)`. Do NOT invoke slash commands (`/implement`, `/plan`, etc.). Focus only on implementing the current user story.
+8. **Violation = halt**: If you discover you are working on the wrong story, STOP immediately and report the violation. Do NOT continue.
 
 ## Important
 
