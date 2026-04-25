@@ -98,31 +98,32 @@ RALPH_PARENT="$(dirname "$RALPH_RUNTIME_DIR")"
 # Check if parent dir is the project itself (single-project layout)
 # Check .git/ FIRST — empty projects (scaffolding phase) won't have code yet
 if [ -d "$RALPH_PARENT/.git" ] || [ -f "$RALPH_PARENT/package.json" ] || [ -d "$RALPH_PARENT/backend" ]; then
-  PROJECT_DIR="$RALPH_PARENT"
-elif [ -d "$RALPH_PARENT" ]; then
-  # .ralph is at projects/.ralph/, need to find the right project
-  # Strategy 1: Derive from tmux session name (ralph-<project-name>)
-  TMUX_SESSION="${TMUX:-}"
-  if [ -n "$TMUX_SESSION" ]; then
-    # Extract project name from "ralph-<name>" or use env var
-    SESSION_NAME="${TMUX_SESSION##*ralph-}"
-    if [ -n "$SESSION_NAME" ] && [ "$SESSION_NAME" != "$TMUX_SESSION" ]; then
-      CANDIDATE="$RALPH_PARENT/$SESSION_NAME"
-      if [ -d "$CANDIDATE/.git" ] || [ -f "$CANDIDATE/package.json" ] || [ -d "$CANDIDATE/backend" ] || [ -d "$CANDIDATE/frontend" ]; then
-        PROJECT_DIR="$CANDIDATE"
+    PROJECT_DIR="$RALPH_PARENT"
+  elif [ -d "$RALPH_PARENT" ]; then
+    # .ralph is at projects/.ralph/, need to find the right project
+    # Strategy 1: Derive from tmux session name (ralph-<project-name>)
+    TMUX_SESSION="${TMUX:-}"
+    if [ -n "$TMUX_SESSION" ]; then
+      # Extract project name from "ralph-<name>" or use env var
+      SESSION_NAME="${TMUX_SESSION##*ralph-}"
+      if [ -n "$SESSION_NAME" ] && [ "$SESSION_NAME" != "$TMUX_SESSION" ]; then
+        CANDIDATE="$RALPH_PARENT/$SESSION_NAME"
+        if [ -d "$CANDIDATE/.git" ] || [ -f "$CANDIDATE/package.json" ] || [ -d "$CANDIDATE/backend" ] || [ -d "$CANDIDATE/frontend" ]; then
+          PROJECT_DIR="$CANDIDATE"
+        fi
       fi
     fi
-  fi
-  # Strategy 2: Fall back to scanning subdirectories (with nullglob safety)
-  if [ -z "$PROJECT_DIR" ]; then
-    shopt -s nullglob 2>/dev/null || true
-    for candidate in "$RALPH_PARENT"/*/; do
-      if [ -d "$candidate/.git" ] || [ -f "$candidate/package.json" ] || [ -d "$candidate/backend" ] || [ -d "$candidate/frontend" ]; then
-        PROJECT_DIR="$candidate"
-        break
-      fi
-    done
-    shopt -u nullglob 2>/dev/null || true
+    # Strategy 2: Fall back to scanning subdirectories (with nullglob safety)
+    if [ -z "$PROJECT_DIR" ]; then
+      shopt -s nullglob 2>/dev/null || true
+      for candidate in "$RALPH_PARENT"/*/; do
+        if [ -d "$candidate/.git" ] || [ -f "$candidate/package.json" ] || [ -d "$candidate/backend" ] || [ -d "$candidate/frontend" ]; then
+          PROJECT_DIR="$candidate"
+          break
+        fi
+      done
+      shopt -u nullglob 2>/dev/null || true
+    fi
   fi
 fi
 
