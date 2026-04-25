@@ -176,6 +176,19 @@ fi
 # Export PROJECT_DIR so Claude Code knows where to work
 export PROJECT_DIR
 
+# Ensure .gitignore exists and excludes .ralph/ (prevents runtime state from being committed)
+if [ -d "$PROJECT_DIR/.git" ]; then
+  if [ -f "$PROJECT_DIR/.gitignore" ]; then
+    grep -qE '^\.?ralph/?$|^\.?ralph/\*$' "$PROJECT_DIR/.gitignore" 2>/dev/null || {
+      echo ".ralph/" >> "$PROJECT_DIR/.gitignore"
+      echo "  Added .ralph/ to .gitignore"
+    }
+  else
+    echo ".ralph/" > "$PROJECT_DIR/.gitignore"
+    echo "  Created .gitignore with .ralph/ exclusion"
+  fi
+fi
+
 # Export workspace root so Ralph agent can resolve absolute paths to skill scripts
 WORKSPACE_ROOT="$(dirname "$(dirname "$RALPH_RUNTIME_DIR")")"
 export WORKSPACE_ROOT
