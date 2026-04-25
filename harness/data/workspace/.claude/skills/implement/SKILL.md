@@ -33,7 +33,7 @@ flowchart TD
     ROAD2 --> E
     E -->|FAIL| ERR1["FATAL"]
     E -->|OK| F["Step 6: Inject US-FINAL"]
-    F --> G["Step 7: Critic (auto-skip manifest)"]
+    F --> G["Step 7: Critic Review"]
     G -->|FAIL 2x| ERR2["FATAL"]
     G -->|OK| H["Step 8-9: Verify CLAUDE.md → Launch Ralph"]
     H -->|FAIL| ERR3["FATAL"]
@@ -50,7 +50,7 @@ flowchart TD
 | 4 | Detect manifest (multi) vs ROADMAP (single) | — |
 | 5 | Validate prd.json has stories | FATAL |
 | 6 | Inject US-FINAL (idempotent) | — |
-| 7 | Critic (auto-skip manifest, max 2 rounds) | FATAL |
+| 7 | Critic (max 2 rounds) | FATAL |
 | 8 | Verify CLAUDE.md rules | FATAL |
 | 9 | Pre-flight wiki-lint (run `/wiki-lint audit` if wiki exists) | — |
 | 10 | Launch Ralph tmux | FATAL |
@@ -124,9 +124,9 @@ else
 fi
 ```
 
-## Step 7: Critic Review (Conditional)
+## Step 7: Critic Review
 
-Manifest mode → auto-skip. Roadmap mode → run critic (max 2 rounds). Blocking FAIL → FATAL.
+Run critic (max 2 rounds). Blocking FAIL → FATAL.
 
 → **Full details**: `steps/05-critic.md`
 
