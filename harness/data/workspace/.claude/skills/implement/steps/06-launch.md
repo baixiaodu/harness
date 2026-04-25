@@ -79,7 +79,9 @@ fi
 ```bash
 SESSION_NAME="ralph-${PROJECT_NAME}"
 WORKSPACE_ROOT="$(pwd)"
-RALPH_CMD="export PROJECT_DIR=\$(pwd); .ralph/ralph.sh --tool claude"
+
+# Preserve PATH to ensure claude/harness commands are found in tmux
+RALPH_CMD="export PROJECT_DIR=\$(pwd); export PATH=\"${PATH}\"; .ralph/ralph.sh --tool claude"
 [ "$MODE" = "multi" ] && RALPH_CMD="$RALPH_CMD --manifest $MANIFEST_FILE"
 RALPH_CMD="$RALPH_CMD $MAX_ITER 2>&1 | tee ralph-\$(date +%Y%m%d-%H%M).log"
 
@@ -93,8 +95,9 @@ fi
 
 sleep 2
 tmux has-session -t "$SESSION_NAME" 2>/dev/null || {
-  echo "FATAL: tmux session failed to start for task #${TASK_ID}"
-  exit 1
+  echo "WARN: tmux session exited immediately — falling back to foreground run"
+  cd "$PROJECT_DIR" && .ralph/ralph.sh --tool claude $([ "$MODE" = "multi" ] && echo "--manifest $MANIFEST_FILE") $MAX_ITER
+  exit $?
 }
 echo "[implement] OP: Launched Ralph in tmux '$SESSION_NAME' for task #${TASK_ID} \"${ITEM_TITLE}\""
 ```
