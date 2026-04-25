@@ -95,9 +95,11 @@ rm -f /tmp/ralph-prompt-*.md /tmp/ralph-iter-*.out "$RALPH_RUNTIME_DIR"/*.tmp 2>
 PROJECT_DIR="${PROJECT_DIR:-}"
 RALPH_PARENT="$(dirname "$RALPH_RUNTIME_DIR")"
 
-# Check if parent dir is the project itself (single-project layout)
-# Check .git/ FIRST — empty projects (scaffolding phase) won't have code yet
-if [ -d "$RALPH_PARENT/.git" ] || [ -f "$RALPH_PARENT/package.json" ] || [ -d "$RALPH_PARENT/backend" ]; then
+# Only auto-detect if PROJECT_DIR is not already set
+if [ -z "$PROJECT_DIR" ]; then
+  # Check if parent dir is the project itself (single-project layout)
+  # Check .git/ FIRST — empty projects (scaffolding phase) won't have code yet
+  if [ -d "$RALPH_PARENT/.git" ] || [ -f "$RALPH_PARENT/package.json" ] || [ -d "$RALPH_PARENT/backend" ]; then
     PROJECT_DIR="$RALPH_PARENT"
   elif [ -d "$RALPH_PARENT" ]; then
     # .ralph is at projects/.ralph/, need to find the right project
