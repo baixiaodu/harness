@@ -438,7 +438,8 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
     # Check if there are still pending stories
     PENDING_COUNT=$(jq '[.userStories[] | select(.passes == false)] | length' "$PRD_FILE" 2>/dev/null || echo "")
     if [ -z "$PENDING_COUNT" ]; then
-      PENDING_COUNT=$(jq '[.pending_stories | length] | .[0]' "$STATE_FILE" 2>/dev/null || echo "0")
+      # Fallback: count from session-state.json (camelCase pendingStories)
+      PENDING_COUNT=$(jq '.pendingStories | length' "$STATE_FILE" 2>/dev/null || echo "0")
     fi
 
     if [ "$PENDING_COUNT" -gt 0 ] 2>/dev/null; then
@@ -504,9 +505,9 @@ PHASE_EOF
   # we still want to advance to the next phase. The next phase's US-FINAL will
   # create its own feature branch with all previous phases' work included.
   PENDING_NON_FINAL=$(jq '[.userStories[] | select(.passes == false and (.id | startswith("US-FINAL") | not))] | length' "$PRD_FILE" 2>/dev/null || echo "")
-  # Fallback: if PRD_FILE was archived by US-FINAL, read from session state
+  # Fallback: if PRD_FILE was archived by US-FINAL, read from session state (camelCase)
   if [ -z "$PENDING_NON_FINAL" ]; then
-    PENDING_NON_FINAL=$(jq '[.pending_stories[] | select(startswith("US-FINAL") | not)] | length' "$STATE_FILE" 2>/dev/null || echo "999")
+    PENDING_NON_FINAL=$(jq '[.pendingStories[] | select(startswith("US-FINAL") | not)] | length' "$STATE_FILE" 2>/dev/null || echo "0")
   fi
 
   # --- Phase issue detection (P1-5) ---

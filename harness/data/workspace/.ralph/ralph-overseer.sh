@@ -77,8 +77,10 @@ python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" overseer_init_status "$OVERSEER_STATUS
 OVERSEER_START=$(date +%s)
 OVERSEER_MAX_SECONDS=7200
 CHECK_COUNT=0
-PREV_PENDING_COUNT=999
+PREV_PENDING_COUNT=0
 SPIN_COUNT=0
+MEMORY_LOW_COUNT=0
+MEMORY_LOW_THRESHOLD=3  # consecutive checks below 200MB before writing .pause
 
 while true; do
   NOW=$(date +%s)
@@ -124,9 +126,36 @@ while true; do
       fi
     fi
     if [ "$RALPH_ALIVE" = false ]; then
-      log "Ralph session gone — overseer exiting"
-      _log_event "INFO" "overseer" "overseer_exit" "{\"reason\":\"ralph_session_gone\"}"
-      rm -f "$ACTION_SIGNAL"; exit 0
+      log "Ralph session gone — correcting state and cleaning up"
+      _log_event "WARN" "overseer" "ralph_session_gone" "{\"project\":\"$PROJECT_NAME\"}"
+
+      # --- State correction: mark session-state as crashed ---
+      if [ -f "$STATE_FILE" ]; then
+        local tmp_state="${STATE_FILE}.tmp"
+        (
+          _flock_x 200
+          jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%S+08:00)" \
+            '.session.status = "crashed" | .session.lastIterationEnd = $now' \
+            "$STATE_FILE" > "$tmp_state" 2>/dev/null && mv "$tmp_state" "$STATE_FILE"
+        ) 200>"${STATE_FILE}.lock"
+        log "  State corrected: status → crashed"
+        _log_event "INFO" "overseer" "state_corrected" "{\"project\":\"$PROJECT_NAME\",\"new_status\":\"crashed\"}"
+      fi
+
+      # --- Kill orphan processes ---
+      if [ -f "$RALPH_DIR/.ralph-shell.pid" ]; then
+        ORPHAN_SHELL=$(cat "$RALPH_DIR/.ralph-shell.pid" 2>/dev/null || echo "")
+        if [ -n "$ORPHAN_SHELL" ] && kill -0 "$ORPHAN_SHELL" 2>/dev/null; then
+          log "  Killing orphan shell (PID: $ORPHAN_SHELL) and its children"
+          pkill -P "$ORPHAN_SHELL" 2>/dev/null || true
+          kill "$ORPHAN_SHELL" 2>/dev/null || true
+          _log_event "INFO" "overseer" "orphan_killed" "{\"shell_pid\":$ORPHAN_SHELL}"
+        fi
+        rm -f "$RALPH_DIR/.ralph-shell.pid"
+      fi
+
+      rm -f "$ACTION_SIGNAL"
+      exit 0
     fi
     log "Ralph session restored"
     _log_event "INFO" "overseer" "ralph_session_restored" "{\"project\":\"$PROJECT_NAME\"}"
@@ -178,15 +207,28 @@ while true; do
       log "  AUTO: Emergency memory cleanup (${FREE_MB}MB free)"
       _log_event "WARN" "overseer" "auto_heal_memory" "{\"free_mb\":$FREE_MB,\"action\":\"emergency_cleanup\"}"
       rm -rf "$PROJECT_DIR/backend/dist" "$PROJECT_DIR/frontend/.vite" "$PROJECT_DIR/frontend/dist" 2>/dev/null || true
+      MEMORY_LOW_COUNT=$((MEMORY_LOW_COUNT + 1))
     elif [ "$FREE_MB" -lt 200 ] 2>/dev/null; then
       log "  WARN: Memory critically low: ${FREE_MB}MB"
       _log_event "WARN" "overseer" "memory_low" "{\"free_mb\":$FREE_MB}"
       rm -rf "$PROJECT_DIR/backend/dist" "$PROJECT_DIR/frontend/.vite" 2>/dev/null || true
+      MEMORY_LOW_COUNT=$((MEMORY_LOW_COUNT + 1))
+    else
+      MEMORY_LOW_COUNT=0
+    fi
+
+    # Sustained memory pressure: write .pause after threshold consecutive low checks
+    if [ "$MEMORY_LOW_COUNT" -ge "$MEMORY_LOW_THRESHOLD" ] 2>/dev/null; then
+      if [ ! -f "$RALPH_DIR/.pause" ]; then
+        echo "memory_pressure — system memory critically low (${FREE_MB}MB free, sustained ${MEMORY_LOW_COUNT} checks)" > "$RALPH_DIR/.pause"
+        log "  AUTO: Wrote .pause marker (sustained low memory)"
+        _log_event "WARN" "overseer" "pause_marker_set" "{\"reason\":\"sustained_memory_pressure\",\"free_mb\":$FREE_MB,\"consecutive_checks\":$MEMORY_LOW_COUNT}"
+      fi
     fi
   fi
 
   # Update pending count for next spin check
-  PREV_PENDING_COUNT=$(jq '.pendingStories | length' "$STATE_FILE" 2>/dev/null || echo "999")
+  PREV_PENDING_COUNT=$(jq '.pendingStories | length' "$STATE_FILE" 2>/dev/null || echo "0")
 
   # Periodic status dump
   CHECK_COUNT=$((CHECK_COUNT + 1))

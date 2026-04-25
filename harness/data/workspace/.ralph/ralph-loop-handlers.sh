@@ -151,7 +151,7 @@ check_completion() {
   pending=$(jq '[.userStories[] | select(.passes == false)] | length' "$PRD_FILE" 2>/dev/null || echo "")
   # Fallback: if PRD_FILE was archived by US-FINAL, read from session state
   if [ -z "$pending" ]; then
-    pending=$(jq '[.pending_stories | length] | .[0]' "$STATE_FILE" 2>/dev/null || echo "999")
+    pending=$(jq '.pendingStories | length' "$STATE_FILE" 2>/dev/null || echo "0")
   fi
 
   [ "$pending" -ne 0 ] 2>/dev/null && {

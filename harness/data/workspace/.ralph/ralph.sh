@@ -264,10 +264,17 @@ HEARTBEAT_PERSISTENT="$RALPH_RUNTIME_DIR/.heartbeat"
 
 # Generate a stable session ID for this run
 SESSION_ID="ralph-${PROJECT_NAME}-$(date +%Y%m%d-%H%M%S)"
+RALPH_PID_FILE="$RALPH_RUNTIME_DIR/.ralph-shell.pid"
 
-# --- EXIT trap: always write final state on any exit (kill, timeout, OOM, normal) ---
+# --- Process lifecycle: PID file + child cleanup + signal traps ---
+_cleanup_children() {
+  # Kill all child processes (gtimeout, claude, etc.) to prevent orphans
+  pkill -P $$ 2>/dev/null || true
+}
+
 cleanup_on_exit() {
   local exit_code=$?
+  _cleanup_children
   if [ -f "$STATE_FILE" ]; then
     # Only update if still "running" — don't overwrite explicit terminal states
     CURRENT_STATUS=$(jq -r '.session.status // "running"' "$STATE_FILE" 2>/dev/null || echo "running")
@@ -289,9 +296,12 @@ cleanup_on_exit() {
       ) 200>"${STATE_FILE}.lock"
     fi
   fi
-  rm -f "$HEARTBEAT_FILE"
+  rm -f "$HEARTBEAT_FILE" "$RALPH_PID_FILE"
 }
-trap cleanup_on_exit EXIT
+trap cleanup_on_exit EXIT SIGTERM SIGINT
+
+# Write PID file so overseer can detect orphans
+echo $$ > "$RALPH_PID_FILE"
 
 # Check if this is a fresh start or a recovery
 if [ -f "$STATE_FILE" ]; then
@@ -470,6 +480,27 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     _log_event "WARN" "ralph" "iteration_paused" "{\"reason\":\"$PAUSE_REASON\",\"iteration\":$i}"
     sleep 30
     continue
+  fi
+
+  # --- Runtime resource checks ---
+  MEM_FREE_MB=$(vm_stat | awk '/Pages free/{print int($3*4096/1024/1024)}' 2>/dev/null || echo "0")
+  if [ "$MEM_FREE_MB" -lt 200 ] 2>/dev/null; then
+    echo ""
+    echo "WARNING: Only ${MEM_FREE_MB}MB memory free (below 200MB threshold)."
+    echo "  Pausing iteration to prevent OOM. Free memory and remove .pause to resume."
+    echo "memory_pressure — system memory critically low (${MEM_FREE_MB}MB free)" > "$RALPH_RUNTIME_DIR/.pause"
+    _log_event "WARN" "ralph" "iteration_paused" "{\"reason\":\"memory_pressure\",\"free_mb\":$MEM_FREE_MB}"
+    sleep 30
+    continue
+  fi
+
+  # Detect concurrent claude processes (warn if ≥3)
+  CONCURRENT_CLAUDE=$(pgrep -f "claude --dangerously" 2>/dev/null | wc -l | tr -d ' ')
+  if [ "$CONCURRENT_CLAUDE" -ge 4 ] 2>/dev/null; then
+    echo ""
+    echo "WARNING: $CONCURRENT_CLAUDE claude processes detected."
+    echo "  High concurrency may cause OOM. Consider closing other sessions."
+    _log_event "WARN" "ralph" "high_concurrency" "{\"claude_processes\":$CONCURRENT_CLAUDE}"
   fi
 
   ITERATION_START=$(date +%s)
