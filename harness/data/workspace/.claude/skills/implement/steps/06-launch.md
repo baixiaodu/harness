@@ -1,4 +1,4 @@
-# Step 9, 10, 11: Verify + Launch + Memory
+# Step 9, 10, 11: Verify + Wiki-lint + Launch + Memory
 
 ## Step 9: Verify CLAUDE.md Rules
 
@@ -19,7 +19,23 @@ fi
 
 Do NOT append content — only verify. Missing sections mean Step 1 sync was incomplete.
 
-## Step 10: Launch Ralph in tmux
+## Step 10: Pre-flight Wiki-lint
+
+If `wiki/` exists in the workspace (check `$WORKSPACE_ROOT/wiki/` or `../wiki/` relative to project dir), run `wiki-lint audit` to verify structural health before Ralph starts modifying code:
+
+```bash
+if [ -d "../wiki" ]; then
+  echo "[implement] Wiki found — running pre-flight lint..."
+  # The AI should run /wiki-lint audit here
+  # Results feed into the launch summary
+fi
+```
+
+- If lint passes: proceed to launch
+- If lint finds issues: report them but do NOT block launch (wiki issues shouldn't block implementation)
+- Include lint results in the memory protocol summary
+
+## Step 11: Launch Ralph in tmux
 
 **Runtime CWD guard** — verify PROJECT_DIR is a git repo before launch:
 
@@ -66,7 +82,7 @@ tmux has-session -t "$SESSION_NAME" 2>/dev/null || {
 echo "[implement] OP: Launched Ralph in tmux '$SESSION_NAME' for task #${TASK_ID} \"${ITEM_TITLE}\""
 ```
 
-## Step 11: Memory Protocol
+## Step 12: Memory Protocol
 
 Append to `projects/$PROJECT_NAME/memory/$(date +%Y-%m-%d).md`:
 

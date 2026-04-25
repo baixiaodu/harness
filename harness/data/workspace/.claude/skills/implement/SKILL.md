@@ -51,10 +51,12 @@ flowchart TD
 | 5 | Validate prd.json has stories | FATAL |
 | 6 | Inject US-FINAL (idempotent) | — |
 | 7 | Critic (auto-skip manifest, max 2 rounds) | FATAL |
-| 8-9 | Verify CLAUDE.md → Launch Ralph tmux | FATAL |
-| 10 | Memory Protocol → HEARTBEAT_OK | — |
+| 8 | Verify CLAUDE.md rules | FATAL |
+| 9 | Pre-flight wiki-lint (run `/wiki-lint audit` if wiki exists) | — |
+| 10 | Launch Ralph tmux | FATAL |
+| 11 | Memory Protocol → HEARTBEAT_OK | — |
 
-→ **Step details:** `steps/00-bootstrap.md` (0), `steps/01-sync.md` (1), `steps/02-guards.md` (2-3), `steps/05-critic.md` (7), `steps/06-launch.md` (8-10). Steps 4-6 are defined below.
+→ **Step details:** `steps/00-bootstrap.md` (0), `steps/01-sync.md` (1), `steps/02-guards.md` (2-3), `steps/05-critic.md` (7), `steps/06-launch.md` (8-12). Steps 4-6 are defined below.
 
 ## Step 0–3: Shared Pipeline (always runs)
 
@@ -131,8 +133,9 @@ Manifest mode → auto-skip. Roadmap mode → run critic (max 2 rounds). Blockin
 ## Step 8–10: Shared Pipeline
 
 - **8**: Verify CLAUDE.md has required sections
-- **9**: Launch Ralph in tmux. Iterations: multi=20, single=10-20 based on story count
-- **10**: Memory Protocol → report → HEARTBEAT_OK
+- **9**: **Pre-flight wiki-lint** — if `wiki/` exists in workspace root (`../wiki/` relative to project dir), run `/wiki-lint audit`. Report results in the launch summary. This catches wiki issues before Ralph starts modifying code.
+- **10**: Launch Ralph in tmux. Iterations: multi=20, single=10-20 based on story count
+- **11**: Memory Protocol → report → HEARTBEAT_OK
 
 Launch: `tmux new-session -d -s "ralph-${PROJECT_NAME}" -c "projects/$PROJECT_NAME" ".ralph/ralph.sh [--manifest] $MAX_ITER 2>&1 | tee ralph-\$(date +%Y%m%d-%H%M).log"`
 

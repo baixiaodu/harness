@@ -86,7 +86,8 @@ TASK_ID_PADDED=$(printf '%03d' $TASK_ID)
     "Create MERGE_REQUEST.md with Closes task reference and Roadmap Context",
     "Move task card from _backlog/ to _in-progress/",
     "Run $WORKSPACE_ROOT/.claude/skills/ci-status/ci-local.sh — must exit 0",
-    "Verify dev server returns HTTP 200"
+    "Verify dev server returns HTTP 200",
+    "If $WORKSPACE_ROOT/wiki/ exists: run wiki-lint check (bash $WORKSPACE_ROOT/.ralph/wiki-lint.sh $WORKSPACE_ROOT), report any issues in progress.txt"
   ],
   "priority": "<MAX_P + 1>",
   "passes": false

@@ -147,6 +147,7 @@ Before marking US-FINAL as `passes: true`, you MUST verify ALL of these:
 2. Dev server is running and responding (curl to the dev URL returns 200). If not running, start it and wait for ready.
 3. Archive exists: `ls archives/YYYY-MM-DD/<feature>/prd.json` succeeds. If not, create the archive now.
 4. Run the project's test suite (e.g., `npm test`, `pytest`, `go test`) — all checks must pass.
+5. **Wiki lint** (if `$WORKSPACE_ROOT/wiki/` exists): run `bash $WORKSPACE_ROOT/.ralph/wiki-lint.sh $WORKSPACE_ROOT`, note any issues in progress.txt. Non-blocking — wiki issues don't block completion.
 
 If ANY of these fail, fix them before marking complete. Do NOT mark passes: true and move on.
 
@@ -204,7 +205,8 @@ US-FINAL involves multiple time-consuming operations. If you hit the iteration t
     "Run $WORKSPACE_ROOT/.claude/skills/ci-status/ci-local.sh — must return exit code 0",
     "If CI fails: read logs, fix issue, re-run until GREEN",
     "Verify dev server: curl returns 200",
-    "Run /diagnose to verify full stack health"
+    "Run /diagnose to verify full stack health",
+    "If $WORKSPACE_ROOT/wiki/ exists: run wiki-lint check (bash $WORKSPACE_ROOT/.ralph/wiki-lint.sh $WORKSPACE_ROOT), report any issues"
   ]
 }
 ```

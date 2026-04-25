@@ -714,6 +714,21 @@ for i in $(seq 1 $MAX_ITERATIONS); do
           git add -A 2>/dev/null
           git commit -m "feat(${sid}): ${title}" 2>/dev/null || true
           _log_event "INFO" "ralph" "story_committed" "{\"story_id\":\"$sid\",\"files_changed\":$changed_files}"
+
+          # --- Post-commit wiki health check (via .ralph/wiki-lint.sh) ---
+          if [ -n "$WORKSPACE_ROOT" ] && [ -f "$RALPH_TEMPLATES_DIR/wiki-lint.sh" ]; then
+            WIKI_OUTPUT=$(bash "$RALPH_TEMPLATES_DIR/wiki-lint.sh" "$WORKSPACE_ROOT" 2>/dev/null) || true
+            WIKI_STATUS=$(echo "$WIKI_OUTPUT" | grep "^WIKI_STATUS=" | cut -d= -f2)
+            WIKI_ISSUES=$(echo "$WIKI_OUTPUT" | grep "^WIKI_ISSUES=" | cut -d= -f2)
+            if [ "$WIKI_STATUS" = "healthy" ]; then
+              echo "  [wiki] Story $sid: healthy ($(echo "$WIKI_OUTPUT" | grep "^WIKI_PAGES=" | cut -d= -f2) pages)"
+            elif [ "$WIKI_STATUS" = "issues" ]; then
+              echo "  [wiki] Story $sid: $WIKI_ISSUES issue(s) found"
+              echo "$WIKI_OUTPUT" | grep "^WIKI_" | while IFS== read -r key val; do
+                [ "$val" -gt 0 ] 2>/dev/null && echo "  [wiki]   $key=$val"
+              done
+            fi
+          fi
         else
           echo "  [git] Story $sid completed but no code changes detected"
           _log_event "WARN" "ralph" "story_complete_no_changes" "{\"story_id\":\"$sid\"}"

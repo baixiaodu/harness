@@ -355,7 +355,8 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
         "Create archive directory and move prd.json + progress.txt",
         "Create feature branch (git checkout -b feat/<id>-<desc>)",
         "Write MERGE_REQUEST.md with task reference",
-        "Run local CI and verify exit code 0"
+        "Run local CI and verify exit code 0",
+        "If \$WORKSPACE_ROOT/wiki/ exists: run wiki-lint check (bash \$WORKSPACE_ROOT/.ralph/wiki-lint.sh \$WORKSPACE_ROOT), report any issues"
       ],
       "priority": '"$NEXT_PRIO"',
       "passes": false
