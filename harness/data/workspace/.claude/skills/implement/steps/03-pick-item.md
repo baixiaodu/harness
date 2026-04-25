@@ -29,7 +29,20 @@ echo "[implement] Mode: $MODE"
 ```bash
 if [ "$MODE" = "multi" ]; then
   LAST=$(jq '.lastCompletedPhase // 0' "$MANIFEST_FILE")
-  NEXT_PHASE=$(jq --argjson last "$LAST" '[.phases[] | select(.number > $last)] | first | .number' "$MANIFEST_FILE")
+
+  # --- Auto-fix: update lastCompletedPhase from .status == "completed" phases
+  # Find highest phase number with status = "completed"
+  HIGHEST_COMPLETED=$(jq '[.phases[] | select(.status == "completed") | (.number // .phase // ((.id // "") | capture("phase-(?<n>[0-9]+)" ; "") | .n // "0" | tonumber))] | max // 0' "$MANIFEST_FILE")
+  if [ "$HIGHEST_COMPLETED" -gt "$LAST" ]; then
+    echo "[implement] Sync lastCompletedPhase: $LAST → $HIGHEST_COMPLETED (from phase.status)"
+    TMP_MANIFEST="${MANIFEST_FILE}.tmp"
+    jq --argjson n "$HIGHEST_COMPLETED" '.lastCompletedPhase = $n | .currentPhase = ($n + 1)' "$MANIFEST_FILE" > "$TMP_MANIFEST" && mv "$TMP_MANIFEST" "$MANIFEST_FILE"
+    LAST=$HIGHEST_COMPLETED
+  fi
+
+  # Support: .number (canonical), .phase (legacy), .id="phase-N" (new)
+  # Filter: only phases with status != "completed"
+  NEXT_PHASE=$(jq --argjson last "$LAST" '[.phases[] | select((.number // .phase // ((.id // "") | capture("phase-(?<n>[0-9]+)" ; "") | .n // "0" | tonumber)) > $last and .status != "completed")] | first | (.number // .phase // ((.id // "") | capture("phase-(?<n>[0-9]+)" ; "") | .n // "0" | tonumber))' "$MANIFEST_FILE")
 
   if [ -z "$NEXT_PHASE" ] || [ "$NEXT_PHASE" = "null" ]; then
     echo "[implement] NO-OP: All phases completed"
@@ -37,8 +50,9 @@ if [ "$MODE" = "multi" ]; then
   fi
 
   TASK_ID="$NEXT_PHASE"
-  ITEM_TITLE=$(jq -r --argjson n "$NEXT_PHASE" '.phases[] | select(.number == $n) | .title' "$MANIFEST_FILE")
-  ITEM_BRANCH=$(jq -r --argjson n "$NEXT_PHASE" '.phases[] | select(.number == $n) | .branchName' "$MANIFEST_FILE")
+  # Support: .number (canonical), .phase (legacy), .id="phase-N" (new); .title/.name for title
+  ITEM_TITLE=$(jq -r --argjson n "$NEXT_PHASE" '.phases[] | select((.number // .phase // ((.id // "") | capture("phase-(?<n>[0-9]+)" ; "") | .n // "0" | tonumber)) == $n) | (.title // .name)' "$MANIFEST_FILE")
+  ITEM_BRANCH=$(jq -r --argjson n "$NEXT_PHASE" '.phases[] | select((.number // .phase // ((.id // "") | capture("phase-(?<n>[0-9]+)" ; "") | .n // "0" | tonumber)) == $n) | (.branchName // .branch_name // "agent/my-app")' "$MANIFEST_FILE")
   echo "[implement] Next phase: #$TASK_ID — $ITEM_TITLE"
 fi
 ```
