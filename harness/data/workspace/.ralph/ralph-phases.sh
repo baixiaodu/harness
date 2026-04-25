@@ -240,6 +240,12 @@ if [ ! -f "$STATE_FILE" ]; then
     "$PHASE_NUM" "$TOTAL_PHASES" "$PHASE_TITLE"
 fi
 
+# Circuit breaker: track consecutive identical phase failures
+# Prevents infinite auto-split loop when all phases fail identically
+CONSECUTIVE_PHASE_FAILURES=0
+LAST_PHASE_EXIT_CODE=""
+CIRCUIT_HALT=false
+
 # Use while-loop so dynamically added sub-phases (from auto-split) are visited
 while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
   PHASE_PRD="$RALPH_RUNTIME_DIR/phases/phase-${PHASE_NUM}-prd.json"
@@ -429,6 +435,11 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
   fi
   echo "  Max iterations for phase $PHASE_NUM: $MAX_ITER"
 
+  # Clean up stale .pause marker from previous phase (memory pressure)
+  # Without this, a phase that entered memory-pressure pause would leave
+  # .pause behind, causing the next phase to immediately re-pause.
+  rm -f "$RALPH_RUNTIME_DIR/.pause"
+
   # Run Ralph — retry loop: if phase completes but next PRD needs generation,
   # the outer while-loop will regenerate and re-run. If ralph.sh exits cleanly
   # with all stories done, we advance. If it hits max-iterations with pending
@@ -480,6 +491,26 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
   "recommendation": "$([ "$PENDING_COUNT" -le 3 ] && echo "split_remaining" || echo "redefine_prd")"
 }
 PHASE_EOF
+
+      # --- Circuit breaker: halt if N consecutive phases fail identically ---
+      # Prevents infinite auto-split loop when all phases fail with the same
+      # systemic error (OOM, missing deps, etc.)
+      if [ "$LAST_PHASE_EXIT_CODE" = "$PHASE_EXIT" ] 2>/dev/null; then
+        CONSECUTIVE_PHASE_FAILURES=$((CONSECUTIVE_PHASE_FAILURES + 1))
+      else
+        CONSECUTIVE_PHASE_FAILURES=0
+        LAST_PHASE_EXIT_CODE=$PHASE_EXIT
+      fi
+
+      if [ "$CONSECUTIVE_PHASE_FAILURES" -ge 3 ] 2>/dev/null; then
+        echo ""
+        echo "CRITICAL: $CONSECUTIVE_PHASE_FAILURES consecutive phases failed with exit code $PHASE_EXIT"
+        echo "  All phases failing identically — likely a systemic issue (OOM, missing deps, etc.)."
+        echo "  Halting multi-phase runner to prevent infinite auto-split loop."
+        _log_event "CRITICAL" "ralph" "circuit_breaker_halt" \
+          "{\"consecutive_failures\":$CONSECUTIVE_PHASE_FAILURES,\"exit_code\":$PHASE_EXIT}"
+        CIRCUIT_HALT=true
+      fi
 
       # If ≤3 stories remaining, auto-split them into individual sub-phases
       if [ "$PENDING_COUNT" -le 3 ] 2>/dev/null; then
@@ -626,6 +657,27 @@ PHASE_EOF
     jq --argjson num "$PHASE_NUM" '.currentPhase = ($num + 1) | .lastCompletedPhase = $num' \
       "$MANIFEST" > "$TMP_MANIFEST" && mv "${TMP_MANIFEST}" "$MANIFEST"
     echo "  [manifest] Phase $PHASE_NUM marked as failed-forward — advancing to phase $((PHASE_NUM + 1))"
+  fi
+
+  # --- Halt check: circuit breaker engaged? ---
+  if [ "$CIRCUIT_HALT" = true ]; then
+    break
+  fi
+
+  # --- Memory recovery: wait for system to stabilize after phase failure ---
+  # Without this, consecutive phase failure from memory pressure immediately
+  # re-enters the pause spiral on the next phase launch.
+  if [ $PHASE_EXIT -ne 0 ] 2>/dev/null; then
+    echo "  [recovery] Phase $PHASE_NUM failed — waiting for memory to recover..."
+    for recovery_try in $(seq 1 12); do
+      CURR_MEM=$(vm_stat 2>/dev/null | awk '/Pages free/{print int($3*4096/1024/1024)}' 2>/dev/null || echo "9999")
+      if [ "$CURR_MEM" -ge 500 ] 2>/dev/null; then
+        echo "  [recovery] Memory recovered: ${CURR_MEM}MB free — proceeding"
+        break
+      fi
+      echo "  [recovery] ${CURR_MEM}MB free — waiting (${recovery_try}/12)..."
+      sleep 10
+    done
   fi
 
   PHASE_NUM=$((PHASE_NUM + 1))

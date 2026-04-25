@@ -160,24 +160,32 @@ def run_recover(templates_dir: Path, runtime_dir: Path, project_dir: Path) -> in
 
 
 def run_sync(templates_dir: Path, _runtime_dir: Path, project_dir: Path) -> int:
-    """Sync .ralph/ templates to project .ralph/."""
+    """Sync .ralph/ templates to project .ralph/.
+
+    Synchronizes the workspace .ralph/ (templates_dir) to the project's .ralph/
+    target, safely handling symlinks.
+    """
+    from harness.commands.sync import _sync_ralph_dir, _update_workspace_ralph
+
+    # Phase 1: Try to update workspace .ralph/ from built-in template
+    # Only applies when templates_dir is inside the harness workspace
+    workspace = templates_dir.parent if templates_dir.name == ".ralph" else None
+    if workspace and workspace.is_dir() and (workspace / "IDENTITY.md").is_file():
+        _update_workspace_ralph(workspace)
+
+    # Phase 2: Sync workspace .ralph/ -> project .ralph/
     target = project_dir / ".ralph"
     if target.exists():
-        # Simple rsync-like copy
-        import shutil
-        for item in templates_dir.iterdir():
-            if item.name == '__pycache__':
-                continue
-            dest = target / item.name
-            if item.is_dir():
-                if dest.exists():
-                    shutil.rmtree(dest)
-                shutil.copytree(item, dest, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
-            else:
-                shutil.copy2(item, dest)
-        print(f"Synced {templates_dir} -> {target}")
+        real_target = target.resolve() if target.is_symlink() else target
+        synced = _sync_ralph_dir(templates_dir, real_target)
+        print(f"Synced {templates_dir} -> {target} ({len(synced)} items)")
         return 0
     # No target .ralph/ in project — copy entire dir
-    shutil.copytree(templates_dir, target, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
+    import shutil
+    shutil.copytree(
+        templates_dir, target,
+        ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'),
+        symlinks=False,
+    )
     print(f"Copied {templates_dir} -> {target}")
     return 0
