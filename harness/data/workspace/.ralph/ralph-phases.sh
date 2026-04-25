@@ -356,7 +356,7 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
         "Create feature branch (git checkout -b feat/<id>-<desc>)",
         "Write MERGE_REQUEST.md with task reference",
         "Run local CI and verify exit code 0",
-        "If \$WORKSPACE_ROOT/wiki/ exists: run wiki-lint check (bash \$WORKSPACE_ROOT/.ralph/wiki-lint.sh \$WORKSPACE_ROOT), report any issues"
+        "If $WORKSPACE_ROOT/wiki/ exists: run wiki-lint check (bash $WORKSPACE_ROOT/.ralph/wiki-lint.sh $WORKSPACE_ROOT), report any issues"
       ],
       "priority": '"$NEXT_PRIO"',
       "passes": false
