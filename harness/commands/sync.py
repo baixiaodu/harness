@@ -44,12 +44,72 @@ def _safe_copy(src: Path, dst: Path) -> None:
         shutil.copy2(src, dst)
 
 
+def _safe_symlink(src: Path, dst: Path) -> None:
+    """Create a symlink from dst to src, safely removing existing dst first."""
+    if dst.exists() or dst.is_symlink():
+        if dst.is_symlink() and dst.resolve() == src.resolve():
+            # Already a correct symlink
+            return
+        if dst.is_dir() and not dst.is_symlink():
+            shutil.rmtree(dst)
+        else:
+            dst.unlink()
+    # Use relative symlink for portability
+    src_abs = src.resolve()
+    dst_parent_abs = dst.parent.resolve()
+
+    # Find common prefix and compute relative path
+    dst_parts = list(dst_parent_abs.parts)
+    src_parts = list(src_abs.parts)
+
+    common_len = 0
+    while (common_len < len(dst_parts) and
+           common_len < len(src_parts) and
+           dst_parts[common_len] == src_parts[common_len]):
+        common_len += 1
+
+    # Number of directories to go up from dst.parent to common ancestor
+    levels_up = len(dst_parts) - common_len
+    rel_parts = [".."] * levels_up + src_parts[common_len:]
+    rel_path = Path(*rel_parts)
+
+    dst.symlink_to(rel_path)
+
+
 def _sync_ralph_dir(src: Path, dst: Path) -> list[str]:
-    """Recursively sync files from src to dst, safely handling symlinks.
+    """Recursively sync files from src to dst, safely handles symlinks.
 
     SAFETY: always resolves symlinks before writing to avoid accidentally
     overwriting the symlink target (e.g., if dst/item is a symlink to src/item).
+
+    Strategy for multi-project workspaces:
+    - lib/: symlink to shared workspace .ralph/lib/ (versioned together)
+    - prompts/: symlink to shared workspace .ralph/prompts/
+    - Other .sh scripts: symlink (ralph.sh, ralph-state.sh, etc.)
+    - State directories: real directories (logs/, archives/, phases/, etc.)
     """
+    # Always symlinked (shared code/templates, no project state)
+    ALWAYS_SYMLINK = {
+        "lib",
+        "prompts",
+        "ralph.sh",
+        "ralph-state.sh",
+        "ralph-runner.sh",
+        "ralph-loop-handlers.sh",
+        "ralph-phases.sh",
+        "ralph-overseer.sh",
+        "ralph-watchdog.sh",
+        "ralph-recovery.sh",
+        "ralph-resume.sh",
+        "wiki-lint.sh",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "VERSION",
+        "constraints.yaml",
+        "prompt.md",
+        "prd.json.example",
+    }
+
     synced: list[str] = []
     for item in src.iterdir():
         if item.name in ("__pycache__", ".DS_Store"):
@@ -57,7 +117,14 @@ def _sync_ralph_dir(src: Path, dst: Path) -> list[str]:
         if item.suffix in (".pyc", ".pyo"):
             continue
         dest = dst / item.name
-        # Safely remove existing file/symlink/directory
+
+        # Use symlink for shared code/templates (not stateful items)
+        if item.name in ALWAYS_SYMLINK:
+            _safe_symlink(item, dest)
+            synced.append(f"{item.name} (symlink)")
+            continue
+
+        # Safely remove existing file/symlink/directory for stateful items
         if dest.is_symlink() or dest.is_file():
             dest.unlink()
         elif dest.is_dir():
