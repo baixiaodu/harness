@@ -79,7 +79,7 @@ fi
 ```bash
 SESSION_NAME="ralph-${PROJECT_NAME}"
 WORKSPACE_ROOT="$(pwd)"
-RALPH_CMD=".ralph/ralph.sh --tool claude"
+RALPH_CMD="export PROJECT_DIR=\$(pwd); .ralph/ralph.sh --tool claude"
 [ "$MODE" = "multi" ] && RALPH_CMD="$RALPH_CMD --manifest $MANIFEST_FILE"
 RALPH_CMD="$RALPH_CMD $MAX_ITER 2>&1 | tee ralph-\$(date +%Y%m%d-%H%M).log"
 
