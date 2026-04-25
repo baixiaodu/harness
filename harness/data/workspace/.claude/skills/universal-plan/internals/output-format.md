@@ -45,7 +45,11 @@ Current Context Usage Estimate:
 - **Risk Level**: {Low | Medium | High}
 
 ## Context
-- **Project**: $PROJECT_NAME
+- **Project**: $PROJECT_NAME (detected from cwd if inside `projects/`, else derived from requirement)
+
+**Project Detection Rule:**
+1. If current directory is under `projects/` and has `.git/`, use that project name
+2. Else, derive project name from requirement (kebab-case) or ask user
 - **Backend**: {framework + language}
 - **Frontend**: {framework + language}
 - **Database**: {type}

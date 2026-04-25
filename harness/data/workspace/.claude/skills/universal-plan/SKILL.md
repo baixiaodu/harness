@@ -78,10 +78,11 @@ Q3: What are the 2-3 must-have capabilities?
 
 → **Full prompts, examples, edge cases:** `internals/brainstorming.md`
 
-## Steps 1–7
+## Steps 0–7
 
 | Step | What | Reference |
 |------|------|-----------|
+| **0: Project Detection** | FIRST: Check if running inside an existing project directory. If cwd has `.git/` and is under `projects/`, use that project name as `$PROJECT_NAME`. If no existing project, derive name from requirement (kebab-case) or ask user. | — |
 | **1: Classification** | Phase 0 gate. Memo → classify, else raw input. Types: Feature/Bug/Refactor/Perf/Docs/Infra. "fix+refactor" → Bug. Default Feature. | — |
 | **2: Context Discovery** | Detect tech stack via package.json, tsconfig, existing source patterns | — |
 | **3: Decomposition** | Break into `US-NNN` tasks. 1 endpoint/entity/screen = 1 task. **"and" in description → split.** Scaffold → separate tasks: project setup, toolchain, DB, migration, lint. | `output-format.md` |
