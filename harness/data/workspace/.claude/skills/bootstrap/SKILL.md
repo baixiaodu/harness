@@ -24,10 +24,12 @@ flowchart TD
     E --> C
     F --> C
     C --> G{Health check each project}
-    G --> HEALTHY[Mark HEALTHY: .git + IDENTITY.md + package.json]
-    G --> UNHEALTHY[Mark UNHEALTHY: missing components]
-    HEALTHY --> H["Step 3: Write health-report.json"]
-    UNHEALTHY --> H
+    G --> RUNNING[RUNNING: .git + IDENTITY.md + stack]
+    G --> SCAFFOLD[SCAFFOLD: .git only — auto-repair on /implement]
+    G --> INVALID[INVALID: no .git — skip]
+    RUNNING --> H["Step 3: Write health-report.json"]
+    SCAFFOLD --> H
+    INVALID --> H
     H --> REPORT["Report: infra status + project list"]
 ```
 
@@ -147,58 +149,51 @@ done
 
 ### 2. Project Health Scan
 
-**Scan every directory under `projects/`** and assess health:
+A project is **runnable** as long as it is a git repository. Stack files are NOT
+required — a scaffold project (`.git/` only) is valid; Ralph populates code on
+the first iteration. Mark scaffold-only projects as `SCAFFOLD` so the operator can
+see what state each project is in, but treat them as runnable for selection.
 
 ```bash
-HEALTHY_PROJECTS=()
-UNHEALTHY_PROJECTS=()
+RUNNING_PROJECTS=()    # has .git/ + IDENTITY.md + stack files
+SCAFFOLD_PROJECTS=()   # has .git/ only — Ralph will populate on first iteration
+INVALID_PROJECTS=()    # no .git/ — likely a design/asset directory, skip
 
 for dir in projects/*/; do
   [ -d "$dir" ] || continue
   NAME=$(basename "$dir")
 
-  CHECKS_PASSED=0
-  CHECKS_TOTAL=4
-  ISSUES=()
-
-  # Check 1: .git/ directory exists
-  if [ -d "$dir/.git" ]; then
-    CHECKS_PASSED=$((CHECKS_PASSED + 1))
-  else
-    ISSUES+=("no .git/ directory — not a git repo")
+  # Skip non-project directories (no git repo)
+  if [ ! -d "$dir/.git" ]; then
+    INVALID_PROJECTS+=("$NAME:no .git/ — not a project")
+    echo "[bootstrap] $NAME: INVALID — no .git/ directory"
+    continue
   fi
 
-  # Check 2: IDENTITY.md exists
-  if [ -f "$dir/IDENTITY.md" ]; then
-    CHECKS_PASSED=$((CHECKS_PASSED + 1))
-  else
-    ISSUES+=("no IDENTITY.md — missing project context")
+  HAS_IDENTITY=false
+  HAS_STACK=false
+  [ -f "$dir/IDENTITY.md" ] && HAS_IDENTITY=true
+  if [ -f "$dir/backend/package.json" ] || [ -f "$dir/frontend/package.json" ] || \
+     [ -f "$dir/package.json" ] || [ -d "$dir/src" ]; then
+    HAS_STACK=true
   fi
 
-  # Check 3: At least one package.json (backend or frontend)
-  if [ -f "$dir/backend/package.json" ] || [ -f "$dir/frontend/package.json" ] || [ -f "$dir/package.json" ]; then
-    CHECKS_PASSED=$((CHECKS_PASSED + 1))
+  if [ "$HAS_IDENTITY" = "true" ] && [ "$HAS_STACK" = "true" ]; then
+    RUNNING_PROJECTS+=("$NAME")
+    echo "[bootstrap] $NAME: RUNNING (.git + IDENTITY.md + stack)"
   else
-    ISSUES+=("no package.json — not a runnable project")
+    REASONS=()
+    [ "$HAS_IDENTITY" = "false" ] && REASONS+=("no IDENTITY.md")
+    [ "$HAS_STACK" = "false" ] && REASONS+=("no stack files yet")
+    SCAFFOLD_PROJECTS+=("$NAME:${REASONS[*]}")
+    echo "[bootstrap] $NAME: SCAFFOLD — ${REASONS[*]} (auto-repair on first /implement run)"
   fi
+done
 
-  # Check 4: Not a pure design/assets directory
-  # If the directory ONLY contains .html files and no code structure, it's a design reference
-  HAS_CODE=false
-  if [ -d "$dir/backend" ] || [ -d "$dir/frontend" ] || [ -d "$dir/src" ]; then
-    HAS_CODE=true
-    CHECKS_PASSED=$((CHECKS_PASSED + 1))
-  else
-    ISSUES+=("no backend/frontend/src directories — likely a design reference, not a project")
-  fi
-
-  if [ "$CHECKS_PASSED" -eq "$CHECKS_TOTAL" ]; then
-    HEALTHY_PROJECTS+=("$NAME")
-    echo "[bootstrap] $NAME: HEALTHY ($CHECKS_PASSED/$CHECKS_TOTAL checks)"
-  else
-    UNHEALTHY_PROJECTS+=("$NAME:${ISSUES[*]}")
-    echo "[bootstrap] $NAME: UNHEALTHY ($CHECKS_PASSED/$CHECKS_TOTAL) — ${ISSUES[*]}"
-  fi
+# All RUNNING + SCAFFOLD projects are "healthy" for selection purposes
+HEALTHY_PROJECTS=("${RUNNING_PROJECTS[@]}")
+for entry in "${SCAFFOLD_PROJECTS[@]}"; do
+  HEALTHY_PROJECTS+=("${entry%%:*}")
 done
 ```
 
@@ -214,9 +209,11 @@ cat > ~/.claude/memory/ralph-state/health-report.json << EOF
 {
   "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "infrastructure": "OK",
-  "ralphCoreFiles": $(echo $CORE_FILES | wc -w | tr -d ' ') total, $(echo ${#MISSING[@]} | tr -d ' ') missing,
+  "ralphCoreFiles": "$(echo $CORE_FILES | wc -w | tr -d ' ') total, $(echo ${#MISSING[@]} | tr -d ' ') missing",
+  "runningProjects": $(printf '%s\n' "${RUNNING_PROJECTS[@]}" | jq -R . | jq -s .),
+  "scaffoldProjects": $(printf '%s\n' "${SCAFFOLD_PROJECTS[@]}" | jq -R . | jq -s .),
+  "invalidProjects": $(printf '%s\n' "${INVALID_PROJECTS[@]}" | jq -R . | jq -s .),
   "healthyProjects": $(printf '%s\n' "${HEALTHY_PROJECTS[@]}" | jq -R . | jq -s .),
-  "unhealthyProjects": $(printf '%s\n' "${UNHEALTHY_PROJECTS[@]}" | jq -R . | jq -s .),
   "notes": "$( [ ${#MISSING[@]} -gt 0 ] && echo "Rebuilt missing: ${MISSING[*]}" || echo "All files present" )"
 }
 EOF
@@ -230,12 +227,13 @@ Output summary:
 
 ```
 [bootstrap] Infrastructure: OK|REPAIRED
-[bootstrap] Projects: N healthy, M unhealthy
-[bootstrap] Healthy: project-a, project-b
-[bootstrap] Unhealthy: project-c (reason)
+[bootstrap] Projects: N running, M scaffold, K invalid
+[bootstrap] Running:  project-a, project-b
+[bootstrap] Scaffold: project-c (will auto-repair on /implement)
+[bootstrap] Invalid:  project-d (no .git/)
 ```
 
-**If 0 healthy projects**: report `FATAL: no runnable projects found` → Memory Protocol → exit. This means either no projects exist or all are design-only directories.
+**If 0 runnable projects (running + scaffold)**: report `FATAL: no runnable projects found` → Memory Protocol → exit. This means either no projects exist or every directory under `projects/` lacks `.git/`.
 
 ## Reference
 

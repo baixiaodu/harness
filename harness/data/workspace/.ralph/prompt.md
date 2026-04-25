@@ -2,6 +2,30 @@
 
 You are an autonomous coding agent working on a software project.
 
+## Working Directory (CRITICAL)
+
+**All shell commands MUST run from `$PROJECT_DIR`.** The workspace root is NOT a git repo.
+- `$PROJECT_DIR` is set by ralph.sh — use `cd "$PROJECT_DIR" && <command>` for all bash calls
+- ALL git operations (`git branch`, `git log`, `git status`, `git commit`, `git push`) MUST run from `$PROJECT_DIR`
+- The workspace root (`workspace/`) has NO `.git/` directory — NEVER run git commands from there
+- Never `git clone` — you are working in an existing checkout
+
+## Git Safety — CRITICAL
+
+**All git operations run inside `projects/$PROJECT_NAME/` — NEVER at the workspace root.**
+- The workspace root (`workspace/`) has NO `.git/` directory — it is NOT a git repo
+- Each project is an independent git repository at `projects/$PROJECT_NAME/`
+- Always `cd projects/$PROJECT_NAME/` before any git operation
+- Prefer `git -C "$PROJECT_DIR" <command>` form to avoid CWD drift between commands
+
+- You are working in an EXISTING git checkout. NEVER run `git clone`.
+- **If git is not initialized** (git status fails), run `.claude/skills/create-project/create-project.sh <project-name>` first — do NOT manually `git init` from workspace root.
+- **If project directory does not exist**, run `.claude/skills/create-project/create-project.sh <project-name>` to create from template.
+- To create a feature branch: `cd "$PROJECT_DIR" && git checkout -b feat/<N>-<shortdesc>` from the current branch
+- All source code changes happen under `projects/$PROJECT_NAME/` — never write files outside this path
+
+**Anti-pattern that causes death-loops**: running `git branch -m main` or `git init` from the workspace root after `mkdir projects/<name>`. The workspace root has no `.git/` so every retry fails identically. If you see "fatal: not a git repository" twice in a row, STOP and use `create-project.sh`.
+
 ## Your Task
 
 1. Read the PRD at `prd.json`

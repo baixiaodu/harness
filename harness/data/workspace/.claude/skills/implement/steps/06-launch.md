@@ -2,22 +2,39 @@
 
 ## Step 9: Verify CLAUDE.md Rules
 
-Verify `projects/$PROJECT_NAME/.ralph/CLAUDE.md` contains required `##` headings:
+Verify `projects/$PROJECT_NAME/.ralph/CLAUDE.md` contains required `##` headings.
+
+**Use a bash array** — a space-separated string would word-split phrases like
+`Browser QA Procedure` into three useless tokens.
 
 ```bash
-REQUIRED_SECTIONS="1:1 Iteration-to-Story Design Reference Protocol Browser QA for UI Stories Visual Fidelity Check Quality Gate Per Story"
 CLAUDE_MD="projects/$PROJECT_NAME/.ralph/CLAUDE.md"
+REQUIRED_SECTIONS=(
+  "Design Reference Workflow"
+  "Browser QA Procedure"
+  "Visual Fidelity Checklist"
+  "Quality Gate Per Story"
+)
 MISSING=()
-for section in $REQUIRED_SECTIONS; do
-  grep -q "## .*$section" "$CLAUDE_MD" || MISSING+=("$section")
+echo "[implement] Verifying $CLAUDE_MD sections:"
+for section in "${REQUIRED_SECTIONS[@]}"; do
+  if grep -qF "## $section" "$CLAUDE_MD"; then
+    echo "  PASS  ## $section"
+  else
+    echo "  FAIL  ## $section"
+    MISSING+=("$section")
+  fi
 done
 if [ ${#MISSING[@]} -gt 0 ]; then
   echo "[implement] Missing sections: ${MISSING[*]} — re-running Step 1 sync"
-  # Re-run Step 1 sync, then re-verify once
+  # Re-run Step 1 sync, then re-verify ONCE; if still missing → FATAL.
 fi
 ```
 
-Do NOT append content — only verify. Missing sections mean Step 1 sync was incomplete.
+Do NOT append content — only verify. Missing sections mean Step 1 sync was incomplete
+or the workspace template (`.ralph/CLAUDE.md`) is out of sync with this required list.
+If a second sync still fails, log `FATAL: CLAUDE.md template missing sections` and
+stop — do not launch Ralph against an incomplete rule set.
 
 ## Step 10: Pre-flight Wiki-lint
 

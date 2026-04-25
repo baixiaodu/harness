@@ -35,3 +35,18 @@ Verify before completing UI stories:
 - Background images from design are used
 - Card containers present where design shows them
 - Navigation links present in section headers
+
+## Quality Gate Per Story
+
+ALL checks required — any failure means do NOT mark `passes: true` for this story.
+
+1. Project type-check command passes
+2. Project lint command passes
+3. Browser QA passes (UI/frontend stories) — screenshot matches design with zero unresolved mismatches
+4. Every acceptance criterion in the PRD story is verified
+
+**Hard rule**: if ANY check fails, fix it in the SAME iteration. Never mark `passes: true`
+with known failures. Never defer bug fixes to the next iteration.
+
+For non-UI stories use `Browser QA: SKIPPED`. `PENDING` is not a valid status — fix
+errors now, do not defer.

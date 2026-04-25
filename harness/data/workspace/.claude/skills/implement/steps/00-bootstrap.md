@@ -1,49 +1,73 @@
 # Step 0: Bootstrap, Resolve Project, Ready-State
 
+## Git Safety Discipline (CRITICAL — read before any shell command)
+
+**The workspace root (`workspace/`) is NOT a Ralph-owned git repo. Each project under `projects/<name>/` is its own git repository.**
+
+> Note: a parent repo at `harness/` (the tooling repo) may exist outside the workspace, but the Ralph AI must never run git commands relative to the workspace root — only relative to `$PROJECT_DIR`.
+
+| ❌ Anti-pattern (causes death-loop) | ✅ Correct pattern |
+|---|---|
+| `mkdir projects/foo && git branch -m main` | `bash .claude/skills/create-project/create-project.sh foo` |
+| `cd projects/foo && git init` (from workspace root) | `bash .claude/skills/create-project/create-project.sh foo` |
+| `git status` (from workspace root) | `git -C "$PROJECT_DIR" status` |
+| `cd projects/foo && git ...; git ...` (cwd may drift) | `git -C "$PROJECT_DIR" ...` for every call |
+
+**If `git status` returns "fatal: not a git repository" TWICE on the same path, STOP and re-read this table.** Do not retry the same command from the same wrong directory — that is the failure mode that consumed 12+ iterations in real runs and is what hardened-Ralph circuit-breakers now halt on.
+
+**Project creation MUST go through `create-project.sh`** — it does `cd "$PROJECT_DIR"` before `git init`, sets the agent branch, makes the bootstrap commit, and writes IDENTITY.md. Manual `git init` from the wrong cwd is the canonical mistake.
+
 ## 0a. Bootstrap — Infrastructure Self-Healing
 
 Run `/bootstrap` skill to verify Ralph infrastructure integrity.
 
 - Checks `.ralph/` for 7 core files — auto-repairs if missing
-- Scans `projects/*/` for health (.git, IDENTITY.md, package.json, code structure)
+- Scans `projects/*/` for runnable projects (`.git/` required; classifies as RUNNING vs SCAFFOLD)
 - Writes `~/.claude/memory/ralph-state/health-report.json`
 
-**If bootstrap reports 0 healthy projects**: log `FATAL: no runnable projects found` → Memory Protocol (Result: FATAL) → exit.
+**If bootstrap reports 0 runnable projects**: log `FATAL: no runnable projects found` → Memory Protocol (Result: FATAL) → exit.
 
 ## 0b. Resolve PROJECT_NAME
 
 Determine which project to work on. **Must complete before any other step uses `$PROJECT_NAME`.**
 
-**Priority 1: Environment variable** — if `$PROJECT_NAME` is set, verify it maps to a healthy project:
+A project is **runnable** if it is a git repository (`.git/` exists). Stack files
+(`package.json`, `backend/`, `frontend/`, `src/`) are NOT required — the user may
+have created an empty scaffold to be populated on the first Ralph iteration. Step
+`0c. Auto-Repair` will create `IDENTITY.md` and link `.ralph/` if missing.
+
+**Priority 1: Environment variable** — if `$PROJECT_NAME` is set, verify it maps to a runnable project:
 
 ```bash
-if [ -n "$PROJECT_NAME" ] && [ -d "projects/$PROJECT_NAME" ] && [ -d "projects/$PROJECT_NAME/.git" ] && \
-   ([ -f "projects/$PROJECT_NAME/package.json" ] || [ -d "projects/$PROJECT_NAME/backend" ] || \
-    [ -d "projects/$PROJECT_NAME/frontend" ] || [ -d "projects/$PROJECT_NAME/src" ]); then
+if [ -n "$PROJECT_NAME" ] && [ -d "projects/$PROJECT_NAME/.git" ]; then
   echo "[implement] PROJECT_NAME resolved: $PROJECT_NAME (from env)"
 fi
 ```
 
-**Priority 2: Single healthy project** — auto-select if only one exists:
+**Priority 2: Single runnable project** — auto-select if only one exists:
 
 ```bash
-HEALTHY=$(ls -d projects/*/ 2>/dev/null | while read d; do
-  [ -d "$d/.git" ] && [ -f "$d/IDENTITY.md" ] && \
-  ([ -f "$d/package.json" ] || [ -d "$d/backend" ] || [ -d "$d/frontend" ] || [ -d "$d/src" ]) && \
-  basename "$d"
+RUNNABLE=$(ls -d projects/*/ 2>/dev/null | while read d; do
+  [ -d "$d/.git" ] && basename "$d"
 done)
-HEALTHY_COUNT=$(echo "$HEALTHY" | grep -c .)
+RUNNABLE_COUNT=$(echo "$RUNNABLE" | grep -c .)
 
-if [ "$HEALTHY_COUNT" -eq 1 ]; then
-  PROJECT_NAME="$HEALTHY"
-elif [ "$HEALTHY_COUNT" -eq 0 ]; then
-  echo "[implement] FATAL: no healthy projects found"
+if [ "$RUNNABLE_COUNT" -eq 1 ]; then
+  PROJECT_NAME="$RUNNABLE"
+elif [ "$RUNNABLE_COUNT" -eq 0 ]; then
+  echo "[implement] FATAL: no runnable projects found (no projects/*/.git/)"
   # → Memory Protocol (Result: FATAL) → exit
 else
-  PROJECT_NAME=$(echo "$HEALTHY" | tr ' ' '\n' | sort | head -1)
+  PROJECT_NAME=$(echo "$RUNNABLE" | tr ' ' '\n' | sort | head -1)
   echo "[implement] Multiple projects — selected: $PROJECT_NAME"
 fi
 ```
+
+**Never silently fall back to creating a NEW project from `prd.json.project_name`.** If
+the user explicitly created `projects/$NAME/`, Ralph must run inside it — even if it's
+scaffold-only. Auto-creating a sibling project hides the user's intent and is the bug
+that produced surprise directories like `projects/unify-auth/` next to a user-created
+`projects/my-app/`.
 
 **PROJECT_NAME is now set and MUST NOT change** for the remainder of this run.
 

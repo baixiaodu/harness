@@ -468,26 +468,59 @@ CONSECUTIVE_IDLE=0         # Track iterations that completed too quickly (<60s)
 MAX_CONSECUTIVE_IDLE=3     # 3 quick iterations = agent is spinning
 CONSECUTIVE_NO_CHANGES=0   # Track iterations with zero git changes
 MAX_CONSECUTIVE_NO_CHANGES=5  # 5 zero-change iterations = confirmed empty run
+CONSECUTIVE_IDENTICAL_ERROR=0   # Track iterations crashing with the same error signature
+MAX_CONSECUTIVE_IDENTICAL_ERROR=3  # 3 identical crashes = confirmed death-loop, halt
+PAUSE_CYCLES=0             # Track consecutive 30s pause-and-recheck loops on memory pressure
+MAX_PAUSE_CYCLES=10        # 10 × 30s = 5min of sustained pressure → halt with fallback hint
 LAST_COMMIT_HASH="$RALPH_RUNTIME_DIR/.last-commit-hash"
+LAST_ERROR_HASH_FILE="$RALPH_RUNTIME_DIR/.last-error-hash"
 
 for i in $(seq 1 $MAX_ITERATIONS); do
   # --- Check for pause marker (memory pressure) ---
+  # Auto-resume when free memory recovers above 300MB (100MB hysteresis above the 200MB pause line)
+  # to avoid flapping. Halt after MAX_PAUSE_CYCLES of sustained pressure so we never hang forever.
   if [ -f "$RALPH_RUNTIME_DIR/.pause" ]; then
-    PAUSE_REASON=$(cat "$RALPH_RUNTIME_DIR/.pause")
-    echo ""
-    echo "PAUSED: $PAUSE_REASON"
-    echo "  Close other applications to free memory, then remove $RALPH_RUNTIME_DIR/.pause to resume"
-    _log_event "WARN" "ralph" "iteration_paused" "{\"reason\":\"$PAUSE_REASON\",\"iteration\":$i}"
-    sleep 30
-    continue
+    PAUSE_REASON=$(cat "$RALPH_RUNTIME_DIR/.pause" 2>/dev/null || echo "unknown")
+    PAUSE_MEM_MB=$(vm_stat 2>/dev/null | awk '/Pages free/{print int($3*4096/1024/1024)}' 2>/dev/null || echo "0")
+    if [ "$PAUSE_MEM_MB" -ge 300 ] 2>/dev/null; then
+      echo ""
+      echo "RESUMED: memory recovered to ${PAUSE_MEM_MB}MB free (was: $PAUSE_REASON) — clearing .pause"
+      _log_event "INFO" "ralph" "iteration_resumed" "{\"free_mb\":$PAUSE_MEM_MB,\"prior_reason\":\"$PAUSE_REASON\",\"pause_cycles\":$PAUSE_CYCLES}"
+      rm -f "$RALPH_RUNTIME_DIR/.pause"
+      PAUSE_CYCLES=0
+      # fall through to the normal iteration body
+    else
+      PAUSE_CYCLES=$((PAUSE_CYCLES + 1))
+      echo ""
+      echo "PAUSED ($PAUSE_CYCLES/$MAX_PAUSE_CYCLES): $PAUSE_REASON (currently ${PAUSE_MEM_MB}MB free)"
+      echo "  Close other applications, or remove $RALPH_RUNTIME_DIR/.pause manually to resume"
+      _log_event "WARN" "ralph" "iteration_paused" "{\"reason\":\"$PAUSE_REASON\",\"iteration\":$i,\"pause_cycles\":$PAUSE_CYCLES,\"free_mb\":$PAUSE_MEM_MB}"
+
+      if [ "$PAUSE_CYCLES" -ge "$MAX_PAUSE_CYCLES" ]; then
+        echo ""
+        echo "CRITICAL: $PAUSE_CYCLES consecutive pauses ($((PAUSE_CYCLES * 30))s of memory pressure) — halting"
+        echo "  Recommendations:"
+        echo "    1. Close other Claude/Amp processes:  pgrep -f claude  ;  pgrep -f amp"
+        echo "    2. Free memory or close memory-heavy apps"
+        echo "    3. Reduce MAX_ITERATIONS or split the PRD into smaller phases"
+        _log_event "CRITICAL" "ralph" "memory_starvation" "{\"pause_cycles\":$PAUSE_CYCLES,\"max\":$MAX_PAUSE_CYCLES,\"iteration\":$i,\"free_mb\":$PAUSE_MEM_MB}"
+        state_mark_session_status "$STATE_FILE" "stopped_memory_starvation"
+        rm -f "$HEARTBEAT_FILE"
+        exit 1
+      fi
+
+      sleep 30
+      continue
+    fi
   fi
 
   # --- Runtime resource checks ---
-  MEM_FREE_MB=$(vm_stat | awk '/Pages free/{print int($3*4096/1024/1024)}' 2>/dev/null || echo "0")
-  if [ "$MEM_FREE_MB" -lt 200 ] 2>/dev/null; then
+  MEM_FREE_MB=$(vm_stat 2>/dev/null | awk '/Pages free/{print int($3*4096/1024/1024)}' 2>/dev/null || echo "0")
+  # Skip pause-spiral on hosts where vm_stat is unavailable (returns 0); only pause when we have a real measurement.
+  if [ "$MEM_FREE_MB" -gt 0 ] 2>/dev/null && [ "$MEM_FREE_MB" -lt 200 ] 2>/dev/null; then
     echo ""
     echo "WARNING: Only ${MEM_FREE_MB}MB memory free (below 200MB threshold)."
-    echo "  Pausing iteration to prevent OOM. Free memory and remove .pause to resume."
+    echo "  Pausing iteration to prevent OOM. Will auto-resume when free memory exceeds 300MB."
     echo "memory_pressure — system memory critically low (${MEM_FREE_MB}MB free)" > "$RALPH_RUNTIME_DIR/.pause"
     _log_event "WARN" "ralph" "iteration_paused" "{\"reason\":\"memory_pressure\",\"free_mb\":$MEM_FREE_MB}"
     sleep 30
@@ -654,6 +687,8 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   if [ "$EXIT_CODE" -eq 0 ]; then
     # Reset counters on successful iteration
     CONSECUTIVE_TIMEOUTS=0
+    CONSECUTIVE_IDENTICAL_ERROR=0
+    rm -f "$LAST_ERROR_HASH_FILE"
   fi
 
   echo "Iteration $i complete. Continuing..."

@@ -133,6 +133,38 @@ handle_crash() {
 
   CONSECUTIVE_TIMEOUTS=0
 
+  # --- Death-loop detection ---
+  # Hash exit_code + last 3 non-empty output lines into a stable error signature.
+  # MAX_CONSECUTIVE_IDENTICAL_ERROR identical signatures in a row = retry death-loop
+  # (e.g., `git branch -m main` from workspace root failing the same way every iteration).
+  # Halts before more iterations are wasted; LAST_ERROR_HASH_FILE persists across iterations,
+  # CONSECUTIVE_IDENTICAL_ERROR is reset to 0 on any successful iteration in ralph.sh.
+  local error_sig prev_sig=""
+  error_sig=$( { printf "%d|" "$exit_code"; echo "$OUTPUT" | grep -v '^$' | tail -3; } | cksum | awk '{print $1}')
+  [ -f "$LAST_ERROR_HASH_FILE" ] && prev_sig=$(cat "$LAST_ERROR_HASH_FILE" 2>/dev/null || echo "")
+
+  if [ -n "$prev_sig" ] && [ "$error_sig" = "$prev_sig" ]; then
+    CONSECUTIVE_IDENTICAL_ERROR=$((CONSECUTIVE_IDENTICAL_ERROR + 1))
+  else
+    CONSECUTIVE_IDENTICAL_ERROR=1
+  fi
+  echo "$error_sig" > "$LAST_ERROR_HASH_FILE"
+
+  if [ "$CONSECUTIVE_IDENTICAL_ERROR" -ge "$MAX_CONSECUTIVE_IDENTICAL_ERROR" ]; then
+    echo ""
+    echo "CRITICAL: $CONSECUTIVE_IDENTICAL_ERROR iterations crashed with identical error signature — death-loop detected"
+    echo "  Error signature (cksum): $error_sig"
+    echo "  Last 3 non-empty output lines:"
+    echo "$OUTPUT" | grep -v '^$' | tail -3 | sed 's/^/    /'
+    echo "  This is the failure mode that consumed 12+ iterations in real runs (e.g., git from wrong cwd)."
+    echo "  Halting before more iterations are wasted. Inspect crash dumps in $RALPH_RUNTIME_DIR/crash-dumps/"
+    _log_event "CRITICAL" "ralph" "death_loop_detected" \
+      "{\"consecutive_identical\":$CONSECUTIVE_IDENTICAL_ERROR,\"max_allowed\":$MAX_CONSECUTIVE_IDENTICAL_ERROR,\"error_sig\":\"$error_sig\",\"exit_code\":$exit_code,\"story_id\":\"$CURRENT_STORY_ID\"}"
+    state_mark_session_status "$STATE_FILE" "stopped_death_loop"
+    rm -f "$HEARTBEAT_FILE"
+    exit 1
+  fi
+
   if echo "$OUTPUT" | grep -qi "command not found\|no such file\|cannot find module"; then
     echo "RECOVERABLE: Missing command or module — agent may self-correct next iteration."
   fi
@@ -275,6 +307,8 @@ handle_story_budget() {
   CONSECUTIVE_TIMEOUTS=0
   CONSECUTIVE_IDLE=0
   CONSECUTIVE_NO_CHANGES=0
+  CONSECUTIVE_IDENTICAL_ERROR=0
+  rm -f "$LAST_ERROR_HASH_FILE"
 
   CURRENT_STORY_ID=$(jq -r '.userStories[] | select(.passes == false) | .id' "$PRD_FILE" 2>/dev/null | head -1 || echo "")
   CURRENT_STORY_TITLE=$(jq -r --arg sid "$CURRENT_STORY_ID" '.userStories[] | select(.id == $sid) | .title' "$PRD_FILE" 2>/dev/null || echo "")
