@@ -41,6 +41,23 @@ fi
 
 export RALPH_TEMPLATES_DIR RALPH_RUNTIME_DIR
 
+# Get available memory including purgeable + inactive pages (Mac caches heavily)
+# free + purgeable + ~80% of inactive = realistic available memory for new processes
+_get_free_memory_mb() {
+  vm_stat 2>/dev/null | awk '
+    /page size of/ { page_size = $8 }
+    /Pages free:/ { free_pages = $3 + 0 }
+    /Pages purgeable:/ { purgeable_pages = $3 + 0 }
+    /Pages inactive:/ { inactive_pages = $3 + 0 }
+    END {
+      if (page_size == "") page_size = 4096  # fallback to 4KB
+      # Inactive is mostly reclaimable — use 80% as conservative estimate
+      total_available = free_pages + purgeable_pages + int(inactive_pages * 0.8)
+      print int(total_available * page_size / 1024 / 1024)
+    }
+  ' 2>/dev/null || echo "0"
+}
+
 # Parse arguments
 TOOL="claude"
 MAX_ITERATIONS=10
@@ -670,7 +687,7 @@ PHASE_EOF
   if [ $PHASE_EXIT -ne 0 ] 2>/dev/null; then
     echo "  [recovery] Phase $PHASE_NUM failed — waiting for memory to recover..."
     for recovery_try in $(seq 1 12); do
-      CURR_MEM=$(vm_stat 2>/dev/null | awk '/Pages free/{print int($3*4096/1024/1024)}' 2>/dev/null || echo "9999")
+      CURR_MEM=$(_get_free_memory_mb)
       if [ "$CURR_MEM" -ge 500 ] 2>/dev/null; then
         echo "  [recovery] Memory recovered: ${CURR_MEM}MB free — proceeding"
         break

@@ -75,6 +75,24 @@ LAST_BRANCH_FILE="$RALPH_RUNTIME_DIR/.last-branch"
 STATE_FILE="$RALPH_RUNTIME_DIR/session-state.json"
 ACTION_SIGNAL="$RALPH_RUNTIME_DIR/.overseer-action"  # signals from overseer daemon
 
+# --- Memory detection helper ---
+# Get available memory including purgeable + inactive pages (Mac caches heavily)
+# free + purgeable + ~80% of inactive = realistic available memory for new processes
+_get_free_memory_mb() {
+  vm_stat 2>/dev/null | awk '
+    /page size of/ { page_size = $8 }
+    /Pages free:/ { free_pages = $3 + 0 }
+    /Pages purgeable:/ { purgeable_pages = $3 + 0 }
+    /Pages inactive:/ { inactive_pages = $3 + 0 }
+    END {
+      if (page_size == "") page_size = 4096  # fallback to 4KB
+      # Inactive is mostly reclaimable — use 80% as conservative estimate
+      total_available = free_pages + purgeable_pages + int(inactive_pages * 0.8)
+      print int(total_available * page_size / 1024 / 1024)
+    }
+  ' 2>/dev/null || echo "0"
+}
+
 # --- Logging helper ---
 _log_event() {
   local level="$1" scope="$2" event="$3" event_data="${4:-null}"
@@ -484,7 +502,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   # to avoid flapping. Halt after MAX_PAUSE_CYCLES of sustained pressure so we never hang forever.
   if [ -f "$RALPH_RUNTIME_DIR/.pause" ]; then
     PAUSE_REASON=$(cat "$RALPH_RUNTIME_DIR/.pause" 2>/dev/null || echo "unknown")
-    PAUSE_MEM_MB=$(vm_stat 2>/dev/null | awk '/Pages free/{print int($3*4096/1024/1024)}' 2>/dev/null || echo "0")
+    PAUSE_MEM_MB=$(_get_free_memory_mb)
     if [ "$PAUSE_MEM_MB" -ge 300 ] 2>/dev/null; then
       echo ""
       echo "RESUMED: memory recovered to ${PAUSE_MEM_MB}MB free (was: $PAUSE_REASON) — clearing .pause"
@@ -518,7 +536,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   fi
 
   # --- Runtime resource checks ---
-  MEM_FREE_MB=$(vm_stat 2>/dev/null | awk '/Pages free/{print int($3*4096/1024/1024)}' 2>/dev/null || echo "0")
+  MEM_FREE_MB=$(_get_free_memory_mb)
   # Skip pause-spiral on hosts where vm_stat is unavailable (returns 0); only pause when we have a real measurement.
   if [ "$MEM_FREE_MB" -gt 0 ] 2>/dev/null && [ "$MEM_FREE_MB" -lt 200 ] 2>/dev/null; then
     echo ""
