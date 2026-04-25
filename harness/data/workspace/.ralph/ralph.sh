@@ -5,7 +5,7 @@
 set -eo pipefail
 
 # Parse arguments
-TOOL="amp"  # Default to amp for backwards compatibility
+TOOL="claude"  # Default to claude (amp is deprecated)
 MAX_ITERATIONS=10
 
 while [[ $# -gt 0 ]]; do
