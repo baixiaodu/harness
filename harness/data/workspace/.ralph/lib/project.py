@@ -1,0 +1,314 @@
+"""Directory resolution — single source of truth for template/runtime separation.
+
+Replaces the 12-line copy-paste block that currently exists in 7 of 8 bash scripts.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+
+def resolve_templates_dir(script_dir: Path) -> Path:
+    """Walk up from script_dir to find the directory containing ralph-state.sh.
+
+    At each level, also checks for a `.ralph/` subdirectory.
+    Returns script_dir itself if ralph-state.sh is not found within 4 levels.
+    """
+    current = script_dir.resolve()
+    for _depth in range(5):
+        if (current / "ralph-state.sh").exists():
+            return current
+        # Check .ralph/ subdirectory at this level
+        ralph_sub = current / ".ralph"
+        if ralph_sub.is_dir() and (ralph_sub / "ralph-state.sh").exists():
+            return ralph_sub
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+    return script_dir.resolve()
+
+
+def resolve_runtime_dir(script_dir: Path) -> Path:
+    """Find the runtime .ralph/ directory (where prd.json lives).
+
+    If the script's directory contains prd.json and is not the template dir,
+    use it as runtime. Otherwise use script_dir itself.
+    """
+    sd = script_dir.resolve()
+    if (sd / "prd.json").exists():
+        return sd
+    return sd
+
+
+def detect_project_dir(templates_dir: Path, runtime_dir: Path) -> Path | None:
+    """Detect the project directory from templates and runtime locations.
+
+    Strategy:
+    1. Check if runtime_dir itself looks like a project (.git/, package.json, backend/)
+    2. Check if runtime_dir's parent looks like a project
+    3. When templates == runtime (single-project layout), scan runtime_dir's children
+    4. Otherwise scan runtime_dir's siblings for first directory with .git/ or package.json
+    """
+    # Check runtime_dir itself
+    if (runtime_dir / ".git").exists() or (runtime_dir / "package.json").exists() or (runtime_dir / "backend").exists() or (runtime_dir / "frontend").exists():
+        return runtime_dir
+
+    parent = runtime_dir.parent
+
+    # Check if parent is the project itself
+    if (parent / ".git").exists() or (parent / "package.json").exists() or (parent / "backend").exists() or (parent / "frontend").exists():
+        return parent
+
+    # When templates == runtime, scan children (single-project layout at workspace level)
+    if templates_dir == runtime_dir and runtime_dir.exists():
+        try:
+            for candidate in sorted(runtime_dir.iterdir()):
+                if candidate.is_dir():
+                    if (candidate / ".git").exists() or (candidate / "package.json").exists():
+                        return candidate
+        except PermissionError:
+            pass
+
+    # Scan siblings
+    if parent.exists():
+        try:
+            for candidate in sorted(parent.iterdir()):
+                if candidate.is_dir():
+                    if (candidate / ".git").exists() or (candidate / "package.json").exists():
+                        return candidate
+        except PermissionError:
+            pass
+
+    return None
+
+
+def detect_project_name(project_dir: Path) -> str:
+    """Return the project name from its directory name."""
+    return project_dir.name or "unknown"
+
+
+def find_all_projects(workspace_root: Path) -> list[Path]:
+    """Scan workspace for all projects with .ralph/session-state.json."""
+    projects = []
+    projects_dir = workspace_root / "projects"
+    if projects_dir.exists():
+        for candidate in sorted(projects_dir.iterdir()):
+            if candidate.is_dir() and (candidate / ".ralph" / "session-state.json").exists():
+                projects.append(candidate)
+    # Also check workspace-level .ralph
+    if (workspace_root / ".ralph" / "session-state.json").exists():
+        projects.append(workspace_root)
+    return projects
+
+
+def detect_session_name(project_name: str) -> str:
+    """Return the tmux session name for a project."""
+    return f"ralph-{project_name}"
+
+
+# ---------------------------------------------------------------------------
+# Plan → PRD conversion (replaces fragile awk script in ralph-phases.sh)
+# ---------------------------------------------------------------------------
+
+
+def convert_plan_to_prd(
+    plan_path: Path,
+    phase_num: int,
+    total_phases: int,
+    project_name: str = "",
+) -> dict:
+    """Parse a phase plan markdown file and return a PRD dict.
+
+    Supports two formats:
+    1. **User Story format** (preferred): ``## US-XXX: Title`` headings with bullet ACs.
+    2. **Legacy Tasks format** (fallback): ``## Tasks`` section with ``[AT-XXX]`` markers.
+
+    Bullet items (``-* ``) under a story become acceptance criteria.
+    Other non-empty lines become the story description.
+    """
+    text = plan_path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+
+    # Extract title from first # or ## heading
+    title = f"Phase {phase_num}"
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            title = stripped.lstrip("#").strip()
+            break
+
+    # Extract branch name from first line containing "branch"
+    branch = f"agent/{project_name or 'unknown'}"
+    for line in lines:
+        if "branch" in line.lower():
+            # Extract after "branch:" or "branch "
+            parts = line.lower().split("branch", 1)
+            if len(parts) == 2:
+                branch = parts[1].strip().lstrip(": ").split()[0]
+            break
+
+    stories = _parse_us_format(lines)
+    if not stories:
+        stories = _parse_legacy_tasks_format(lines)
+
+    # Append US-FINAL if not already present (phase completion ritual)
+    has_final = any(s.get("id", "").startswith("US-FINAL") for s in stories)
+    if not has_final and stories:
+        max_prio = max((s.get("priority", 0) for s in stories), default=0)
+        stories.append({
+            "id": "US-FINAL",
+            "title": "Archive run, create feature branch, and verify CI",
+            "description": "Archive Ralph artifacts, create feature branch with MERGE_REQUEST.md, verify local CI passes.",
+            "acceptanceCriteria": [
+                "Create archive directory and move prd.json + progress.txt",
+                "Create feature branch (git checkout -b feat/<id>-<desc>)",
+                "Write MERGE_REQUEST.md with task reference",
+                "Run local CI and verify exit code 0",
+                "If $WORKSPACE_ROOT/wiki/ exists: run wiki-lint check and report any issues",
+            ],
+            "priority": max_prio + 1,
+            "passes": False,
+        })
+
+    return {
+        "title": title,
+        "branchName": branch,
+        "userStories": stories,
+        "phase": phase_num,
+        "totalPhases": total_phases,
+    }
+
+
+def _parse_us_format(lines: list[str]) -> list[dict]:
+    """Parse ``## US-XXX`` story headings with bullet acceptance criteria."""
+    stories: list[dict] = []
+    current_story: dict | None = None
+    story_priority = 0
+
+    for line in lines:
+        stripped = line.strip()
+
+        # Story heading: # US-XXX, ## US-XXX, or ### US-XXX
+        if stripped.startswith("## ") or stripped.startswith("# ") or stripped.startswith("### "):
+            heading = stripped.lstrip("#").strip()
+            is_story = (
+                heading.startswith("US-")
+                or heading.startswith("Story ")
+                or heading.startswith("User Story")
+            )
+            if is_story:
+                if current_story is not None:
+                    _finalize_story(current_story)
+                    stories.append(current_story)
+
+                story_priority += 1
+                story_id = _extract_story_id(heading)
+                story_title = _extract_story_title(heading)
+                current_story = {
+                    "id": story_id,
+                    "title": story_title,
+                    "description": "",
+                    "acceptanceCriteria": [],
+                    "priority": story_priority,
+                    "passes": False,
+                }
+                continue
+
+        if current_story is None:
+            continue
+
+        # Acceptance criteria: bullet items (supports - [ ] / - [x] checklist format)
+        if stripped.startswith("- ") or stripped.startswith("* "):
+            ac = stripped.lstrip("-* ").strip()
+            if ac.startswith("[ ]") or ac.startswith("[x]") or ac.startswith("[X]"):
+                ac = ac[3:].strip()
+            if ac:
+                current_story["acceptanceCriteria"].append(ac)
+            continue
+
+        # Description: other non-heading, non-empty lines
+        if stripped and not stripped.startswith("#"):
+            current_story["description"] = (
+                current_story["description"] + " " + stripped
+            ).strip()
+
+    if current_story is not None:
+        _finalize_story(current_story)
+        stories.append(current_story)
+
+    return stories
+
+
+def _parse_legacy_tasks_format(lines: list[str]) -> list[dict]:
+    """Parse legacy ``## Tasks`` section with ``[AT-XXX]`` markers as stories."""
+    stories: list[dict] = []
+    in_tasks_section = False
+    story_priority = 0
+    import re as _re
+
+    for line in lines:
+        stripped = line.strip()
+
+        # Enter Tasks section
+        if stripped.lower().startswith("## tasks"):
+            in_tasks_section = True
+            continue
+
+        # Exit Tasks section on next heading
+        if in_tasks_section and stripped.startswith("## "):
+            in_tasks_section = False
+            continue
+
+        if not in_tasks_section:
+            continue
+
+        # Parse [AT-XXX] Task description
+        match = _re.match(r"^[\-*]\s*\[(AT-\d+)\]\s*(.+)", stripped)
+        if match:
+            story_priority += 1
+            story_id = match.group(1).replace("AT-", "US-")
+            story_title = match.group(2).strip()
+            stories.append({
+                "id": story_id,
+                "title": story_title,
+                "description": "",
+                "acceptanceCriteria": [story_title],
+                "priority": story_priority,
+                "passes": False,
+            })
+
+    return stories
+
+
+def _extract_story_id(heading: str) -> str:
+    """Extract US-XXX id from a story heading."""
+    import re
+    match = re.search(r"US-[0-9]+[A-Z]?", heading)
+    if match:
+        return match.group(0)
+    match = re.search(r"Story\s+(\d+)", heading, re.IGNORECASE)
+    if match:
+        return f"US-{match.group(1).zfill(3)}"
+    return "US-UNKNOWN"
+
+
+def _extract_story_title(heading: str) -> str:
+    """Extract title text after the ID from a story heading."""
+    import re
+    # Remove US-XXX prefix
+    title = re.sub(r"^US-[0-9]+[A-Z]?\s*[:\-]?\s*", "", heading, flags=re.IGNORECASE)
+    # Remove Story N prefix
+    title = re.sub(r"^Story\s+\d+\s*[:\-]?\s*", "", title, flags=re.IGNORECASE)
+    return title.strip()
+
+
+def _finalize_story(story: dict) -> None:
+    """Auto-populate empty descriptions from acceptance criteria."""
+    desc = story.get("description", "")
+    ac_list = story.get("acceptanceCriteria", [])
+    if (not desc or desc.strip() == "") and ac_list:
+        story["description"] = "Acceptance criteria:\n" + "\n".join(
+            f"  - {ac}" for ac in ac_list
+        )
