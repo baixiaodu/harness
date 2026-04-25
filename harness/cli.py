@@ -10,6 +10,7 @@ from pathlib import Path
 from harness.commands import (
     register_audit,
     register_bootstrap,
+    register_context,
     register_doctor,
     register_implement,
     register_init,
@@ -69,6 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_bootstrap(subparsers)
     register_recover(subparsers)
     register_doctor(subparsers)
+    register_context(subparsers)
 
     return parser
 

@@ -15,6 +15,7 @@ from harness.commands.sync_skills import register_sync_skills
 from harness.commands.bootstrap import register_bootstrap
 from harness.commands.recover import register_recover
 from harness.commands.doctor import register_doctor
+from harness.commands.context import register_context
 
 __all__ = [
     "register_init",
@@ -29,4 +30,5 @@ __all__ = [
     "register_bootstrap",
     "register_recover",
     "register_doctor",
+    "register_context",
 ]
