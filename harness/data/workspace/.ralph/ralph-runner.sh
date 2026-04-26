@@ -34,6 +34,39 @@ run_tool_iteration() {
     cd "$WORKSPACE_ROOT/projects/$(basename "$RALPH_RUNTIME_DIR")"
   fi
 
+  # --- Symlink runtime files into PROJECT_DIR ---
+  # Runtime state (prd.json, progress.txt, session-state.json) lives in
+  # RALPH_RUNTIME_DIR (workspace/.ralph/projects/<name>/).  Create symlinks
+  # in PROJECT_DIR so Claude can access them with relative paths.
+  # Remove any project-level .ralph/ directory first (legacy migration).
+  if [ -d "$PROJECT_DIR/.ralph" ]; then
+    # Only remove if it contains copied templates (not user code)
+    # Keep the directory if it has ONLY runtime state files
+    _has_template_files=false
+    for _f in lib ralph.sh ralph-state.sh ralph-phases.sh ralph-runner.sh \
+              ralph-loop-handlers.sh ralph-overseer.sh ralph-resume.sh \
+              ralph-watchdog.sh ralph-recovery.sh wiki-lint.sh AGENTS.md \
+              CLAUDE.md prompt.md constraints.yaml; do
+      [ -e "$PROJECT_DIR/.ralph/$_f" ] && { _has_template_files=true; break; }
+    done
+    if [[ "$_has_template_files" == "true" ]]; then
+      echo "  [ralph] Removing stale project-level .ralph/ (templates should be in workspace .ralph/)"
+      rm -rf "$PROJECT_DIR/.ralph"
+    fi
+  fi
+  # Create/update symlinks for runtime state files
+  for _rt_file in prd.json progress.txt session-state.json; do
+    if [ -f "$RALPH_RUNTIME_DIR/$_rt_file" ]; then
+      _link="$PROJECT_DIR/$_rt_file"
+      # Update existing symlink or create new; skip if it's a real file (user-created)
+      if [ -L "$_link" ]; then
+        ln -sf "$RALPH_RUNTIME_DIR/$_rt_file" "$_link"
+      elif [ ! -e "$_link" ]; then
+        ln -s "$RALPH_RUNTIME_DIR/$_rt_file" "$_link"
+      fi
+    fi
+  done
+
   local prompt_file
   prompt_file=$(mktemp /tmp/ralph-prompt-XXXXXX.md)
 
@@ -51,6 +84,7 @@ run_tool_iteration() {
       echo ""
       echo "**PROJECT_NAME**: $(basename "$PROJECT_DIR" 2>/dev/null || echo 'unknown')"
       echo "**PROJECT_DIR**: $PROJECT_DIR"
+      echo "**RALPH_RUNTIME_DIR**: $RALPH_RUNTIME_DIR"
       echo "**WORKSPACE_ROOT**: $WORKSPACE_ROOT"
       echo ""
       echo "---"

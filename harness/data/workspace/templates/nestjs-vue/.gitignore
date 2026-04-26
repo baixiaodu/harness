@@ -36,13 +36,10 @@ Thumbs.db
 coverage/
 .nyc_output/
 
-# Ralph temporary files (archived runs are kept)
-.ralph/prd.json
-.ralph/progress.txt
-.ralph/session-state.json
-.ralph/overseer-status.json
-.ralph/recovery-config.json
-.ralph/failure-snapshot.json
+# Ralph runtime state symlinks (point to workspace/.ralph/projects/<name>/)
+prd.json
+progress.txt
+session-state.json
 
 # Backend specific
 backend/prisma/*.db

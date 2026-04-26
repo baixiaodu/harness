@@ -54,6 +54,7 @@ def assemble_prompt(
         f"# Project Context (auto-injected by ralph.sh)\n\n"
         f"**PROJECT_NAME**: {project_name}\n"
         f"**PROJECT_DIR**: {project_dir}\n"
+        f"**RALPH_RUNTIME_DIR**: {runtime_dir}\n"
         f"**WORKSPACE_ROOT**: {workspace_root}\n"
         f"**CURRENT_AGENT**: {agent}\n\n---\n"
     )

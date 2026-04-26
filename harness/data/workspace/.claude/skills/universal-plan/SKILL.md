@@ -44,15 +44,15 @@ Input → Clear ─────────────────────�
 
 → **Full heuristics:** `internals/brainstorming.md`
 
-### Process (确认/修改/跳过)
+### Process (结构化交互)
 
-Each question → answer → show progress → 确认/修改/跳过? → next.
+Each question → user answers → synthesize → show progress → **AskUserQuestion** (确认/修改/跳过/够了) → next.
 
-1. Initialize empty Requirements Memo, ask Q1
-2. After answer: synthesize, update memo, show progress + action prompt
-3. User: 确认 / 修改 / 跳过 / 够了
+1. Initialize empty Requirements Memo, ask Q1 (as conversational text)
+2. After answer: synthesize, update memo, show progress, then present **AskUserQuestion** with options
+3. User selects: 确认 / 修改 / 跳过 / 够了
 4. Repeat Q2–Q7. After Q7 or "够了" → show complete memo
-5. Final: "确认 / 修改 / 重新开始？" → confirm → Step 1
+5. Final: **AskUserQuestion** (确认 / 修改 / 重新开始) → confirm → Step 1
 
 **Each turn:**
 ```
@@ -61,10 +61,16 @@ Each question → answer → show progress → 确认/修改/跳过? → next.
 目标用户: (pending)
 ...
 
-## 当前问题
 Q3: What are the 2-3 must-have capabilities?
-→ 确认 / 修改 / 跳过 / 够了
+
+[AskUserQuestion with options: 确认继续 / 修改当前 / 跳过此题 / 够了，出结果]
 ```
+
+**AskUserQuestion usage rules:**
+- After synthesizing user's answer → show progress text, then call `AskUserQuestion` with 3-4 options
+- Option labels must be short (1-5 words), descriptions explain what each does
+- "修改" option: when selected, re-ask the same question allowing free-text edit
+- Final memo confirmation: `AskUserQuestion` with 确认/修改/重新开始
 
 | # | Question | Memo Field |
 |---|----------|------------|

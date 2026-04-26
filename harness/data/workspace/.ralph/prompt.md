@@ -26,10 +26,19 @@ You are an autonomous coding agent working on a software project.
 
 **Anti-pattern that causes death-loops**: running `git branch -m main` or `git init` from the workspace root after `mkdir projects/<name>`. The workspace root has no `.git/` so every retry fails identically. If you see "fatal: not a git repository" twice in a row, STOP and use `create-project.sh`.
 
+## Runtime File Paths
+
+Runtime state files (prd.json, progress.txt, session-state.json) live in `$RALPH_RUNTIME_DIR`, NOT in `$PROJECT_DIR`. Access them via these paths:
+- PRD: `$RALPH_RUNTIME_DIR/prd.json`
+- Progress: `$RALPH_RUNTIME_DIR/progress.txt`
+- Session state: `$RALPH_RUNTIME_DIR/session-state.json`
+
+Symlinks are created in `$PROJECT_DIR/` for convenience, so relative paths like `prd.json` also work from `$PROJECT_DIR`.
+
 ## Your Task
 
-1. Read the PRD at `prd.json`
-2. Read the progress log at `progress.txt`
+1. Read the PRD at `$RALPH_RUNTIME_DIR/prd.json`
+2. Read the progress log at `$RALPH_RUNTIME_DIR/progress.txt`
    - Check the `## Codebase Patterns` section first for reusable learnings
    - Also check for `[overseer]` notes — these are auto-skip records from the monitoring system
 3. Check you're on the correct branch from PRD `branchName`. If not, check it out or create from main.
@@ -39,7 +48,7 @@ You are an autonomous coding agent working on a software project.
 7. Update AGENTS.md files if you discover reusable patterns
 8. If checks pass, commit ALL changes with message: `feat: [Story ID] - [Story Title]`
 9. Update the PRD to set `passes: true` for the completed story
-10. Append your progress to `progress.txt`
+10. Append your progress to `$RALPH_RUNTIME_DIR/progress.txt`
 
 ## Progress Report Format
 
@@ -58,7 +67,7 @@ The learnings section helps future iterations avoid repeating mistakes and under
 
 ## Consolidate Patterns
 
-If you discover a **reusable pattern** that future iterations should know, add it to the `## Codebase Patterns` section at the TOP of progress.txt (create it if it doesn't exist). Only add patterns that are general and reusable, not story-specific details.
+If you discover a **reusable pattern** that future iterations should know, add it to the `## Codebase Patterns` section at the TOP of `$RALPH_RUNTIME_DIR/progress.txt` (create it if it doesn't exist). Only add patterns that are general and reusable, not story-specific details.
 
 ## Update AGENTS.md Files
 
@@ -75,7 +84,7 @@ Examples of good AGENTS.md additions:
 
 ## Recovery Mode
 
-If `.session.status == "recovering"`, read the full recovery context from `session-state.json` before proceeding. Recovery strategies are defined in the Behavioral Constraints section above.
+If `.session.status == "recovering"`, read the full recovery context from `$RALPH_RUNTIME_DIR/session-state.json` before proceeding. Recovery strategies are defined in the Behavioral Constraints section above.
 
 ## Browser Testing (Frontend Stories)
 
@@ -100,7 +109,7 @@ If there are still stories with `passes: false`, end your response normally (ano
 
 If your last 2-3 iterations involved minimal changes (few files, small edits, no new commits):
 - Consider: Is the current story too large? Should it be split?
-- Log in progress.txt: Explain why progress is slow and what the blocker is
+- Log in `$RALPH_RUNTIME_DIR/progress.txt`: Explain why progress is slow and what the blocker is
 - Consider a different approach: Instead of small iterative tweaks, make one decisive change
 
 ## Multi-Phase Mode
@@ -114,4 +123,4 @@ When running in multi-phase mode (via ralph-phases.sh):
 
 - Commit frequently
 - Keep CI green
-- Read the Codebase Patterns section in progress.txt before starting
+- Read the Codebase Patterns section in `$RALPH_RUNTIME_DIR/progress.txt` before starting

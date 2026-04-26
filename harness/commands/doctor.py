@@ -126,11 +126,34 @@ def _migrate_project_ralph(workspace: Path, project_dir: Path) -> bool:
     # Remove the old project/.ralph/ directory
     shutil.rmtree(src_ralph, ignore_errors=True)
 
-    # Remove .ralph/ from project .gitignore
+    # Create symlinks in PROJECT_DIR for runtime state files
+    SYMLINK_FILES = ["prd.json", "progress.txt", "session-state.json"]
+    for name in SYMLINK_FILES:
+        src = dst_ralph / name
+        link = project_dir / name
+        if src.exists() and not link.exists():
+            link.symlink_to(src)
+            moved += 1
+
+    # Update project .gitignore: remove old .ralph/ entries, add symlink entries
     gitignore = project_dir / ".gitignore"
     if gitignore.is_file():
         lines = gitignore.read_text(encoding="utf-8").splitlines()
-        filtered = [l for l in lines if l.strip() not in (".ralph/", ".ralph", ".ralph/*")]
+        # Remove old .ralph/ entries
+        filtered = [l for l in lines if l.strip() not in (
+            ".ralph/", ".ralph", ".ralph/*",
+            ".ralph/prd.json", ".ralph/progress.txt", ".ralph/session-state.json",
+            ".ralph/overseer-status.json", ".ralph/recovery-config.json",
+            ".ralph/failure-snapshot.json",
+        )]
+        # Add symlink entries if not already present
+        has_symlink_section = any("Ralph runtime state" in l for l in filtered)
+        if not has_symlink_section:
+            filtered.append("")
+            filtered.append("# Ralph runtime state symlinks (point to workspace/.ralph/projects/<name>/)")
+            for name in SYMLINK_FILES:
+                if name not in filtered:
+                    filtered.append(name)
         if len(filtered) != len(lines):
             gitignore.write_text("\n".join(filtered) + "\n", encoding="utf-8")
 

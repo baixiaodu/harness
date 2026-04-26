@@ -37,15 +37,16 @@ Referenced by SKILL.md Phase 0 when user input is vague or exploratory.
 
 ### Commands While in Phase 0
 
-| User Says | Behavior |
-|-----------|----------|
-| `brainstorm`, `/brainstorm`, `我想讨论` | **Force enter Phase 0** from any state (even if input seems concrete) |
-| **确认**, `confirm`, `yes`, `好` | Confirm current field, proceed to next question |
-| **修改**, `modify`, `改一下`, `重说` | Re-open current field for revision, then re-display and re-ask |
-| **跳过**, `skip`, `过`, `下一个` | Skip current field (leave blank), proceed to next question |
-| **够了**, `done`, `finalize`, `好了` | Exit Phase 0 early, show partial memo for final confirmation |
-| `我不确定`, `I don't know` | Accept brief answer, enter "TBD" in field, then show 确认/修改/跳过 |
-| `回到上个问题`, `go back` | Go back to previous question, re-ask with option to update |
+All confirmation/disambiguation steps use **AskUserQuestion** to present structured choices. Users can also type free-text at any time (the tool provides an "Other" option automatically).
+
+| User Action | AskUserQuestion Option | Behavior |
+|-------------|----------------------|----------|
+| Confirm field | **确认，继续** | Confirm current field, proceed to next question |
+| Revise field | **修改当前回答** | Re-open current field for free-text revision, then re-display and re-ask |
+| Skip field | **跳过此题** | Skip current field (leave blank), proceed to next question |
+| Exit early | **够了，出结果** | Exit Phase 0 early, show partial memo for final confirmation |
+| Undo | **回到上题** | Go back to previous question, re-ask with option to update |
+| Free-text override | "Other" input field | Always available — user can type 确认/修改/跳过/够了 or any custom response |
 
 ## 2. Q&A Sequence (7 Questions)
 
@@ -156,7 +157,82 @@ Open   Constrain  Measure  Boundaries
 
 **Memo field**: `补充 (Additional Notes)`
 
-## 3. Requirements Memo Format
+## 3. AskUserQuestion Integration
+
+### Confirmation Call Pattern
+
+After synthesizing each answer, show progress text, then call `AskUserQuestion`:
+
+```
+AskUserQuestion({
+  questions: [{
+    question: "核心问题已记录：「Users miss timely report completion notifications」。如何继续？",
+    header: "Q1 确认",
+    options: [
+      { label: "确认，继续", description: "记录当前回答，进入下一题" },
+      { label: "修改当前回答", description: "重新编辑这道题的回答" },
+      { label: "跳过此题", description: "留空此字段，进入下一题" },
+      { label: "够了，出结果", description: "结束问答，用已有内容生成需求备忘录" }
+    ],
+    multiSelect: false
+  }]
+})
+```
+
+### Option Definitions
+
+| Option | Label | Description | Action on Select |
+|--------|-------|-------------|------------------|
+| confirm | 确认，继续 | 记录当前回答，进入下一题 | Save synthesis to memo, advance to next Q |
+| modify | 修改当前回答 | 重新编辑这道题的回答 | Re-ask same question, allow free-text edit, re-synthesize |
+| skip | 跳过此题 | 留空此字段，进入下一题 | Leave field blank in memo, advance to next Q |
+| done | 够了，出结果 | 结束问答，用已有内容生成需求备忘录 | Exit Q&A loop, show memo for final confirmation |
+
+### First Question (Q1) — No Confirmation Needed
+
+Q1 is asked as conversational text (no AskUserQuestion before it). The confirmation call comes **after** the user answers Q1.
+
+### Final Memo Confirmation
+
+After all questions answered or early exit:
+
+```
+AskUserQuestion({
+  questions: [{
+    question: "请确认以下需求备忘录是否正确？\n\n核心问题: ...\n目标用户: ...\n核心能力: ...\n范围边界: ...\n成功标准: ...\n约束条件: ...\n补充: ...",
+    header: "备忘录确认",
+    options: [
+      { label: "确认，开始规划", description: "需求已明确，进入 Step 1 分类阶段" },
+      { label: "修改部分内容", description: "指定要修改的字段" },
+      { label: "重新开始", description: "清空备忘录，从头开始 Q&A" }
+    ],
+    multiSelect: false
+  }]
+})
+```
+
+### Modify Flow
+
+When user selects "修改当前回答" or "修改部分内容":
+1. Ask: "请输入修改后的内容" (conversational text)
+2. Re-synthesize the answer
+3. Show updated progress
+4. Call `AskUserQuestion` again with the same confirmation options
+
+### Back Navigation
+
+Add "回到上题" option **only when not on Q1**:
+```
+options: [
+  { label: "确认，继续", description: "记录当前回答，进入下一题" },
+  { label: "修改当前回答", description: "重新编辑这道题的回答" },
+  { label: "跳过此题", description: "留空此字段，进入下一题" },
+  { label: "够了，出结果", description: "结束问答，用已有内容生成需求备忘录" },
+  { label: "回到上题", description: "返回上一题重新回答" }  // only for Q2-Q7
+]
+```
+
+## 4. Requirements Memo Format
 
 ### Template
 
@@ -193,7 +269,7 @@ Open   Constrain  Measure  Boundaries
 
 ### Per-turn Output Format
 
-After each answer, show the **current progress + next question + action prompt**:
+After each answer, show the **current progress + next question + AskUserQuestion**:
 
 ```
 ## 当前进度 (Progress)
@@ -205,10 +281,9 @@ After each answer, show the **current progress + next question + action prompt**
 约束条件: (pending)
 补充: (pending)
 
-## 当前问题
 Q3: What are the 2-3 must-have capabilities?
 
-→ 确认 / 修改 / 跳过 / 够了
+[AskUserQuestion: 确认，继续 / 修改当前回答 / 跳过此题 / 够了，出结果]
 ```
 
 Only show ✅ for confirmed fields. Show the full progress list every turn so the user always sees where they are.
@@ -217,13 +292,13 @@ Only show ✅ for confirmed fields. Show the full progress list every turn so th
 
 | Situation | Action |
 |-----------|--------|
-| User gives short answer | Accept as-is, show in progress, prompt 确认/修改/跳过 |
-| User gives very long answer | Extract key sentence, show synthesis, prompt 确认/修改/跳过 |
-| User answers covers upcoming questions | Fill those memo fields, skip to next unanswered, prompt 确认/修改/跳过 |
-| User contradicts earlier answer | Note both views, ask for clarification, then prompt 确认/修改/跳过 for current field |
-| User asks question back | Answer briefly if possible, redirect, then prompt 确认/修改/跳过 |
+| User gives short answer | Accept as-is, show in progress, AskUserQuestion for confirmation |
+| User gives very long answer | Extract key sentence, show synthesis, AskUserQuestion for confirmation |
+| User answers covers upcoming questions | Fill those memo fields, skip to next unanswered, AskUserQuestion for confirmation |
+| User contradicts earlier answer | Note both views, ask for clarification, AskUserQuestion for current field |
+| User asks question back | Answer briefly if possible, redirect, AskUserQuestion for current field |
 
-## 4. Turn Flow
+## 5. Turn Flow
 
 ### Full Flow Example
 
@@ -232,48 +307,51 @@ Turn 1 (User): "I'm thinking about adding notification system"
 
 Turn 2 (Agent → Q1):
   "Let's explore that. Q1: What's the core problem you see?"
-  (shows empty progress + Q1 + action prompt)
+  (shows empty progress + Q1 — no AskUserQuestion yet, waiting for answer)
 
 Turn 3 (User): "Users miss important updates when reports finish"
 
-Turn 4 (Agent — shows progress + 确认/修改/跳过):
+Turn 4 (Agent — shows progress + AskUserQuestion):
   ## 当前进度
-  核心问题: Users miss timely report completion notifications ✅
+  核心问题: Users miss timely report completion notifications
   目标用户: (pending)
   ...
-  → 确认 / 修改 / 跳过 / 够了
 
-Turn 5 (User): "确认"
+  AskUserQuestion: "核心问题已记录：'Users miss timely report completion notifications'。如何继续？"
+  Options: [确认，继续] [修改当前回答] [跳过此题] [够了，出结果]
+
+Turn 5 (User selects "确认，继续")
 
 Turn 6 (Agent → Q2):
   ## 当前进度
   核心问题: Users miss timely report completion notifications ✅
   目标用户: (pending)
   ...
-  ## 当前问题
+
   Q2: Who specifically would benefit?
-  → 确认 / 修改 / 跳过 / 够了
 
 Turn 7 (User): "Mainly end users, sometimes admins"
 
-Turn 8 (Agent — shows progress + 确认/修改/跳过):
+Turn 8 (Agent — shows progress + AskUserQuestion):
   ## 当前进度
   核心问题: Users miss timely report completion notifications ✅
-  目标用户: End users + admins ✅
+  目标用户: End users + admins
   ...
-  → 确认 / 修改 / 跳过 / 够了
 
-Turn 9 (User): "确认"
-  ...continues through Q7 with same 确认/修改/跳过 pattern...
+  AskUserQuestion: "目标用户已记录。如何继续？"
+  Options: [确认，继续] [修改当前回答] [跳过此题] [够了，出结果] [回到上题]
+
+  ...continues through Q7 with same AskUserQuestion pattern...
 ```
 
 ### Early Exit Flow
 
 ```
-Turn N (User): "够了"
+Turn N (User selects "够了，出结果")
 Agent:
   1. Show complete Requirements Memo (all fields, confirmed or blank)
-  2. Ask: "请确认以下需求备忘录：确认 / 修改 / 重新开始？"
+  2. AskUserQuestion: "请确认以下需求备忘录是否正确？"
+     Options: [确认，开始规划] [修改部分内容] [重新开始]
   3. If 确认 → "Proceeding to Step 1" → enter Step 1
   4. If 修改 → "Which field would you like to update?" → update → re-display → re-ask
   5. If 重新开始 → reset memo, restart Phase 0 from Q1
@@ -281,9 +359,9 @@ Agent:
 
 ### Adaptive Skip Flow
 
-If user's answer naturally covers multiple questions (e.g., answering Q1 also describes users, capabilities, and scope), fill all covered fields and skip to the first unanswered question.
+If user's answer naturally covers multiple questions (e.g., answering Q1 also describes users, capabilities, and scope), fill all covered fields and skip to the first unanswered question. Show the auto-filled fields with ✅, then ask the next unanswered Q.
 
-## 5. Transition Protocol
+## 6. Transition Protocol
 
 **Exit Phase 0 → Enter Step 1:**
 
@@ -297,13 +375,13 @@ If user's answer naturally covers multiple questions (e.g., answering Q1 also de
 - If Requirements Memo exists → use memo as primary, raw input as supplementary
 - If no memo → use raw input directly (backwards compatible)
 
-## 6. Edge Cases
+## 7. Edge Cases
 
 ### Empty Answers ("I don't know")
 Accept the uncertainty. Note in memo: "TBD — needs further investigation". Move to next question. The plan will flag this as a risk.
 
 ### Complete Answer (covers everything in one turn)
-Detect which memo fields are filled, skip covered questions, show: "I've captured: [fields]. Shall I ask about [next field] or proceed?"
+Detect which memo fields are filled, skip covered questions, show: "I've captured: [fields]. Let me confirm and continue." Then AskUserQuestion with options to proceed or revise.
 
 ### User Asks Questions Back ("What do you think?")
 Brief answer (2-3 sentences) if you have context, then redirect: "Based on patterns I've seen, [brief answer]. But more importantly, what's your view on [current question]?"
@@ -313,3 +391,6 @@ Accept any language. Keep the memo in the same language as the answer. Don't tra
 
 ### Non-stakeholder User
 If user says "it's not for me, it's for client X", ask: "How well do you understand their needs? Should we make more assumptions or keep it high-level?"
+
+### User Types Command Instead of Selecting Option
+If user types "确认" or "修改" as free text instead of using AskUserQuestion, handle it the same way — treat the free text as equivalent to selecting the matching option.

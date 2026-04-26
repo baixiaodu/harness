@@ -66,7 +66,7 @@ constraints:
     domain: story_execution
     name: "No silent skip"
     forbidden: "Silently skip a story that timed out or failed in a previous iteration"
-    required: "If you must skip a failed story, log WHY in progress.txt before moving to the next story"
+    required: "If you must skip a failed story, log WHY in `$RALPH_RUNTIME_DIR/progress.txt` before moving to the next story"
     severity: warn
     critical: true
     agents: [coding]
@@ -87,7 +87,7 @@ constraints:
     domain: recovery_mode
     name: "Read recovery context before proceeding"
     forbidden: "Ignore recovery mode and proceed as if starting fresh"
-    required: "At the start of EVERY iteration, read `session-state.json`. If `.session.status == \"recovering\"`, read `.currentStory`, `.attemptNumber`, `.lastFailure`, and `.remainingIterations` before proceeding"
+    required: "At the start of EVERY iteration, read `$RALPH_RUNTIME_DIR/session-state.json`. If `.session.status == \"recovering\"`, read `.currentStory`, `.attemptNumber`, `.lastFailure`, and `.remainingIterations` before proceeding"
     severity: warn
     critical: true
     agents: [coding]
@@ -144,7 +144,7 @@ constraints:
     domain: recovery_strategy
     name: "Medium iteration budget"
     forbidden: "Try to implement everything at once with limited iterations"
-    required: "Prioritize: implement P0 + P1 criteria first, defer lower-priority items to progress.txt"
+    required: "Prioritize: implement P0 + P1 criteria first, defer lower-priority items to `$RALPH_RUNTIME_DIR/progress.txt`"
     severity: warn
     critical: false
     agents: [coding]
@@ -153,7 +153,7 @@ constraints:
     domain: recovery_strategy
     name: "Low iteration budget"
     forbidden: "Attempt full implementation with few iterations left"
-    required: "Implement ONLY P0 criteria. Mark deferred items explicitly in progress.txt"
+    required: "Implement ONLY P0 criteria. Mark deferred items explicitly in `$RALPH_RUNTIME_DIR/progress.txt`"
     severity: warn
     critical: true
     agents: [coding]
@@ -195,7 +195,7 @@ constraints:
     domain: progress_reporting
     name: "Append to progress.txt"
     forbidden: "Replace or overwrite progress.txt"
-    required: "ALWAYS APPEND new entries to progress.txt"
+    required: "ALWAYS APPEND new entries to `$RALPH_RUNTIME_DIR/progress.txt`"
     severity: warn
     critical: false
     agents: [coding, init, reviewer]
@@ -204,7 +204,7 @@ constraints:
     domain: progress_reporting
     name: "AGENTS.md reusable knowledge only"
     forbidden: "Add story-specific implementation details, temporary debugging notes, or information already in progress.txt to AGENTS.md"
-    required: "Only add genuinely reusable knowledge to AGENTS.md that would help future work in that directory"
+    required: "Only add genuinely reusable knowledge to AGENTS.md that would help future work in that directory — do NOT write to `$PROJECT_DIR/.ralph/` (it should not exist)"
     severity: warn
     critical: false
     agents: [coding]
@@ -261,7 +261,7 @@ constraints:
     domain: execution_strategy
     name: "Decisive action when stuck"
     forbidden: "Make small iterative tweaks when progress is slow across 2-3 iterations"
-    required: "STOP and assess: Is the story too large? Log the blocker in progress.txt and make ONE decisive change that moves the story forward"
+    required: "STOP and assess: Is the story too large? Log the blocker in `$RALPH_RUNTIME_DIR/progress.txt` and make ONE decisive change that moves the story forward"
     severity: warn
     critical: false
     agents: [coding]
@@ -306,7 +306,7 @@ constraints:
     domain: agent_scope
     name: "Reviewer does not implement changes"
     forbidden: "Implement changes yourself"
-    required: "Write your review to progress.txt with clear recommendations, then handoff back to the appropriate agent"
+    required: "Write your review to `$RALPH_RUNTIME_DIR/progress.txt` with clear recommendations, then handoff back to the appropriate agent"
     severity: block
     critical: true
     agents: [reviewer]
