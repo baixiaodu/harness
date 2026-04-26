@@ -21,14 +21,14 @@ def register_status(subparsers: "argparse._SubParsersAction[argparse.ArgumentPar
 
 
 def _find_state_path(project: Path) -> Path | None:
-    """Resolve session-state.json from project runtime dir or templates dir."""
-    # Prefer project/.ralph/ (multi-project layout)
-    candidate = project / ".ralph" / "session-state.json"
-    if candidate.is_file():
-        return candidate
-    # Fallback: templates .ralph/ (single-project layout)
+    """Resolve session-state.json from workspace/.ralph/projects/<name>/."""
     templates = find_templates_dir()
     if templates:
+        # Runtime state lives in workspace/.ralph/projects/<name>/
+        candidate = templates / "projects" / project.name / "session-state.json"
+        if candidate.is_file():
+            return candidate
+        # Fallback: workspace-level (single-project layout)
         candidate = templates / "session-state.json"
         if candidate.is_file():
             return candidate
@@ -36,12 +36,12 @@ def _find_state_path(project: Path) -> Path | None:
 
 
 def _find_runtime_dir(project: Path) -> Path | None:
-    """Resolve runtime dir (project/.ralph/ or fallback templates)."""
-    candidate = project / ".ralph"
-    if candidate.is_dir():
-        return candidate
+    """Resolve runtime dir (workspace/.ralph/projects/<name>/)."""
     templates = find_templates_dir()
     if templates:
+        candidate = templates / "projects" / project.name
+        if candidate.is_dir():
+            return candidate
         return templates
     return None
 

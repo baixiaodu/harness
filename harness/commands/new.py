@@ -18,50 +18,6 @@ def register_new(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser
     parser.set_defaults(func=handle_new)
 
 
-def _symlink_file(src: Path, dst: Path) -> None:
-    """Create a symlink from dst to src, replacing dst if it exists."""
-    if dst.exists() or dst.is_symlink():
-        dst.unlink()
-    dst.symlink_to(src.resolve())
-
-
-def _symlink_dir(src: Path, dst: Path) -> None:
-    """Create a directory symlink from dst to src, replacing dst if it exists."""
-    if dst.exists() or dst.is_symlink():
-        dst.unlink()
-    dst.symlink_to(src.resolve(), target_is_directory=True)
-
-
-def _sync_ralph_symlinks(workspace_ralph: Path, project_ralph: Path) -> list[str]:
-    """Symlink shared .ralph/ content from workspace; create runtime-only dirs locally."""
-    project_ralph.mkdir(parents=True, exist_ok=True)
-    synced: list[str] = []
-
-    # Files / dirs that are shared (symlinked)
-    for item in workspace_ralph.iterdir():
-        name = item.name
-        dst = project_ralph / name
-
-        # Skip macOS metadata and runtime-only dirs
-        if name == ".DS_Store":
-            continue
-
-        if item.is_dir():
-            if name == "logs":
-                # Runtime-only: create real directory
-                dst.mkdir(parents=True, exist_ok=True)
-                continue
-            # Symlink shared directories (lib, prompts)
-            _symlink_dir(item, dst)
-            synced.append(f"{name}/ → symlink")
-        else:
-            # Symlink shared files (scripts, docs, configs)
-            _symlink_file(item, dst)
-            synced.append(f"{name} → symlink")
-
-    return synced
-
-
 def handle_new(args: argparse.Namespace) -> int:
     workspace = find_workspace()
     if workspace is None:
@@ -147,28 +103,14 @@ def handle_new(args: argparse.Namespace) -> int:
         (project_path / "tasks" / subdir).mkdir(parents=True, exist_ok=True)
     print(info("Created tasks/ directories"))
 
-    # 4. Symlink .ralph/ from workspace root (shared content)
+    # 4. Create runtime state dir (workspace/.ralph/projects/<name>/)
     workspace_ralph = workspace / ".ralph"
-    project_ralph = project_path / ".ralph"
     if workspace_ralph.is_dir():
-        synced = _sync_ralph_symlinks(workspace_ralph, project_ralph)
-        for line in synced:
-            print(info(f"  .ralph/{line}"))
-        print(info("Linked .ralph/ from workspace (symlinks)"))
+        runtime_dir = workspace_ralph / "projects" / args.name
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+        print(info(f"Runtime state dir: {runtime_dir}"))
 
-    # 5. Link phases/ directory
-    shared_phases = workspace / "projects" / ".ralph" / "phases"
-    shared_phases.mkdir(parents=True, exist_ok=True)
-    project_phases_link = project_ralph / "phases"
-    if project_phases_link.exists() or project_phases_link.is_symlink():
-        project_phases_link.unlink()
-    try:
-        project_phases_link.symlink_to(shared_phases.resolve(), target_is_directory=True)
-        print(info("Linked phases/ directory"))
-    except OSError as e:
-        print(warn(f"Could not link phases/: {e}"))
-
-    # 6. Initialize git and create initial commit
+    # 5. Initialize git and create initial commit
     git_dir = project_path / ".git"
     if not git_dir.exists():
         branch_name = f"agent/{args.name}"

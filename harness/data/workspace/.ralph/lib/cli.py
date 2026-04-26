@@ -85,6 +85,28 @@ CMD_MAP = {
     "workflow_validate_prd",
     "workflow_validate_session",
     "workflow_validate_story_order",
+    # Pre-flight commands
+    "preflight_run",
+    "preflight_detect_project",
+    "preflight_check_node_modules",
+    "preflight_auto_populate",
+    # Iteration commands
+    "iteration_resolve_timeout",
+    "iteration_detect_completions",
+    "iteration_update_counter_success",
+    "iteration_update_counter_timeout",
+    "iteration_update_counter_idle",
+    "iteration_check_death_loop",
+    "iteration_check_pause",
+    "iteration_check_post_recovery",
+    # Git operation commands
+    "git_auto_commit",
+    "git_ensure_gitignore",
+    "git_archive_branch_change",
+    "git_archive_session",
+    "git_check_no_changes",
+    "git_head_hash",
+    "git_has_changes",
 }
 
 
@@ -618,6 +640,160 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
         return {"ok": True}
+
+    # Pre-flight commands
+    if command == "preflight_run":
+        from lib import preflight as pf
+        result = pf.run_preflight(
+            path,
+            Path(data["templates_dir"]) if data.get("templates_dir") else None,
+            data.get("project_dir"),
+            data.get("manifest_file"),
+            data.get("ralph_auto_install", False),
+        )
+        return json.loads(result.model_dump_json())
+
+    if command == "preflight_detect_project":
+        from lib import preflight as pf
+        detected = pf.detect_project_dir(
+            path,
+            Path(data["templates_dir"]) if data.get("templates_dir") else None,
+            data.get("project_dir"),
+        )
+        return {"project_dir": str(detected) if detected else None}
+
+    if command == "preflight_check_node_modules":
+        from lib import preflight as pf
+        check = pf.check_node_modules(
+            path,
+            data.get("auto_install", False),
+        )
+        return json.loads(check.model_dump_json()) if check else {"ok": True}
+
+    if command == "preflight_auto_populate":
+        from lib import preflight as pf
+        return pf.auto_populate_descriptions(path)
+
+    # Iteration commands
+    if command == "iteration_resolve_timeout":
+        from lib import iteration as it
+        result = it.resolve_timeout(
+            path,
+            data.get("story_id", ""),
+            data.get("story_title", ""),
+            data.get("default_timeout", 900),
+            data.get("long_timeout", 1200),
+        )
+        return json.loads(result.model_dump_json())
+
+    if command == "iteration_detect_completions":
+        from lib import iteration as it
+        result = it.detect_story_completions(
+            path,
+            data.get("before_completed_ids", []),
+        )
+        return json.loads(result.model_dump_json())
+
+    if command == "iteration_update_counter_success":
+        from lib import iteration as it
+        from lib.schemas import CounterState
+        counters = CounterState.model_validate(data.get("counters", {}))
+        updated = it.update_counter_on_success(counters)
+        return json.loads(updated.model_dump_json())
+
+    if command == "iteration_update_counter_timeout":
+        from lib import iteration as it
+        from lib.schemas import CounterState
+        counters = CounterState.model_validate(data.get("counters", {}))
+        updated, should_halt = it.update_counter_on_timeout(
+            counters, data.get("max_consecutive", 3),
+        )
+        return json.loads(updated.model_dump_json()) | {"should_halt": should_halt}
+
+    if command == "iteration_update_counter_idle":
+        from lib import iteration as it
+        from lib.schemas import CounterState
+        counters = CounterState.model_validate(data.get("counters", {}))
+        updated, should_recover = it.update_counter_on_idle(
+            counters, data.get("exit_code", 0), data.get("duration", 0),
+            data.get("idle_threshold", 60), data.get("max_consecutive", 3),
+        )
+        return json.loads(updated.model_dump_json()) | {"should_recover": should_recover}
+
+    if command == "iteration_check_death_loop":
+        from lib import iteration as it
+        check, new_hash = it.check_death_loop(
+            data.get("exit_code", 1), data.get("output", ""),
+            Path(data["last_error_hash_file"]) if data.get("last_error_hash_file") else None,
+            data.get("max_consecutive", 3),
+        )
+        return json.loads(check.model_dump_json()) | {"new_hash": new_hash}
+
+    if command == "iteration_check_pause":
+        from lib import iteration as it
+        result = it.check_pause_state(
+            path, data.get("free_mb", 0),
+            data.get("pause_cycles", 0), data.get("max_pause_cycles", 10),
+            data.get("resume_threshold_mb", 300),
+        )
+        return json.loads(result.model_dump_json())
+
+    if command == "iteration_check_post_recovery":
+        from lib import iteration as it
+        return it.check_post_recovery(
+            path, Path(data["prd_file"]) if data.get("prd_file") else None,
+            data.get("max_failures", 4),
+        )
+
+    # Git operation commands
+    if command == "git_auto_commit":
+        from lib import git_ops as go
+        return go.auto_commit_story(
+            Path(data["project_dir"]),
+            data["story_id"], data["story_title"],
+        )
+
+    if command == "git_ensure_gitignore":
+        from lib import git_ops as go
+        return go.ensure_gitignore(
+            Path(data["project_dir"]),
+            data.get("entries"),
+        )
+
+    if command == "git_archive_branch_change":
+        from lib import git_ops as go
+        return go.archive_on_branch_change(
+            Path(data["prd_file"]),
+            Path(data["last_branch_file"]),
+            Path(data["archive_dir"]),
+        )
+
+    if command == "git_archive_session":
+        from lib import git_ops as go
+        return go.archive_session(
+            Path(data["prd_file"]),
+            Path(data["progress_file"]),
+            Path(data["last_branch_file"]),
+            Path(data["archive_dir"]),
+            data.get("reason", ""),
+        )
+
+    if command == "git_check_no_changes":
+        from lib import git_ops as go
+        return go.check_no_changes(
+            Path(data["project_dir"]),
+            Path(data["last_commit_hash_file"]),
+        )
+
+    if command == "git_head_hash":
+        from lib import git_ops as go
+        h = go.get_head_hash(Path(data["project_dir"]) if data.get("project_dir") else path)
+        return {"hash": h}
+
+    if command == "git_has_changes":
+        from lib import git_ops as go
+        has = go.has_uncommitted_changes(Path(data["project_dir"]) if data.get("project_dir") else path)
+        return {"has_changes": has}
 
     raise ValueError(f"Unknown command: {command}")
 

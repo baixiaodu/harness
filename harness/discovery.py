@@ -80,16 +80,52 @@ def find_templates_dir(cwd: Path | None = None) -> Path | None:
     return None
 
 
-def find_runtime_dir(cwd: Path | None = None) -> Path | None:
-    """Look for prd.json in cwd or cwd/../.ralph/ to infer runtime dir."""
+def find_runtime_dir(cwd: Path | None = None, project_name: str = "") -> Path | None:
+    """Look for runtime dir containing prd.json.
+
+    Runtime state lives in workspace/.ralph/projects/<name>/.
+    If project_name is given, look there directly. Otherwise infer from cwd.
+    """
     start = cwd or Path.cwd()
-    # Check current dir for prd.json
-    if (start / "prd.json").is_file():
-        return start
-    # Check parent .ralph/
-    parent_ralph = start.parent / ".ralph"
-    if parent_ralph.is_dir() and (parent_ralph / "prd.json").is_file():
-        return parent_ralph
+
+    # If project_name provided, look in workspace/.ralph/projects/<name>/
+    if project_name:
+        # Walk up to find workspace root
+        for _ in range(6):
+            ralph = start / ".ralph"
+            if ralph.is_dir() and (ralph / "ralph-state.sh").is_file():
+                candidate = ralph / "projects" / project_name
+                if candidate.is_dir() and (candidate / "prd.json").is_file():
+                    return candidate
+                return candidate  # Return even without prd.json — caller will create
+            start = start.parent
+        return None
+
+    # No project_name — walk up to find workspace, then scan projects/
+    up = start
+    for _ in range(6):
+        ralph = up / ".ralph"
+        if ralph.is_dir() and (ralph / "ralph-state.sh").is_file():
+            projects_dir = ralph / "projects"
+            if projects_dir.is_dir():
+                # Try to match cwd path to a project
+                workspace_root = up
+                projects_parent = workspace_root / "projects"
+                try:
+                    rel = start.relative_to(projects_parent)
+                    name = rel.parts[0] if rel.parts else ""
+                    if name:
+                        candidate = projects_dir / name
+                        if candidate.is_dir():
+                            return candidate
+                except ValueError:
+                    pass
+                # Fallback: first project with prd.json
+                for candidate in sorted(projects_dir.iterdir()):
+                    if candidate.is_dir() and (candidate / "prd.json").is_file():
+                        return candidate
+            return None
+        up = up.parent
     return None
 
 
@@ -156,17 +192,22 @@ def get_default_project(workspace: Path) -> str:
 def find_workspace_root(runtime_dir: Path | None = None) -> Path | None:
     """Infer workspace root from runtime dir or cwd.
 
-    If HARNESS_WORKSPACE is set, returns that directly.
+    Workspace root = parent of workspace/.ralph/ (which is RALPH_TEMPLATES_DIR).
+    Runtime dir is workspace/.ralph/projects/<name>/.
     """
     explicit = _env_workspace()
     if explicit is not None:
         return explicit
 
     if runtime_dir:
-        # Runtime dir is usually .ralph/ inside workspace
-        if runtime_dir.name == ".ralph":
-            return runtime_dir.parent
-        return runtime_dir
+        # Runtime dir is workspace/.ralph/projects/<name>/
+        # Walk up: runtime_dir -> projects/ -> .ralph/ -> workspace/
+        if runtime_dir.name and runtime_dir.parent.name == "projects":
+            # workspace/.ralph/projects/<name> -> workspace/
+            maybe_ralph = runtime_dir.parent.parent
+            if maybe_ralph.name == ".ralph":
+                return maybe_ralph.parent
+
     start = Path.cwd()
     for _ in range(6):
         if (start / ".ralph").is_dir() and (start / "IDENTITY.md").is_file():

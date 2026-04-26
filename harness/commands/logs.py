@@ -117,7 +117,9 @@ def handle_logs(args: argparse.Namespace) -> int:
     )
 
     if use_structured:
-        runtime_dir = project / ".ralph" if (project / ".ralph").exists() else templates
+        runtime_dir = templates / "projects" / project.name
+        if not runtime_dir.is_dir():
+            runtime_dir = templates
         log_dir = runtime_dir / "logs"
         return _query_structured_logs(
             log_dir,

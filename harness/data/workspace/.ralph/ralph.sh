@@ -45,21 +45,40 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # --- Directory resolution: single source of truth ---
 # Templates (CLAUDE.md, prompt.md, ralph-state.sh) live in workspace/.ralph/
-# Runtime state (prd.json, progress.txt, session-state.json) lives in project/.ralph/
+# Runtime state (prd.json, progress.txt, session-state.json) lives in workspace/.ralph/projects/<name>/
 source "$SCRIPT_DIR/lib/resolve.sh" || { echo "ERROR: resolve.sh missing"; exit 1; }
 RALPH_TEMPLATES_DIR="$(_ralph_resolve_templates "$SCRIPT_DIR")"
 
-# Step 2: Runtime directory = wherever prd.json lives (project-specific .ralph/)
+# Runtime directory = workspace/.ralph/projects/<project-name>/
 # Respect RALPH_RUNTIME_DIR if already provided by the orchestrator (e.g. harness CLI).
-# Otherwise, if this script was invoked from a project's .ralph/, use that.
-# Fallback to SCRIPT_DIR (single-project layout).
+# Otherwise, derive from PROJECT_DIR (project name = basename of project directory).
+# Fallback: detect single-project layout (prd.json in templates dir) vs multi-project.
 if [ -n "${RALPH_RUNTIME_DIR:-}" ]; then
   : # keep orchestrator-provided value
-elif [ -f "$SCRIPT_DIR/prd.json" ] && [ "$SCRIPT_DIR" != "$RALPH_TEMPLATES_DIR" ]; then
-  RALPH_RUNTIME_DIR="$SCRIPT_DIR"
+elif [ -n "${PROJECT_DIR:-}" ]; then
+  RALPH_RUNTIME_DIR="$RALPH_TEMPLATES_DIR/projects/$(basename "$PROJECT_DIR")"
 else
-  RALPH_RUNTIME_DIR="$SCRIPT_DIR"
+  # Single-project layout: runtime state lives directly in templates dir
+  if [ -f "$RALPH_TEMPLATES_DIR/prd.json" ] || [ -f "$RALPH_TEMPLATES_DIR/session-state.json" ]; then
+    RALPH_RUNTIME_DIR="$RALPH_TEMPLATES_DIR"
+  else
+    # Try to infer project name from tmux session
+    local _session_name=""
+    if [ -n "${TMUX:-}" ]; then
+      _session_name=$(tmux display-message -p "#S" 2>/dev/null || echo "")
+      if [[ "$_session_name" == ralph-* ]]; then
+        _session_name="${_session_name#ralph-}"
+        RALPH_RUNTIME_DIR="$RALPH_TEMPLATES_DIR/projects/$_session_name"
+      fi
+    fi
+    # Final fallback: use templates dir with warning
+    if [ -z "${RALPH_RUNTIME_DIR:-}" ]; then
+      RALPH_RUNTIME_DIR="$RALPH_TEMPLATES_DIR"
+      echo "  [ralph] WARNING: Could not determine RALPH_RUNTIME_DIR. Using $RALPH_TEMPLATES_DIR (single-project mode)." >&2
+    fi
+  fi
 fi
+mkdir -p "$RALPH_RUNTIME_DIR"
 
 export RALPH_TEMPLATES_DIR RALPH_RUNTIME_DIR
 
@@ -101,194 +120,49 @@ _log_event() {
     > /dev/null 2>&1 || true
 }
 
-# --- Pre-flight checks ---
+# --- Pre-flight checks (via Python IPC) ---
 echo "=== Pre-flight checks ==="
 
 # Clean up stale temp files from crashed runs
 rm -f /tmp/ralph-prompt-*.md /tmp/ralph-iter-*.out "$RALPH_RUNTIME_DIR"/*.tmp 2>/dev/null || true
 
-# Detect project directory
-# .ralph can be at projects/.ralph/ (multi-project) or projects/<name>/.ralph/ (single-project)
-# Respect PROJECT_DIR if already provided by the orchestrator (e.g. harness CLI).
-PROJECT_DIR="${PROJECT_DIR:-}"
-RALPH_PARENT="$(dirname "$RALPH_RUNTIME_DIR")"
-
-# Only auto-detect if PROJECT_DIR is not already set
-if [ -z "$PROJECT_DIR" ]; then
-  # Check if parent dir is the project itself (single-project layout)
-  # Check .git/ FIRST — empty projects (scaffolding phase) won't have code yet
-  if [ -d "$RALPH_PARENT/.git" ] || [ -f "$RALPH_PARENT/package.json" ] || [ -d "$RALPH_PARENT/backend" ]; then
-    PROJECT_DIR="$RALPH_PARENT"
-  elif [ -d "$RALPH_PARENT" ]; then
-    # .ralph is at projects/.ralph/, need to find the right project
-    # Strategy 1: Derive from tmux session name (ralph-<project-name>)
-    TMUX_SESSION="${TMUX:-}"
-    if [ -n "$TMUX_SESSION" ]; then
-      # Extract project name from "ralph-<name>" or use env var
-      SESSION_NAME="${TMUX_SESSION##*ralph-}"
-      if [ -n "$SESSION_NAME" ] && [ "$SESSION_NAME" != "$TMUX_SESSION" ]; then
-        CANDIDATE="$RALPH_PARENT/$SESSION_NAME"
-        if [ -d "$CANDIDATE/.git" ] || [ -f "$CANDIDATE/package.json" ] || [ -d "$CANDIDATE/backend" ] || [ -d "$CANDIDATE/frontend" ]; then
-          PROJECT_DIR="$CANDIDATE"
-        fi
-      fi
-    fi
-    # Strategy 2: Fall back to scanning subdirectories (with nullglob safety)
-    if [ -z "$PROJECT_DIR" ]; then
-      shopt -s nullglob 2>/dev/null || true
-      for candidate in "$RALPH_PARENT"/*/; do
-        if [ -d "$candidate/.git" ] || [ -f "$candidate/package.json" ] || [ -d "$candidate/backend" ] || [ -d "$candidate/frontend" ]; then
-          PROJECT_DIR="$candidate"
-          break
-        fi
-      done
-      shopt -u nullglob 2>/dev/null || true
-    fi
-  fi
-fi
-
-if [ -z "$PROJECT_DIR" ]; then
-  echo "WARNING: Could not detect project directory. Ralph will work from $RALPH_RUNTIME_DIR"
-  echo "  Fix: Ensure project directory exists as sibling of .ralph/"
-else
-  echo "  Project directory: $PROJECT_DIR"
-  # Verify project has node_modules (dependencies installed)
-  if [ -d "$PROJECT_DIR/backend" ] && [ ! -d "$PROJECT_DIR/backend/node_modules" ]; then
-    if [ "${RALPH_AUTO_INSTALL:-}" = "1" ]; then
-      echo "  Backend node_modules missing — running npm install..."
-      cd "$PROJECT_DIR/backend" && npm install 2>&1 | tail -5
-      echo "  Backend install done"
-    else
-      echo "  WARNING: Backend node_modules missing. Set RALPH_AUTO_INSTALL=1 to auto-install."
-    fi
-  fi
-  if [ -d "$PROJECT_DIR/frontend" ] && [ ! -d "$PROJECT_DIR/frontend/node_modules" ]; then
-    if [ "${RALPH_AUTO_INSTALL:-}" = "1" ]; then
-      echo "  Frontend node_modules missing — running npm install..."
-      cd "$PROJECT_DIR/frontend" && npm install 2>&1 | tail -5
-      echo "  Frontend install done"
-    else
-      echo "  WARNING: Frontend node_modules missing. Set RALPH_AUTO_INSTALL=1 to auto-install."
-    fi
-  fi
-fi
-
-# Export PROJECT_DIR so Claude Code knows where to work
-export PROJECT_DIR
-
-# Ensure .gitignore exists and excludes .ralph/ (prevents runtime state from being committed)
-if [ -d "$PROJECT_DIR/.git" ]; then
-  if [ -f "$PROJECT_DIR/.gitignore" ]; then
-    grep -qE '^\.?ralph/?$|^\.?ralph/\*$' "$PROJECT_DIR/.gitignore" 2>/dev/null || {
-      echo ".ralph/" >> "$PROJECT_DIR/.gitignore"
-      echo "  Added .ralph/ to .gitignore"
-    }
-  else
-    echo ".ralph/" > "$PROJECT_DIR/.gitignore"
-    echo "  Created .gitignore with .ralph/ exclusion"
-  fi
-fi
-
-# Export workspace root so Ralph agent can resolve absolute paths to skill scripts
-WORKSPACE_ROOT="$(dirname "$(dirname "$RALPH_RUNTIME_DIR")")"
-export WORKSPACE_ROOT
-
-# --- Pre-flight checks (continued) ---
-
-# Check disk space (need at least 500MB free)
-DISK_FREE=$(df -m "$RALPH_RUNTIME_DIR" | awk 'NR==2 {print $4}')
-if [ "$DISK_FREE" -lt 500 ] 2>/dev/null; then
-  echo "FAIL: Only ${DISK_FREE}MB disk free. Need at least 500MB."
-  exit 1
-fi
-echo "  Disk space: ${DISK_FREE}MB free — OK"
-_log_event "INFO" "system" "resource_check" "{\"disk_free_mb\":$DISK_FREE,\"mem_free_mb\":\"${MEM_FREE_MB}\"}"
-
-# Check memory (need at least 500MB free)
-if command -v vm_stat &>/dev/null; then
-  # macOS: page size varies by architecture (Intel=4KB, Apple Silicon=16KB)
-  MEM_PAGE_SIZE=$(vm_stat | head -1 | sed 's/.*page size of \([0-9]*\) bytes.*/\1/')
-  MEM_FREE_PAGES=$(vm_stat | awk '/Pages free:/ {print $3}' | tr -d '.')
-  # Also count purgeable, speculative, and inactive pages (available on demand on macOS)
-  MEM_PURGEABLE=$(vm_stat | awk '/Pages purgeable:/ {print $3}' | tr -d '.' || echo 0)
-  MEM_SPECULATIVE=$(vm_stat | awk '/Pages speculative:/ {print $3}' | tr -d '.' || echo 0)
-  MEM_INACTIVE=$(vm_stat | awk '/Pages inactive:/ {print $3}' | tr -d '.' || echo 0)
-  MEM_FREE_MB=$(( (MEM_FREE_PAGES + MEM_PURGEABLE + MEM_SPECULATIVE + MEM_INACTIVE) * MEM_PAGE_SIZE / 1024 / 1024 ))
-else
-  MEM_FREE_MB=$(free -m 2>/dev/null | awk '/^Mem:/ {print $7}' || echo "unknown")
-fi
-
-# Memory thresholds
-MEM_WARN_THRESHOLD=500    # Warning below 500MB
-MEM_FAIL_THRESHOLD=100    # Fatal below 100MB
-
-if [ "$MEM_FREE_MB" != "unknown" ] && [ "$MEM_FREE_MB" -lt "$MEM_FAIL_THRESHOLD" ] 2>/dev/null; then
-  echo "FAIL: Only ${MEM_FREE_MB}MB memory free. Need at least ${MEM_FAIL_THRESHOLD}MB."
-  echo "  Close other applications or increase system memory before running Ralph."
-  exit 1
-fi
-if [ "$MEM_FREE_MB" != "unknown" ] && [ "$MEM_FREE_MB" -lt "$MEM_WARN_THRESHOLD" ] 2>/dev/null; then
-  echo "WARNING: Only ${MEM_FREE_MB}MB memory free (below ${MEM_WARN_THRESHOLD}MB threshold)."
-  echo "  Claude Code may be slow or get OOM-killed. Consider closing other apps."
-else
-  echo "  Memory free: ${MEM_FREE_MB}MB — OK"
-fi
-_log_event "INFO" "system" "resource_check" "{\"disk_free_mb\":$DISK_FREE,\"mem_free_mb\":\"${MEM_FREE_MB}\"}"
-
-# Verify prd.json exists and is valid JSON
-# CRITICAL: Check manifest FIRST — if multi-phase mode, delegate to ralph-phases.sh
-# even if a stale prd.json exists from a previous phase.
+# Multi-phase manifest check happens BEFORE preflight (preflight_run validates prd.json
+# but we must intercept manifest mode to delegate to ralph-phases.sh first).
 if [ -n "$MANIFEST_FILE" ] && [ -f "$MANIFEST_FILE" ]; then
-  # Multi-phase mode: delegate to ralph-phases.sh
   echo "  Multi-phase mode detected: $MANIFEST_FILE"
-  # NOTE: Do NOT export MANIFEST_FILE — passing as --manifest arg is sufficient.
-  # Exporting it would cause nested ralph.sh invocations to re-enter multi-phase mode.
   exec bash "$RALPH_TEMPLATES_DIR/ralph-phases.sh" --manifest "$MANIFEST_FILE" --tool "$TOOL" "$MAX_ITERATIONS"
   exit $?
-elif [ -f "$PRD_FILE" ]; then
-  if ! jq empty "$PRD_FILE" 2>/dev/null; then
-    echo "FAIL: prd.json is not valid JSON"
-    exit 1
-  fi
-else
-  echo "FAIL: prd.json not found in $RALPH_RUNTIME_DIR"
+fi
+
+# Single Python call replaces: disk check, memory check, prd validation,
+# project dir detection, node_modules, .gitignore, prd_order, auto-populate
+PREFLIGHT_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" preflight_run "$RALPH_RUNTIME_DIR" \
+  --input "{\"templates_dir\":\"$RALPH_TEMPLATES_DIR\",\"project_dir\":\"${PROJECT_DIR:-}\",\"manifest_file\":\"${MANIFEST_FILE:-}\",\"ralph_auto_install\":${RALPH_AUTO_INSTALL:-0}}" 2>/dev/null || echo '{"ok":false,"checks":[{"name":"preflight","status":"fail","detail":"preflight_run IPC failed"}]}')
+
+PREFLIGHT_OK=$(echo "$PREFLIGHT_RESULT" | jq -r '.ok // false')
+if [ "$PREFLIGHT_OK" != "true" ]; then
+  echo "$PREFLIGHT_RESULT" | jq -r '.checks[] | select(.status == "fail") | "FAIL: \(.name) — \(.detail)"'
   exit 1
 fi
 
-# Auto-populate empty descriptions from acceptance criteria (safety net)
-STORIES_WITHOUT_DESC=$(jq '[.userStories[] | select(.description == "" or .description == null)] | length' "$PRD_FILE" 2>/dev/null || echo "0")
-if [ "$STORIES_WITHOUT_DESC" -gt 0 ] 2>/dev/null; then
-  echo "  [auto-fix] $STORIES_WITHOUT_DESC stories have empty descriptions — populating from acceptance criteria"
-  (
-    _flock_x 200
-    TMP_PRD="${PRD_FILE}.tmp"
-    jq '
-      .userStories |= map(
-        if (.description == "" or .description == null) and (.acceptanceCriteria | length > 0) then
-          .description = "Acceptance criteria:\n" + (.acceptanceCriteria | map("  - " + .) | join("\n"))
-        else . end
-      )
-    ' "$PRD_FILE" > "$TMP_PRD" && mv "$TMP_PRD" "$PRD_FILE"
-  ) 200>"${PRD_FILE}.lock"
-fi
+# Report all check results (pass + warn)
+echo "$PREFLIGHT_RESULT" | jq -r '.checks[] | "  \(.name): \(.status) — \(.detail)"'
 
-# Count pending stories
+# Export resolved project dir from preflight
+PROJECT_DIR=$(echo "$PREFLIGHT_RESULT" | jq -r '.project_dir // ""')
+export PROJECT_DIR
+
+# Export workspace root so Ralph agent can resolve absolute paths to skill scripts
+# RALPH_TEMPLATES_DIR = workspace/.ralph/; its parent IS the workspace root
+WORKSPACE_ROOT="$(dirname "$RALPH_TEMPLATES_DIR")"
+export WORKSPACE_ROOT
+
+# Report story counts
 TOTAL_STORIES=$(jq '.userStories | length' "$PRD_FILE" 2>/dev/null || echo "0")
 PENDING_STORIES=$(jq '[.userStories[] | select(.passes == false)] | length' "$PRD_FILE" 2>/dev/null || echo "0")
 COMPLETED_STORIES=$((TOTAL_STORIES - PENDING_STORIES))
 echo "  Stories: $COMPLETED_STORIES/$TOTAL_STORIES completed, $PENDING_STORIES pending"
 echo ""
-
-# --- Workflow guard: validate PRD story order at startup ---
-PRD_VALIDATION=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" workflow_validate_prd "$PRD_FILE" 2>/dev/null || echo '{"ok":true}')
-PRD_OK=$(echo "$PRD_VALIDATION" | jq -r '.ok // true')
-if [ "$PRD_OK" != "true" ]; then
-  PRD_VIOLATION=$(echo "$PRD_VALIDATION" | jq -r '.violation // "Unknown PRD violation"')
-  echo "CRITICAL: PRD story order violation detected at startup"
-  echo "  → $PRD_VIOLATION"
-  _log_event "CRITICAL" "ralph" "prd_order_violation_startup" "{\"violation\":\"$PRD_VIOLATION\"}"
-  exit 1
-fi
 
 # --- Session state initialization ---
 
@@ -376,30 +250,26 @@ if [ -f "$STATE_FILE" ] && [ -f "$RECOVERY_FILE" ]; then
   fi
 fi
 
-# --- Post-recovery progress verification ---
-# If starting from a recovering session, check if the last story kept failing
+# --- Post-recovery progress verification (via Python IPC) ---
 if [ -f "$STATE_FILE" ]; then
+  POST_RECOVERY=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" iteration_check_post_recovery "$STATE_FILE" \
+    --input "{\"prd_file\":\"$PRD_FILE\",\"max_failures\":4}" 2>/dev/null || echo '{"should_skip":false}')
+  if echo "$POST_RECOVERY" | jq -e '.should_skip' > /dev/null 2>&1; then
+    RECOVERY_STORY=$(echo "$POST_RECOVERY" | jq -r '.story_id // ""')
+    RECOVERY_FAILURES=$(echo "$POST_RECOVERY" | jq -r '.failure_count // 0')
+    echo "[post-recovery] Story $RECOVERY_STORY has $RECOVERY_FAILURES failures — forcing skip"
+    (
+      _flock_x 200
+      TMP_SKIP="${PRD_FILE}.tmp"
+      jq --arg sid "$RECOVERY_STORY" '
+        .userStories |= map(if .id == $sid then . + {skipped: true, skipReason: "Post-recovery: too many failures", passes: true} else . end)
+      ' "$PRD_FILE" > "$TMP_SKIP" 2>/dev/null && mv "$TMP_SKIP" "$PRD_FILE"
+    ) 200>"${PRD_FILE}.lock"
+    echo "[post-recovery] Story $RECOVERY_STORY marked as skipped in prd.json"
+  fi
+  # Reset state to running so we don't re-enter recovery checks next restart
   PREV_STATUS=$(jq -r '.session.status // ""' "$STATE_FILE" 2>/dev/null || echo "")
   if [ "$PREV_STATUS" = "recovering" ]; then
-    echo "[post-recovery] Verifying recovery effectiveness..."
-    PREV_STORY=$(jq -r '.currentStory.id // ""' "$STATE_FILE" 2>/dev/null || echo "")
-    FAILURE_COUNT=$(jq --arg sid "$PREV_STORY" \
-      '[.failureHistory[] | select(.storyId == $sid)] | length' "$STATE_FILE" 2>/dev/null || echo "0")
-
-    if [ -n "$PREV_STORY" ] && [ "$PREV_STORY" != "" ] && [ "$FAILURE_COUNT" -ge 4 ]; then
-      echo "[post-recovery] Story $PREV_STORY has $FAILURE_COUNT failures — forcing skip"
-      (
-        _flock_x 200
-        TMP_SKIP="${PRD_FILE}.tmp"
-        jq --arg sid "$PREV_STORY" '
-          .userStories |= map(if .id == $sid then . + {skipped: true, skipReason: "Post-recovery: too many failures", passes: true} else . end)
-        ' "$PRD_FILE" > "$TMP_SKIP" 2>/dev/null && mv "$TMP_SKIP" "$PRD_FILE"
-      ) 200>"${PRD_FILE}.lock"
-      echo "[post-recovery] Story $PREV_STORY marked as skipped in prd.json"
-    else
-      echo "[post-recovery] Recovery looks viable (failures: $FAILURE_COUNT) — continuing"
-    fi
-    # Reset state to running so we don't re-enter recovery checks next restart
     STATE_TMP="${STATE_FILE}.tmp"
     (
       _flock_x 200
@@ -418,26 +288,17 @@ if [ -f "$HEARTBEAT_FILE" ]; then
   fi
 fi
 
-# Archive previous run if branch changed
+# Archive previous run if branch changed (via Python IPC)
 if [ -f "$PRD_FILE" ] && [ -f "$LAST_BRANCH_FILE" ]; then
-  CURRENT_BRANCH=$(jq -r '.branchName // empty' "$PRD_FILE" 2>/dev/null || echo "")
-  LAST_BRANCH=$(cat "$LAST_BRANCH_FILE" 2>/dev/null || echo "")
-
-  if [ -n "$CURRENT_BRANCH" ] && [ -n "$LAST_BRANCH" ] && [ "$CURRENT_BRANCH" != "$LAST_BRANCH" ]; then
-    # Archive the previous run
-    DATE=$(date +%Y-%m-%d)
-    # Strip branch prefix for archive folder name
-    FOLDER_NAME=$(echo "$LAST_BRANCH" | sed 's|^feat/[0-9]*-||; s|^ralph/||; s|^agent/||')
-    ARCHIVE_FOLDER="$ARCHIVE_DIR/$DATE/$FOLDER_NAME"
-
-    echo "Archiving previous run: $LAST_BRANCH"
-    _log_event "INFO" "ralph" "archive_created" "{\"archive_folder\":\"$ARCHIVE_FOLDER\",\"reason\":\"branch_change\",\"from_branch\":\"$LAST_BRANCH\",\"to_branch\":\"$CURRENT_BRANCH\"}"
-    mkdir -p "$ARCHIVE_FOLDER"
-    [ -f "$PRD_FILE" ] && mv "$PRD_FILE" "$ARCHIVE_FOLDER/"
-    [ -f "$PROGRESS_FILE" ] && mv "$PROGRESS_FILE" "$ARCHIVE_FOLDER/"
-    [ -f "$LAST_BRANCH_FILE" ] && mv "$LAST_BRANCH_FILE" "$ARCHIVE_FOLDER/"
+  ARCHIVE_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" git_archive_branch_change /dev/null \
+    --input "{\"prd_file\":\"$PRD_FILE\",\"last_branch_file\":\"$LAST_BRANCH_FILE\",\"archive_dir\":\"$ARCHIVE_DIR\"}" 2>/dev/null || echo '{"archived":false}')
+  if echo "$ARCHIVE_RESULT" | jq -e '.archived' > /dev/null 2>&1; then
+    OLD_BRANCH=$(echo "$ARCHIVE_RESULT" | jq -r '.old_branch // ""')
+    NEW_BRANCH=$(echo "$ARCHIVE_RESULT" | jq -r '.new_branch // ""')
+    ARCHIVE_FOLDER=$(echo "$ARCHIVE_RESULT" | jq -r '.archive_folder // ""')
+    echo "Archiving previous run: $OLD_BRANCH"
+    _log_event "INFO" "ralph" "archive_created" "{\"archive_folder\":\"$ARCHIVE_FOLDER\",\"reason\":\"branch_change\",\"from_branch\":\"$OLD_BRANCH\",\"to_branch\":\"$NEW_BRANCH\"}"
     echo "   Archived to: $ARCHIVE_FOLDER"
-
     # Reset progress file for new run
     echo "# Ralph Progress Log" > "$PROGRESS_FILE"
     echo "Started: $(date)" >> "$PROGRESS_FILE"
@@ -490,75 +351,64 @@ else
 fi
 
 # Timeout configuration (seconds)
-# Per-story timeout is read from prd.json each iteration (default below).
-# US-FINAL always gets LONG_TIMEOUT. Complex stories can set .timeout field.
 DEFAULT_TIMEOUT=900      # 15 minutes for normal stories
 LONG_TIMEOUT=1200        # 20 minutes for US-FINAL
 CURRENT_TIMEOUT=$DEFAULT_TIMEOUT
 
-CONSECUTIVE_TIMEOUTS=0
+# Counter state passed as JSON through iterations (Python IPC reads/writes this)
+COUNTERS_JSON='{"consecutive_timeouts":0,"consecutive_idle":0,"consecutive_no_changes":0,"consecutive_identical_error":0,"pause_cycles":0}'
 MAX_CONSECUTIVE_TIMEOUTS=3
-CONSECUTIVE_IDLE=0         # Track iterations that completed too quickly (<60s)
-MAX_CONSECUTIVE_IDLE=3     # 3 quick iterations = agent is spinning
-CONSECUTIVE_NO_CHANGES=0   # Track iterations with zero git changes
-MAX_CONSECUTIVE_NO_CHANGES=5  # 5 zero-change iterations = confirmed empty run
-CONSECUTIVE_IDENTICAL_ERROR=0   # Track iterations crashing with the same error signature
-MAX_CONSECUTIVE_IDENTICAL_ERROR=3  # 3 identical crashes = confirmed death-loop, halt
-PAUSE_CYCLES=0             # Track consecutive 30s pause-and-recheck loops on memory pressure
-MAX_PAUSE_CYCLES=10        # 10 × 30s = 5min of sustained pressure → halt with fallback hint
+MAX_CONSECUTIVE_IDLE=3
+MAX_CONSECUTIVE_NO_CHANGES=5
+MAX_CONSECUTIVE_IDENTICAL_ERROR=3
+MAX_PAUSE_CYCLES=10
 LAST_COMMIT_HASH="$RALPH_RUNTIME_DIR/.last-commit-hash"
 LAST_ERROR_HASH_FILE="$RALPH_RUNTIME_DIR/.last-error-hash"
 
 for i in $(seq 1 $MAX_ITERATIONS); do
-  # --- Check for pause marker (memory pressure) ---
-  # Auto-resume when free memory recovers above 300MB (100MB hysteresis above the 200MB pause line)
-  # to avoid flapping. Halt after MAX_PAUSE_CYCLES of sustained pressure so we never hang forever.
-  if [ -f "$RALPH_RUNTIME_DIR/.pause" ]; then
-    PAUSE_REASON=$(cat "$RALPH_RUNTIME_DIR/.pause" 2>/dev/null || echo "unknown")
-    PAUSE_MEM_MB=$(_get_free_memory_mb)
-    if [ "$PAUSE_MEM_MB" -ge 300 ] 2>/dev/null; then
-      echo ""
-      echo "RESUMED: memory recovered to ${PAUSE_MEM_MB}MB free (was: $PAUSE_REASON) — clearing .pause"
-      _log_event "INFO" "ralph" "iteration_resumed" "{\"free_mb\":$PAUSE_MEM_MB,\"prior_reason\":\"$PAUSE_REASON\",\"pause_cycles\":$PAUSE_CYCLES}"
-      rm -f "$RALPH_RUNTIME_DIR/.pause"
-      PAUSE_CYCLES=0
-      # fall through to the normal iteration body
-    else
-      PAUSE_CYCLES=$((PAUSE_CYCLES + 1))
-      echo ""
-      echo "PAUSED ($PAUSE_CYCLES/$MAX_PAUSE_CYCLES): $PAUSE_REASON (currently ${PAUSE_MEM_MB}MB free)"
-      echo "  Close other applications, or remove $RALPH_RUNTIME_DIR/.pause manually to resume"
-      _log_event "WARN" "ralph" "iteration_paused" "{\"reason\":\"$PAUSE_REASON\",\"iteration\":$i,\"pause_cycles\":$PAUSE_CYCLES,\"free_mb\":$PAUSE_MEM_MB}"
+  # --- Pause/resume check (via Python IPC) ---
+  _PAUSE_MEM_MB=$(_get_free_memory_mb)
+  _PAUSE_CYCLES=$(echo "$COUNTERS_JSON" | jq -r '.pause_cycles // 0')
+  PAUSE_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" iteration_check_pause "$RALPH_RUNTIME_DIR" \
+    --input "{\"free_mb\":$_PAUSE_MEM_MB,\"pause_cycles\":$_PAUSE_CYCLES,\"max_pause_cycles\":$MAX_PAUSE_CYCLES,\"resume_threshold_mb\":300}" 2>/dev/null || echo '{"should_pause":false,"should_halt":false}')
+  _SHOULD_PAUSE=$(echo "$PAUSE_RESULT" | jq -r '.should_pause // false')
+  _SHOULD_HALT=$(echo "$PAUSE_RESULT" | jq -r '.should_halt // false')
+  _NEW_PAUSE_CYCLES=$(echo "$PAUSE_RESULT" | jq -r '.pause_cycles // 0')
+  COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq --argjson pc "$_NEW_PAUSE_CYCLES" '.pause_cycles = $pc')
 
-      if [ "$PAUSE_CYCLES" -ge "$MAX_PAUSE_CYCLES" ]; then
-        echo ""
-        echo "CRITICAL: $PAUSE_CYCLES consecutive pauses ($((PAUSE_CYCLES * 30))s of memory pressure) — halting"
-        echo "  Recommendations:"
-        echo "    1. Close other Claude/Amp processes:  pgrep -f claude  ;  pgrep -f amp"
-        echo "    2. Free memory or close memory-heavy apps"
-        echo "    3. Reduce MAX_ITERATIONS or split the PRD into smaller phases"
-        _log_event "CRITICAL" "ralph" "memory_starvation" "{\"pause_cycles\":$PAUSE_CYCLES,\"max\":$MAX_PAUSE_CYCLES,\"iteration\":$i,\"free_mb\":$PAUSE_MEM_MB}"
-        state_mark_session_status "$STATE_FILE" "stopped_memory_starvation"
-        rm -f "$HEARTBEAT_FILE"
-        exit 1
-      fi
-
-      sleep 30
-      continue
-    fi
+  if [ "$_SHOULD_HALT" = "true" ]; then
+    echo ""
+    echo "CRITICAL: $_NEW_PAUSE_CYCLES consecutive pauses ($((_NEW_PAUSE_CYCLES * 30))s of memory pressure) — halting"
+    echo "  Recommendations:"
+    echo "    1. Close other Claude/Amp processes:  pgrep -f claude  ;  pgrep -f amp"
+    echo "    2. Free memory or close memory-heavy apps"
+    echo "    3. Reduce MAX_ITERATIONS or split the PRD into smaller phases"
+    _log_event "CRITICAL" "ralph" "memory_starvation" "{\"pause_cycles\":$_NEW_PAUSE_CYCLES,\"max\":$MAX_PAUSE_CYCLES,\"iteration\":$i,\"free_mb\":$_PAUSE_MEM_MB}"
+    state_mark_session_status "$STATE_FILE" "stopped_memory_starvation"
+    rm -f "$HEARTBEAT_FILE"
+    exit 1
   fi
 
-  # --- Runtime resource checks ---
-  MEM_FREE_MB=$(_get_free_memory_mb)
-  # Skip pause-spiral on hosts where vm_stat is unavailable (returns 0); only pause when we have a real measurement.
-  if [ "$MEM_FREE_MB" -gt 0 ] 2>/dev/null && [ "$MEM_FREE_MB" -lt 200 ] 2>/dev/null; then
+  if [ "$_SHOULD_PAUSE" = "true" ]; then
+    PAUSE_REASON=$(echo "$PAUSE_RESULT" | jq -r '.reason // "unknown"')
+    # Create .pause marker if not already present
+    [ ! -f "$RALPH_RUNTIME_DIR/.pause" ] && echo "$PAUSE_REASON" > "$RALPH_RUNTIME_DIR/.pause"
     echo ""
-    echo "WARNING: Only ${MEM_FREE_MB}MB memory free (below 200MB threshold)."
-    echo "  Pausing iteration to prevent OOM. Will auto-resume when free memory exceeds 300MB."
-    echo "memory_pressure — system memory critically low (${MEM_FREE_MB}MB free)" > "$RALPH_RUNTIME_DIR/.pause"
-    _log_event "WARN" "ralph" "iteration_paused" "{\"reason\":\"memory_pressure\",\"free_mb\":$MEM_FREE_MB}"
+    echo "PAUSED ($_NEW_PAUSE_CYCLES/$MAX_PAUSE_CYCLES): $PAUSE_REASON (currently ${_PAUSE_MEM_MB}MB free)"
+    echo "  Close other applications, or remove $RALPH_RUNTIME_DIR/.pause manually to resume"
+    _log_event "WARN" "ralph" "iteration_paused" "{\"reason\":\"$PAUSE_REASON\",\"iteration\":$i,\"pause_cycles\":$_NEW_PAUSE_CYCLES,\"free_mb\":$_PAUSE_MEM_MB}"
     sleep 30
     continue
+  fi
+
+  # If .pause was present but Python says no pause needed, clear it (memory recovered)
+  if [ -f "$RALPH_RUNTIME_DIR/.pause" ]; then
+    PAUSE_REASON=$(cat "$RALPH_RUNTIME_DIR/.pause" 2>/dev/null || echo "unknown")
+    echo ""
+    echo "RESUMED: memory recovered to ${_PAUSE_MEM_MB}MB free (was: $PAUSE_REASON) — clearing .pause"
+    _log_event "INFO" "ralph" "iteration_resumed" "{\"free_mb\":$_PAUSE_MEM_MB,\"prior_reason\":\"$PAUSE_REASON\",\"pause_cycles\":$_PAUSE_CYCLES}"
+    rm -f "$RALPH_RUNTIME_DIR/.pause"
+    COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.pause_cycles = 0')
   fi
 
   # Detect concurrent claude processes (warn if ≥3)
@@ -579,28 +429,16 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   ITERATION_STORY_TITLE="$CURRENT_STORY_TITLE"
 
   # Capture currently completed stories before iteration (for detecting newly completed ones)
-  BEFORE_STORY_COMPLETED_IDS=$(jq -r '.userStories[] | select(.passes == true) | .id' "$PRD_FILE" 2>/dev/null | tr '\n' ' ')
+  BEFORE_STORY_COMPLETED_JSON=$(jq -c '[.userStories[] | select(.passes == true) | .id]' "$PRD_FILE" 2>/dev/null || echo '[]')
 
-  # --- Per-story timeout: read from prd.json or use default ---
-  CURRENT_TIMEOUT=$DEFAULT_TIMEOUT
-  if [ -n "$CURRENT_STORY_ID" ] && [ -f "$PRD_FILE" ]; then
-    STORY_TIMEOUT_VAL=$(jq -r --arg sid "$CURRENT_STORY_ID" '.userStories[] | select(.id == $sid) | (.timeout // 0)' "$PRD_FILE" 2>/dev/null || echo "0")
-    if [ -n "$STORY_TIMEOUT_VAL" ] && [ "$STORY_TIMEOUT_VAL" -gt 0 ] 2>/dev/null; then
-      CURRENT_TIMEOUT=$STORY_TIMEOUT_VAL
-    fi
-  fi
-  # Auto-detect scaffold/init stories and extend default timeout
-  if [ "$CURRENT_TIMEOUT" -le 900 ] && [ -n "$CURRENT_STORY_TITLE" ]; then
-    if echo "$CURRENT_STORY_TITLE" | grep -qiE "初始化|init|scaffold|骨架|npm install|migrate|migration|prisma|nestjs|vue|vite|webpack|esbuild|eslint|prettier"; then
-      CURRENT_TIMEOUT=1800
-      echo "[ralph] Detected scaffold/init story — timeout extended to ${CURRENT_TIMEOUT}s"
-      _log_event "INFO" "ralph" "timeout_auto_extended" "{\"story_id\":\"$CURRENT_STORY_ID\",\"reason\":\"scaffold_detected\",\"timeout\":$CURRENT_TIMEOUT}"
-    fi
-  fi
-
-  # US-FINAL always gets extended timeout
-  if [ -n "$CURRENT_STORY_ID" ] && echo "$CURRENT_STORY_ID" | grep -qE '^US-FINAL'; then
-    CURRENT_TIMEOUT=$LONG_TIMEOUT
+  # --- Per-story timeout (via Python IPC) ---
+  TIMEOUT_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" iteration_resolve_timeout "$PRD_FILE" \
+    --input "{\"story_id\":\"$CURRENT_STORY_ID\",\"story_title\":\"$CURRENT_STORY_TITLE\",\"default_timeout\":$DEFAULT_TIMEOUT,\"long_timeout\":$LONG_TIMEOUT}" 2>/dev/null || echo "{\"timeout_seconds\":$DEFAULT_TIMEOUT,\"reason\":\"default\"}")
+  CURRENT_TIMEOUT=$(echo "$TIMEOUT_RESULT" | jq -r '.timeout_seconds // 900')
+  TIMEOUT_REASON=$(echo "$TIMEOUT_RESULT" | jq -r '.reason // "default"')
+  if [ "$TIMEOUT_REASON" != "default" ]; then
+    echo "[ralph] Timeout resolved: ${CURRENT_TIMEOUT}s (reason: $TIMEOUT_REASON)"
+    _log_event "INFO" "ralph" "timeout_resolved" "{\"story_id\":\"$CURRENT_STORY_ID\",\"reason\":\"$TIMEOUT_REASON\",\"timeout\":$CURRENT_TIMEOUT}"
   fi
 
   # --- Workflow guard: verify we are on the correct story ---
@@ -719,9 +557,9 @@ for i in $(seq 1 $MAX_ITERATIONS); do
 
   # Case 4: Success (exit code 0, no COMPLETE signal)
   if [ "$EXIT_CODE" -eq 0 ]; then
-    # Reset counters on successful iteration
-    CONSECUTIVE_TIMEOUTS=0
-    CONSECUTIVE_IDENTICAL_ERROR=0
+    # Reset counters on successful iteration (via Python IPC)
+    COUNTERS_JSON=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" iteration_update_counter_success /dev/null \
+      --input "{\"counters\":$COUNTERS_JSON}" 2>/dev/null || echo "$COUNTERS_JSON")
     rm -f "$LAST_ERROR_HASH_FILE"
   fi
 
@@ -793,14 +631,14 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     '{project_dir: $project_dir, iteration: $iteration, story_id: $story_id, story_title: $story_title, exit_code: $exit_code, duration_seconds: $duration_seconds}' \
   | python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" append_context "$RALPH_RUNTIME_DIR" --input - > /dev/null 2>&1 || true
 
-  # --- Auto-commit newly completed stories (any exit code) ---
+  # --- Auto-commit newly completed stories (via Python IPC) ---
   if [ -f "$PRD_FILE" ] && [ -d "$PROJECT_DIR/.git" ]; then
-    AFTER_STORY_COMPLETED_IDS=$(jq -r '.userStories[] | select(.passes == true) | .id' "$PRD_FILE" 2>/dev/null | tr '\n' ' ')
+    COMPLETION_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" iteration_detect_completions "$PRD_FILE" \
+      --input "{\"before_completed_ids\":$BEFORE_STORY_COMPLETED_JSON}" 2>/dev/null || echo '{"has_new_completions":false,"newly_completed":[]}')
 
-    for sid in $AFTER_STORY_COMPLETED_IDS; do
-      # Check if this story was already completed before the iteration
-      if ! echo " $BEFORE_STORY_COMPLETED_IDS " | grep -q " $sid "; then
-        # Newly completed story — record in session state
+    if echo "$COMPLETION_RESULT" | jq -e '.has_new_completions' > /dev/null 2>&1; then
+      NEWLY_COMPLETED=$(echo "$COMPLETION_RESULT" | jq -r '.newly_completed[]')
+      for sid in $NEWLY_COMPLETED; do
         title=$(jq -r --arg sid "$sid" '.userStories[] | select(.id == $sid) | .title' "$PRD_FILE" 2>/dev/null || echo "$sid")
 
         echo "  [git] Story $sid ($title) completed — recording and committing"
@@ -808,12 +646,12 @@ for i in $(seq 1 $MAX_ITERATIONS); do
 
         state_record_story_complete "$STATE_FILE" "$sid" "$EXIT_CODE" "$ITERATION_DURATION"
 
-        cd "$PROJECT_DIR" 2>/dev/null || true
-        changed_files=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')
-        if [ "$changed_files" -gt 0 ]; then
-          git add -A 2>/dev/null
-          git commit -m "feat(${sid}): ${title}" 2>/dev/null || true
-          _log_event "INFO" "ralph" "story_committed" "{\"story_id\":\"$sid\",\"files_changed\":$changed_files}"
+        # Auto-commit via Python IPC
+        COMMIT_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" git_auto_commit /dev/null \
+          --input "{\"project_dir\":\"$PROJECT_DIR\",\"story_id\":\"$sid\",\"story_title\":\"$title\"}" 2>/dev/null || echo '{"committed":false}')
+        if echo "$COMMIT_RESULT" | jq -e '.committed' > /dev/null 2>&1; then
+          FILES_CHANGED=$(echo "$COMMIT_RESULT" | jq -r '.files_changed // 0')
+          _log_event "INFO" "ralph" "story_committed" "{\"story_id\":\"$sid\",\"files_changed\":$FILES_CHANGED}"
 
           # --- Post-commit wiki health check (via .ralph/wiki-lint.sh) ---
           if [ -n "$WORKSPACE_ROOT" ] && [ -f "$RALPH_TEMPLATES_DIR/wiki-lint.sh" ]; then
@@ -833,8 +671,8 @@ for i in $(seq 1 $MAX_ITERATIONS); do
           echo "  [git] Story $sid completed but no code changes detected"
           _log_event "WARN" "ralph" "story_complete_no_changes" "{\"story_id\":\"$sid\"}"
         fi
-      fi
-    done
+      done
+    fi
   fi
 
   # --- Git diff verification: did this iteration produce real changes? ---
@@ -859,19 +697,12 @@ _log_event "WARN" "ralph" "max_iterations_reached" "{\"max_iterations\":$MAX_ITE
 
 # Archive the incomplete run so artifacts aren't lost (skip in multi-phase mode)
 if [ -z "$MANIFEST_FILE" ] && [ -f "$PRD_FILE" ]; then
-  CURRENT_BRANCH=$(jq -r '.branchName // empty' "$PRD_FILE" 2>/dev/null || echo "")
-  if [ -n "$CURRENT_BRANCH" ]; then
-    DATE=$(date +%Y-%m-%d)
-    FOLDER_NAME=$(echo "$CURRENT_BRANCH" | sed 's|^feat/[0-9]*-||; s|^ralph/||')
-    ARCHIVE_FOLDER="$ARCHIVE_DIR/$DATE/$FOLDER_NAME"
-    if [ ! -f "$ARCHIVE_FOLDER/prd.json" ]; then
-      echo "Archiving incomplete run to: $ARCHIVE_FOLDER"
-      _log_event "INFO" "ralph" "archive_created" "{\"archive_folder\":\"$ARCHIVE_FOLDER\",\"reason\":\"max_iterations\"}"
-      mkdir -p "$ARCHIVE_FOLDER"
-      mv "$PRD_FILE" "$ARCHIVE_FOLDER/"
-      [ -f "$PROGRESS_FILE" ] && mv "$PROGRESS_FILE" "$ARCHIVE_FOLDER/"
-      [ -f "$LAST_BRANCH_FILE" ] && mv "$LAST_BRANCH_FILE" "$ARCHIVE_FOLDER/"
-    fi
+  ARCHIVE_END_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" git_archive_session /dev/null \
+    --input "{\"prd_file\":\"$PRD_FILE\",\"progress_file\":\"$PROGRESS_FILE\",\"last_branch_file\":\"$LAST_BRANCH_FILE\",\"archive_dir\":\"$ARCHIVE_DIR\",\"reason\":\"max_iterations\"}" 2>/dev/null || echo '{"archived":false}')
+  if echo "$ARCHIVE_END_RESULT" | jq -e '.archived' > /dev/null 2>&1; then
+    ARCHIVE_FOLDER=$(echo "$ARCHIVE_END_RESULT" | jq -r '.archive_folder // ""')
+    echo "Archiving incomplete run to: $ARCHIVE_FOLDER"
+    _log_event "INFO" "ralph" "archive_created" "{\"archive_folder\":\"$ARCHIVE_FOLDER\",\"reason\":\"max_iterations\"}"
   fi
 fi
 

@@ -21,12 +21,8 @@ RALPH_TEMPLATES_DIR="$(_ralph_resolve_templates "$SCRIPT_DIR")"
 # Source cross-platform date utilities
 source "$RALPH_TEMPLATES_DIR/ralph-state.sh"
 
-# Workspace root = parent of templates dir (or 2 levels up for multi-project layout)
-if [ "$(basename "$(dirname "$RALPH_TEMPLATES_DIR")")" = "projects" ]; then
-  WORKSPACE_ROOT="$(dirname "$(dirname "$RALPH_TEMPLATES_DIR")")"
-else
-  WORKSPACE_ROOT="$(dirname "$RALPH_TEMPLATES_DIR")"
-fi
+# Workspace root = parent of templates dir
+WORKSPACE_ROOT="$(dirname "$RALPH_TEMPLATES_DIR")"
 export WORKSPACE_ROOT RALPH_TEMPLATES_DIR
 
 # --- Exponential backoff ---
@@ -111,11 +107,12 @@ update_backoff() {
 resume_project() {
   local project_name="$1"
   local project_dir="$WORKSPACE_ROOT/projects/$project_name"
-  local ralph_dir="$project_dir/.ralph"
+  # Runtime state lives in workspace/.ralph/projects/<name>/
+  local ralph_dir="$WORKSPACE_ROOT/.ralph/projects/$project_name"
 
   # Handle case where .ralph is at workspace/.ralph/ (single-project layout)
-  if [ ! -d "$project_dir" ] || [ ! -f "$ralph_dir/session-state.json" ]; then
-    # Check workspace-level .ralph
+  if [ ! -d "$ralph_dir" ] || [ ! -f "$ralph_dir/session-state.json" ]; then
+    # Check workspace-level .ralph (single-project or legacy layout)
     if [ -f "$WORKSPACE_ROOT/.ralph/session-state.json" ]; then
       ralph_dir="$WORKSPACE_ROOT/.ralph"
       project_dir="$WORKSPACE_ROOT"
@@ -225,12 +222,12 @@ resume_all() {
   local found=0
   local resumed=0
 
-  # Scan project directories
-  for project_dir in "$WORKSPACE_ROOT"/projects/*/; do
-    [ -d "$project_dir" ] || continue
+  # Scan project directories via workspace/.ralph/projects/<name>/
+  for state_file in "$WORKSPACE_ROOT"/.ralph/projects/*/session-state.json; do
+    [ -f "$state_file" ] || continue
     local project_name
-    project_name=$(basename "$project_dir")
-    local state_file="$project_dir/.ralph/session-state.json"
+    project_name=$(basename "$(dirname "$state_file")")
+    local project_dir="$WORKSPACE_ROOT/projects/$project_name"
 
     [ -f "$state_file" ] || continue
 

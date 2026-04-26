@@ -27,8 +27,11 @@ run_tool_iteration() {
   if [ -n "$PROJECT_DIR" ]; then
     cd "$PROJECT_DIR"
     echo "  [ralph] Working directory: $(pwd)"
+  elif [ "$RALPH_RUNTIME_DIR" = "$RALPH_TEMPLATES_DIR" ]; then
+    # Single-project layout: CWD is the workspace root
+    cd "$WORKSPACE_ROOT"
   else
-    cd "$(dirname "$RALPH_RUNTIME_DIR")"
+    cd "$WORKSPACE_ROOT/projects/$(basename "$RALPH_RUNTIME_DIR")"
   fi
 
   local prompt_file

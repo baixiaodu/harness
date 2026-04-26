@@ -85,12 +85,7 @@ yarn-error.log*
 coverage/
 .DS_Store
 
-# Ralph temporary files
-.ralph/prd.json
-.ralph/progress.txt
-.ralph/session-state.json
-.ralph/failure-snapshot.json
-.ralph/recovery-config.json
+# Ralph runtime state is in workspace/.ralph/projects/<name>/ — no project-level .ralph/ entries needed
 EOF
 fi
 

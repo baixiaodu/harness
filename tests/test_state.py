@@ -263,17 +263,13 @@ class TestFailureSnapshotting:
         assert entry is None  # clean tree
 
     def test_ensure_ralph_gitignore(self, project_dir):
-        """Should add .ralph/ to .gitignore."""
-        # Init git
+        """No-op — projects no longer have .ralph/ directories."""
         import subprocess
         subprocess.run(["git", "init"], cwd=project_dir, capture_output=True)
-        # Create .ralph dir so ensure_ralph_gitignore doesn't early-return
-        (project_dir / ".ralph").mkdir(exist_ok=True)
         st.ensure_ralph_gitignore(project_dir)
+        # No .gitignore should be created since function is now a no-op
         gitignore = project_dir / ".gitignore"
-        assert gitignore.exists()
-        content = gitignore.read_text(encoding="utf-8")
-        assert ".ralph/" in content
+        assert not gitignore.exists()
 
     def test_get_timeout_override_no_file(self, recovery_path):
         """No recovery file = return 0."""

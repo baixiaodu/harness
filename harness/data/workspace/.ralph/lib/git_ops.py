@@ -1,0 +1,240 @@
+"""Git operations for Ralph — commit, stash, archive, branch management.
+
+All functions accept typed Python arguments and return plain dicts
+(side-effectful operations don't need schema persistence).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+
+def auto_commit_story(project_dir: Path, story_id: str, story_title: str) -> dict[str, Any]:
+    """Stage all changes and commit for a completed story.
+
+    Returns: {"committed": bool, "files_changed": int, "commit_hash": str}
+    """
+    if not project_dir.is_dir() or not (project_dir / ".git").is_dir():
+        return {"committed": False, "files_changed": 0, "commit_hash": ""}
+
+    changed = _count_changed_files(project_dir)
+    if changed == 0:
+        return {"committed": False, "files_changed": 0, "commit_hash": ""}
+
+    message = f"feat({story_id}): {story_title}"
+    result = _run_git(project_dir, ["add", "-A"])
+    result = _run_git(project_dir, ["commit", "-m", message])
+
+    commit_hash = get_head_hash(project_dir)
+    return {"committed": result.returncode == 0, "files_changed": changed, "commit_hash": commit_hash}
+
+
+def ensure_gitignore(project_dir: Path, entries: list[str] | None = None) -> dict[str, Any]:
+    """Ensure specified entries are in .gitignore (creates file if needed).
+
+    Default entries: [] (no longer adds .ralph/ — projects don't have .ralph/ dirs)
+    Returns: {"updated": bool, "entries_added": list[str]}
+    """
+    if not (project_dir / ".git").is_dir():
+        return {"updated": False, "entries_added": []}
+
+    if entries is None:
+        entries = []
+
+    gitignore = project_dir / ".gitignore"
+    added: list[str] = []
+
+    if gitignore.exists():
+        content = gitignore.read_text(encoding="utf-8")
+        for entry in entries:
+            pattern = re.escape(entry.rstrip("/")).rstrip("/") + "/?"
+            if not any(
+                line.strip() in (entry, entry.rstrip("/"), entry.rstrip("/") + "/*")
+                for line in content.splitlines()
+            ):
+                added.append(entry)
+    else:
+        added = list(entries)
+
+    if added:
+        with gitignore.open("a" if gitignore.exists() else "w", encoding="utf-8") as f:
+            if gitignore.exists():
+                f.write("\n")
+            f.write("\n".join(added) + "\n")
+
+    return {"updated": len(added) > 0, "entries_added": added}
+
+
+def archive_on_branch_change(
+    prd_file: Path, last_branch_file: Path, archive_dir: Path,
+) -> dict[str, Any]:
+    """If branch changed since last run, archive prd.json + progress.txt.
+
+    Returns: {"archived": bool, "archive_folder": str, "old_branch": str, "new_branch": str}
+    """
+    if not prd_file.exists():
+        return {"archived": False, "archive_folder": "", "old_branch": "", "new_branch": ""}
+
+    try:
+        data = json.loads(prd_file.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return {"archived": False, "archive_folder": "", "old_branch": "", "new_branch": ""}
+
+    current_branch = data.get("branchName", "")
+    if not current_branch:
+        return {"archived": False, "archive_folder": "", "old_branch": "", "new_branch": ""}
+
+    last_branch = ""
+    if last_branch_file.exists():
+        last_branch = last_branch_file.read_text(encoding="utf-8").strip()
+
+    if not last_branch or last_branch == current_branch:
+        # Update last branch file even if no archive needed
+        last_branch_file.write_text(current_branch, encoding="utf-8")
+        return {"archived": False, "archive_folder": "", "old_branch": last_branch, "new_branch": current_branch}
+
+    # Archive
+    date_str = datetime.now().strftime("%Y-%m-%d")
+    folder_name = re.sub(r"^(feat|ralph|agent)/\d+-", "", last_branch)
+    archive_folder = archive_dir / date_str / folder_name
+    archive_folder.mkdir(parents=True, exist_ok=True)
+
+    moved: list[str] = []
+    if prd_file.exists():
+        shutil.move(str(prd_file), str(archive_folder / prd_file.name))
+        moved.append(prd_file.name)
+
+    progress_file = prd_file.parent / "progress.txt"
+    if progress_file.exists():
+        shutil.move(str(progress_file), str(archive_folder / progress_file.name))
+        moved.append(progress_file.name)
+
+    if last_branch_file.exists():
+        shutil.move(str(last_branch_file), str(archive_folder / last_branch_file.name))
+        moved.append(last_branch_file.name)
+
+    # Update last branch file
+    last_branch_file.write_text(current_branch, encoding="utf-8")
+
+    return {
+        "archived": True,
+        "archive_folder": str(archive_folder),
+        "old_branch": last_branch,
+        "new_branch": current_branch,
+        "moved": moved,
+    }
+
+
+def archive_session(
+    prd_file: Path, progress_file: Path, last_branch_file: Path,
+    archive_dir: Path, reason: str = "",
+) -> dict[str, Any]:
+    """Archive current session artifacts to dated directory.
+
+    Returns: {"archived": bool, "archive_folder": str}
+    """
+    try:
+        data = json.loads(prd_file.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, FileNotFoundError):
+        return {"archived": False, "archive_folder": ""}
+
+    branch = data.get("branchName", "")
+    if not branch:
+        return {"archived": False, "archive_folder": ""}
+
+    date_str = datetime.now().strftime("%Y-%m-%d")
+    folder_name = re.sub(r"^(feat|ralph|agent)/\d+-", "", branch)
+    archive_folder = archive_dir / date_str / folder_name
+
+    if (archive_folder / "prd.json").exists():
+        return {"archived": False, "archive_folder": str(archive_folder)}
+
+    archive_folder.mkdir(parents=True, exist_ok=True)
+
+    if prd_file.exists():
+        shutil.move(str(prd_file), str(archive_folder / prd_file.name))
+    if progress_file.exists():
+        shutil.move(str(progress_file), str(archive_folder / progress_file.name))
+    if last_branch_file.exists():
+        shutil.move(str(last_branch_file), str(archive_folder / last_branch_file.name))
+
+    return {"archived": True, "archive_folder": str(archive_folder)}
+
+
+def check_no_changes(project_dir: Path, last_commit_hash_file: Path) -> dict[str, Any]:
+    """Track iterations with zero git changes.
+
+    Returns: {"has_changes": bool, "current_hash": str, "prev_hash": str,
+              "consecutive_no_changes_delta": int}
+    """
+    if not (project_dir / ".git").is_dir():
+        return {"has_changes": True, "current_hash": "", "prev_hash": "", "consecutive_no_changes_delta": 0}
+
+    curr_hash = get_head_hash(project_dir)
+    prev_hash = ""
+    if last_commit_hash_file.exists():
+        prev_hash = last_commit_hash_file.read_text(encoding="utf-8").strip()
+
+    # Write current hash for next iteration
+    last_commit_hash_file.parent.mkdir(parents=True, exist_ok=True)
+    last_commit_hash_file.write_text(curr_hash, encoding="utf-8")
+
+    if prev_hash and prev_hash != curr_hash and curr_hash:
+        return {"has_changes": True, "current_hash": curr_hash, "prev_hash": prev_hash, "consecutive_no_changes_delta": 0}
+
+    # Check for uncommitted changes
+    result = _run_git(project_dir, ["diff", "--stat", "HEAD", "--", "."])
+    has_uncommitted = bool(result.stdout.strip())
+
+    if has_uncommitted:
+        return {"has_changes": True, "current_hash": curr_hash, "prev_hash": prev_hash, "consecutive_no_changes_delta": 0}
+
+    return {"has_changes": False, "current_hash": curr_hash, "prev_hash": prev_hash, "consecutive_no_changes_delta": 1}
+
+
+def get_head_hash(project_dir: Path) -> str:
+    """Return current HEAD commit hash, or '' on error."""
+    result = _run_git(project_dir, ["rev-parse", "HEAD"])
+    if result.returncode == 0:
+        return result.stdout.strip()
+    return ""
+
+
+def has_uncommitted_changes(project_dir: Path) -> bool:
+    """Check if working tree has any uncommitted changes."""
+    result = _run_git(project_dir, ["status", "--porcelain"])
+    return bool(result.stdout.strip())
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _count_changed_files(project_dir: Path) -> int:
+    """Count changed files in git working tree."""
+    result = _run_git(project_dir, ["status", "--porcelain"])
+    return len([l for l in result.stdout.splitlines() if l.strip()])
+
+
+def _run_git(project_dir: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    """Run git command in project directory."""
+    try:
+        return subprocess.run(
+            ["git"] + args,
+            cwd=str(project_dir),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return subprocess.CompletedProcess(
+            args=["git"] + args, returncode=1, stdout="", stderr="git command failed",
+        )

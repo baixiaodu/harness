@@ -46,22 +46,31 @@ def detect_project_dir(templates_dir: Path, runtime_dir: Path) -> Path | None:
     """Detect the project directory from templates and runtime locations.
 
     Strategy:
-    1. Check if runtime_dir itself looks like a project (.git/, package.json, backend/)
-    2. Check if runtime_dir's parent looks like a project
-    3. When templates == runtime (single-project layout), scan runtime_dir's children
-    4. Otherwise scan runtime_dir's siblings for first directory with .git/ or package.json
+    1. Extract project name from runtime_dir path (workspace/.ralph/projects/<name>/)
+    2. Check if runtime_dir itself looks like a project (.git/, package.json, backend/)
+    3. Check if runtime_dir's parent looks like a project
+    4. When templates == runtime (single-project layout), scan runtime_dir's children
+    5. Otherwise scan runtime_dir's siblings for first directory with .git/ or package.json
     """
-    # Check runtime_dir itself
+    # Strategy 1: Extract project name from runtime_dir path
+    # runtime_dir = workspace/.ralph/projects/<name>/
+    if runtime_dir.name and runtime_dir.parent.name == "projects":
+        workspace = runtime_dir.parent.parent.parent  # workspace/.ralph/projects/<name> -> workspace/
+        candidate = workspace / "projects" / runtime_dir.name
+        if candidate.is_dir():
+            return candidate
+
+    # Strategy 2: Check runtime_dir itself
     if (runtime_dir / ".git").exists() or (runtime_dir / "package.json").exists() or (runtime_dir / "backend").exists() or (runtime_dir / "frontend").exists():
         return runtime_dir
 
     parent = runtime_dir.parent
 
-    # Check if parent is the project itself
+    # Strategy 3: Check if parent is the project itself
     if (parent / ".git").exists() or (parent / "package.json").exists() or (parent / "backend").exists() or (parent / "frontend").exists():
         return parent
 
-    # When templates == runtime, scan children (single-project layout at workspace level)
+    # Strategy 4: When templates == runtime, scan children (single-project layout at workspace level)
     if templates_dir == runtime_dir and runtime_dir.exists():
         try:
             for candidate in sorted(runtime_dir.iterdir()):
@@ -71,7 +80,7 @@ def detect_project_dir(templates_dir: Path, runtime_dir: Path) -> Path | None:
         except PermissionError:
             pass
 
-    # Scan siblings
+    # Strategy 5: Scan siblings
     if parent.exists():
         try:
             for candidate in sorted(parent.iterdir()):
@@ -90,14 +99,16 @@ def detect_project_name(project_dir: Path) -> str:
 
 
 def find_all_projects(workspace_root: Path) -> list[Path]:
-    """Scan workspace for all projects with .ralph/session-state.json."""
+    """Scan workspace/.ralph/projects/ for all projects with session-state.json."""
     projects = []
-    projects_dir = workspace_root / "projects"
-    if projects_dir.exists():
-        for candidate in sorted(projects_dir.iterdir()):
-            if candidate.is_dir() and (candidate / ".ralph" / "session-state.json").exists():
-                projects.append(candidate)
-    # Also check workspace-level .ralph
+    ralph_projects = workspace_root / ".ralph" / "projects"
+    if ralph_projects.exists():
+        for candidate in sorted(ralph_projects.iterdir()):
+            if candidate.is_dir() and (candidate / "session-state.json").exists():
+                project_dir = workspace_root / "projects" / candidate.name
+                if project_dir.is_dir():
+                    projects.append(project_dir)
+    # Also check workspace-level .ralph (single-project layout)
     if (workspace_root / ".ralph" / "session-state.json").exists():
         projects.append(workspace_root)
     return projects

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Mock claude — configurable exit code and output
+#
+# Env vars:
+#   MOCK_CLAUDE_EXIT_CODE  — exit code (default: 0)
+#   MOCK_CLAUDE_OUTPUT     — stdout content (default: "Mock claude output")
+#   MOCK_CLAUDE_DELAY      — sleep N seconds before outputting (default: 0)
+
+sleep "${MOCK_CLAUDE_DELAY:-0}"
+echo "${MOCK_CLAUDE_OUTPUT:-Mock claude output}"
+exit "${MOCK_CLAUDE_EXIT_CODE:-0}"

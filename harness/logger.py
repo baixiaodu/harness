@@ -50,7 +50,14 @@ def _log_dir(runtime_dir: Path | None = None) -> Path:
     env = os.environ.get("RALPH_RUNTIME_DIR")
     if env:
         return Path(env) / "logs"
-    # Fallback: cwd/.ralph/logs
+    # Fallback: try workspace/.ralph/projects/<cwd_name>/logs
+    cwd = Path.cwd()
+    for _ in range(4):
+        ralph = cwd / ".ralph"
+        if ralph.is_dir() and (ralph / "ralph-state.sh").is_file():
+            return ralph / "projects" / Path.cwd().name / "logs"
+        cwd = cwd.parent
+    # Last resort
     return Path.cwd() / ".ralph" / "logs"
 
 

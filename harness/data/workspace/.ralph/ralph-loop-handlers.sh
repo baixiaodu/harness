@@ -6,10 +6,11 @@
 #   RALPH_RUNTIME_DIR, RALPH_TEMPLATES_DIR, PROJECT_DIR
 #   PRD_FILE, PROGRESS_FILE, STATE_FILE, HEARTBEAT_FILE
 #   CURRENT_STORY_ID, CURRENT_STORY_TITLE
-#   MAX_CONSECUTIVE_IDLE, MAX_CONSECUTIVE_TIMEOUTS
+#   MAX_CONSECUTIVE_IDLE, MAX_CONSECUTIVE_TIMEOUTS, MAX_CONSECUTIVE_NO_CHANGES
+#   MAX_CONSECUTIVE_IDENTICAL_ERROR, COUNTERS_JSON (JSON counter state)
 #
 # Vars mutated:
-#   CONSECUTIVE_IDLE, CONSECUTIVE_TIMEOUTS, CURRENT_STORY_ID, CURRENT_STORY_TITLE
+#   COUNTERS_JSON, CONSECUTIVE_TIMEOUTS, CONSECUTIVE_NO_CHANGES, CURRENT_STORY_ID, CURRENT_STORY_TITLE
 
 # ---------------------------------------------------------------------------
 # handle_idle_loop — called each iteration to track and respond to idle spins
@@ -20,14 +21,15 @@ handle_idle_loop() {
   local exit_code="$1" duration="$2" iter="$3"
   local idle_threshold=60
 
-  if [ "$exit_code" -eq 0 ] && [ "$duration" -lt "$idle_threshold" ]; then
-    CONSECUTIVE_IDLE=$((CONSECUTIVE_IDLE + 1))
-  else
-    CONSECUTIVE_IDLE=0
-    return 0
-  fi
+  # Delegate counter update to Python IPC
+  local idle_result
+  idle_result=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" iteration_update_counter_idle /dev/null \
+    --input "{\"counters\":$COUNTERS_JSON,\"exit_code\":$exit_code,\"duration\":$duration,\"idle_threshold\":$idle_threshold,\"max_consecutive\":$MAX_CONSECUTIVE_IDLE}" 2>/dev/null || echo "$COUNTERS_JSON")
+  COUNTERS_JSON=$(echo "$idle_result" | jq 'del(.should_recover)')
 
-  [ "$CONSECUTIVE_IDLE" -lt "$MAX_CONSECUTIVE_IDLE" ] && return 0
+  local should_recover
+  should_recover=$(echo "$idle_result" | jq -r '.should_recover // false')
+  [ "$should_recover" != "true" ] && return 0
 
   echo ""
   echo "WARNING: $MAX_CONSECUTIVE_IDLE consecutive idle iterations (<${idle_threshold}s each)"
@@ -51,7 +53,7 @@ handle_idle_loop() {
   fi
 
   bash "$RALPH_TEMPLATES_DIR/ralph-recovery.sh" "$RALPH_RUNTIME_DIR" "$PROJECT_DIR"
-  CONSECUTIVE_IDLE=0
+  COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_idle = 0')
   echo "  [idle-loop] Recovery applied — next iteration will use simplified approach"
 }
 
@@ -63,12 +65,20 @@ handle_idle_loop() {
 handle_timeout() {
   local iter="$1" duration="$2"
 
-  CONSECUTIVE_TIMEOUTS=$((CONSECUTIVE_TIMEOUTS + 1))
+  # Delegate counter update to Python IPC
+  local timeout_result
+  timeout_result=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" iteration_update_counter_timeout /dev/null \
+    --input "{\"counters\":$COUNTERS_JSON,\"max_consecutive\":$MAX_CONSECUTIVE_TIMEOUTS}" 2>/dev/null || echo "$COUNTERS_JSON")
+  COUNTERS_JSON=$(echo "$timeout_result" | jq 'del(.should_halt)')
+  CONSECUTIVE_TIMEOUTS=$(echo "$COUNTERS_JSON" | jq -r '.consecutive_timeouts // 0')
+
   echo ""
   echo "WARNING: Iteration $iter TIMED OUT after ${CURRENT_TIMEOUT}s (consecutive: $CONSECUTIVE_TIMEOUTS)"
   _log_event "WARN" "ralph" "timeout_detected" "{\"iteration\":$iter,\"timeout\":$CURRENT_TIMEOUT,\"consecutive_timeouts\":$CONSECUTIVE_TIMEOUTS,\"story_id\":\"$CURRENT_STORY_ID\"}"
 
-  if [ "$CONSECUTIVE_TIMEOUTS" -ge "$MAX_CONSECUTIVE_TIMEOUTS" ]; then
+  local should_halt
+  should_halt=$(echo "$timeout_result" | jq -r '.should_halt // false')
+  if [ "$should_halt" = "true" ]; then
     echo "CRITICAL: $MAX_CONSECUTIVE_TIMEOUTS consecutive timeouts — stopping"
     _log_event "CRITICAL" "ralph" "max_timeouts_reached" "{\"consecutive_timeouts\":$CONSECUTIVE_TIMEOUTS,\"max_allowed\":$MAX_CONSECUTIVE_TIMEOUTS,\"story_id\":\"$CURRENT_STORY_ID\"}"
     rm -f "$HEARTBEAT_FILE"
@@ -131,29 +141,30 @@ handle_crash() {
     "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$iter" "$exit_code" "$CURRENT_TIMEOUT" "$duration" "$OUTPUT" "$PROGRESS_FILE"
   echo "  [crash] Story: $CURRENT_STORY_ID ($CURRENT_STORY_TITLE)"
 
-  CONSECUTIVE_TIMEOUTS=0
+  # Delegate counter update to Python IPC (reset timeout counter)
+  COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_timeouts = 0')
 
-  # --- Death-loop detection ---
-  # Hash exit_code + last 3 non-empty output lines into a stable error signature.
-  # MAX_CONSECUTIVE_IDENTICAL_ERROR identical signatures in a row = retry death-loop
-  # (e.g., `git branch -m main` from workspace root failing the same way every iteration).
-  # Halts before more iterations are wasted; LAST_ERROR_HASH_FILE persists across iterations,
-  # CONSECUTIVE_IDENTICAL_ERROR is reset to 0 on any successful iteration in ralph.sh.
-  local error_sig prev_sig=""
-  error_sig=$( { printf "%d|" "$exit_code"; echo "$OUTPUT" | grep -v '^$' | tail -3; } | cksum | awk '{print $1}')
-  [ -f "$LAST_ERROR_HASH_FILE" ] && prev_sig=$(cat "$LAST_ERROR_HASH_FILE" 2>/dev/null || echo "")
+  # --- Death-loop detection (via Python IPC) ---
+  local death_loop_result
+  death_loop_result=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" iteration_check_death_loop /dev/null \
+    --input "{\"exit_code\":$exit_code,\"output\":$(printf '%s' "$OUTPUT" | jq -Rs .),\"last_error_hash_file\":\"$LAST_ERROR_HASH_FILE\",\"max_consecutive\":$MAX_CONSECUTIVE_IDENTICAL_ERROR}" 2>/dev/null || echo '{"is_death_loop":false,"consecutive_identical":1,"error_signature":""}')
+  local is_death_loop consecutive_identical error_sig
+  is_death_loop=$(echo "$death_loop_result" | jq -r '.is_death_loop // false')
+  consecutive_identical=$(echo "$death_loop_result" | jq -r '.consecutive_identical // 1')
+  error_sig=$(echo "$death_loop_result" | jq -r '.error_signature // ""')
 
-  if [ -n "$prev_sig" ] && [ "$error_sig" = "$prev_sig" ]; then
-    CONSECUTIVE_IDENTICAL_ERROR=$((CONSECUTIVE_IDENTICAL_ERROR + 1))
+  # Update counter in COUNTERS_JSON
+  if [ "$is_death_loop" = "true" ] || [ "$consecutive_identical" -gt 1 ]; then
+    COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq --argjson ci "$consecutive_identical" '.consecutive_identical_error = $ci')
   else
-    CONSECUTIVE_IDENTICAL_ERROR=1
+    COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_identical_error = 1')
   fi
-  echo "$error_sig" > "$LAST_ERROR_HASH_FILE"
 
+  CONSECUTIVE_IDENTICAL_ERROR=$consecutive_identical
   if [ "$CONSECUTIVE_IDENTICAL_ERROR" -ge "$MAX_CONSECUTIVE_IDENTICAL_ERROR" ]; then
     echo ""
     echo "CRITICAL: $CONSECUTIVE_IDENTICAL_ERROR iterations crashed with identical error signature — death-loop detected"
-    echo "  Error signature (cksum): $error_sig"
+    echo "  Error signature: $error_sig"
     echo "  Last 3 non-empty output lines:"
     echo "$OUTPUT" | grep -v '^$' | tail -3 | sed 's/^/    /'
     echo "  This is the failure mode that consumed 12+ iterations in real runs (e.g., git from wrong cwd)."
@@ -224,17 +235,13 @@ check_completion() {
   done
 
   if [ -z "$MANIFEST_FILE" ] && [ -f "$PRD_FILE" ]; then
-    local branch
-    branch=$(jq -r '.branchName // empty' "$PRD_FILE" 2>/dev/null || echo "")
-    if [ -n "$branch" ]; then
-      local folder="$ARCHIVE_DIR/$(date +%Y-%m-%d)/$(echo "$branch" | sed 's|^feat/[0-9]*-||; s|^ralph/||')"
-      if [ ! -f "$folder/prd.json" ]; then
-        mkdir -p "$folder"
-        mv "$PRD_FILE" "$folder/"
-        [ -f "$PROGRESS_FILE" ] && mv "$PROGRESS_FILE" "$folder/"
-        [ -f "$LAST_BRANCH_FILE" ] && mv "$LAST_BRANCH_FILE" "$folder/"
-        _log_event "INFO" "ralph" "archive_created" "{\"archive_folder\":\"$folder\",\"reason\":\"session_complete\",\"branch\":\"$branch\"}"
-      fi
+    local archive_result
+    archive_result=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" git_archive_session /dev/null \
+      --input "{\"prd_file\":\"$PRD_FILE\",\"progress_file\":\"$PROGRESS_FILE\",\"last_branch_file\":\"$LAST_BRANCH_FILE\",\"archive_dir\":\"$ARCHIVE_DIR\",\"reason\":\"session_complete\"}" 2>/dev/null || echo '{"archived":false}')
+    if echo "$archive_result" | jq -e '.archived' > /dev/null 2>&1; then
+      local folder
+      folder=$(echo "$archive_result" | jq -r '.archive_folder // ""')
+      _log_event "INFO" "ralph" "archive_created" "{\"archive_folder\":\"$folder\",\"reason\":\"session_complete\"}"
     fi
   fi
 
@@ -249,26 +256,24 @@ check_completion() {
 handle_no_changes() {
   [ -d "$PROJECT_DIR/.git" ] || return 0
 
-  local curr_hash
-  curr_hash=$(git -C "$PROJECT_DIR" rev-parse HEAD 2>/dev/null || echo "")
+  # Delegate no-changes detection to Python IPC
+  local no_changes_result
+  no_changes_result=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" git_check_no_changes /dev/null \
+    --input "{\"project_dir\":\"$PROJECT_DIR\",\"last_commit_hash_file\":\"$LAST_COMMIT_HASH\"}" 2>/dev/null || echo '{"has_changes":true,"consecutive_no_changes_delta":0}')
 
-  if [ -f "$LAST_COMMIT_HASH" ]; then
-    local prev_hash
-    prev_hash=$(cat "$LAST_COMMIT_HASH")
-    if [ "$prev_hash" != "$curr_hash" ] && [ -n "$curr_hash" ]; then
-      CONSECUTIVE_NO_CHANGES=0
-    else
-      local uncommitted
-      uncommitted=$(git -C "$PROJECT_DIR" diff --stat HEAD -- . 2>/dev/null | tail -1 | grep -cE '[0-9]+ insertion|[0-9]+ deletion' || true)
-      if [ "$uncommitted" -gt 0 ]; then
-        CONSECUTIVE_NO_CHANGES=0
-      else
-        CONSECUTIVE_NO_CHANGES=$((CONSECUTIVE_NO_CHANGES + 1))
-      fi
-    fi
+  local has_changes delta
+  has_changes=$(echo "$no_changes_result" | jq -r '.has_changes // true')
+  delta=$(echo "$no_changes_result" | jq -r '.consecutive_no_changes_delta // 0')
+
+  if [ "$has_changes" = "true" ]; then
+    COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_no_changes = 0')
+  else
+    local current_no_changes
+    current_no_changes=$(echo "$COUNTERS_JSON" | jq -r '.consecutive_no_changes // 0')
+    COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq --argjson cnc $((current_no_changes + delta)) '.consecutive_no_changes = $cnc')
   fi
-  echo "$curr_hash" > "$LAST_COMMIT_HASH"
 
+  CONSECUTIVE_NO_CHANGES=$(echo "$COUNTERS_JSON" | jq -r '.consecutive_no_changes // 0')
   if [ "$CONSECUTIVE_NO_CHANGES" -ge "$MAX_CONSECUTIVE_NO_CHANGES" ]; then
     echo ""
     echo "CRITICAL: $CONSECUTIVE_NO_CHANGES iterations with zero code changes — confirmed empty run"
@@ -304,10 +309,7 @@ handle_story_budget() {
     "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$iter" 1 0 0 "" "$PROGRESS_FILE" "budget_exhausted"
 
   bash "$RALPH_TEMPLATES_DIR/ralph-recovery.sh" "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" 2>/dev/null || true
-  CONSECUTIVE_TIMEOUTS=0
-  CONSECUTIVE_IDLE=0
-  CONSECUTIVE_NO_CHANGES=0
-  CONSECUTIVE_IDENTICAL_ERROR=0
+  COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_timeouts = 0 | .consecutive_idle = 0 | .consecutive_no_changes = 0 | .consecutive_identical_error = 0')
   rm -f "$LAST_ERROR_HASH_FILE"
 
   CURRENT_STORY_ID=$(jq -r '.userStories[] | select(.passes == false) | .id' "$PRD_FILE" 2>/dev/null | head -1 || echo "")
@@ -334,14 +336,10 @@ self_heal_state() {
     echo "[self-heal] Restored from stash"
   fi
 
-  if [ -f "$PROJECT_DIR/.gitignore" ]; then
-    grep -qE '^\.?ralph/?$|^\.?ralph/\*$' "$PROJECT_DIR/.gitignore" 2>/dev/null || {
-      echo ".ralph/" >> "$PROJECT_DIR/.gitignore"
-      echo "[self-heal] Added .ralph/ to .gitignore"
-    }
-  else
-    echo ".ralph/" > "$PROJECT_DIR/.gitignore"
-    echo "[self-heal] Created .gitignore with .ralph/ exclusion"
+  # Ensure .gitignore via Python IPC
+  if [ -d "$PROJECT_DIR/.git" ]; then
+    python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" git_ensure_gitignore /dev/null \
+      --input "{\"project_dir\":\"$PROJECT_DIR\"}" > /dev/null 2>&1 || true
   fi
 
   if [ ! -f "$STATE_FILE" ]; then

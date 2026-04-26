@@ -8,13 +8,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # --- Directory resolution: separate templates from runtime state ---
 # Walk up looking for a directory that has BOTH ralph-state.sh AND lib/cli.py.
-# Handles multi-project layouts where bash scripts live at projects/<name>/.ralph/
-# but the Python library is shared at workspace/.ralph/lib/.
+# Templates live at workspace/.ralph/; runtime state at workspace/.ralph/projects/<name>/
 # Use the shared resolution function
 source "$SCRIPT_DIR/lib/resolve.sh"
 RALPH_TEMPLATES_DIR="$(_ralph_resolve_templates "$SCRIPT_DIR")"
 
-# Runtime directory = wherever prd.json lives (project-specific .ralph/)
+# Runtime directory = workspace/.ralph/projects/<project-name>/
 # Respect RALPH_RUNTIME_DIR if already set by the orchestrator.
 # First parse --manifest to get MANIFEST_FILE for runtime directory resolution
 MANIFEST_FILE=""
@@ -29,15 +28,22 @@ done
 
 if [ -n "${RALPH_RUNTIME_DIR:-}" ]; then
   : # keep orchestrator-provided value
+elif [ -n "${PROJECT_DIR:-}" ]; then
+  RALPH_RUNTIME_DIR="$RALPH_TEMPLATES_DIR/projects/$(basename "$PROJECT_DIR")"
 elif [ -n "$MANIFEST_FILE" ] && [ -f "$MANIFEST_FILE" ]; then
-  # Manifest is at <some-dir>/phases/manifest.json, runtime is parent of phases/
+  # Manifest is at workspace/.ralph/projects/<name>/phases/manifest.json
   MANIFEST_PARENT="$(dirname "$(dirname "$MANIFEST_FILE")")"
   RALPH_RUNTIME_DIR="$MANIFEST_PARENT"
-elif [ -f "$SCRIPT_DIR/prd.json" ] && [ "$SCRIPT_DIR" != "$RALPH_TEMPLATES_DIR" ]; then
-  RALPH_RUNTIME_DIR="$SCRIPT_DIR"
 else
-  RALPH_RUNTIME_DIR="$SCRIPT_DIR"
+  # Single-project layout: runtime state lives directly in templates dir
+  if [ -f "$RALPH_TEMPLATES_DIR/prd.json" ] || [ -f "$RALPH_TEMPLATES_DIR/session-state.json" ]; then
+    RALPH_RUNTIME_DIR="$RALPH_TEMPLATES_DIR"
+  else
+    RALPH_RUNTIME_DIR="$RALPH_TEMPLATES_DIR"
+    echo "  [ralph] WARNING: Could not determine RALPH_RUNTIME_DIR. Using $RALPH_TEMPLATES_DIR (single-project mode)." >&2
+  fi
 fi
+mkdir -p "$RALPH_RUNTIME_DIR"
 
 export RALPH_TEMPLATES_DIR RALPH_RUNTIME_DIR
 
@@ -95,13 +101,14 @@ PROGRESS_FILE="$RALPH_RUNTIME_DIR/progress.txt"
 STATE_FILE="$RALPH_RUNTIME_DIR/session-state.json"
 OVERSEER_PID=""
 
-# Derive project name: prefer env var, then parent of RALPH_RUNTIME_DIR (which is the project dir)
+# Derive project name: prefer env var, then PROJECT_DIR, then basename of RALPH_RUNTIME_DIR
 if [ -n "${PROJECT_NAME:-}" ]; then
   : # already set by orchestrator
 elif [ -n "${PROJECT_DIR:-}" ]; then
   PROJECT_NAME="$(basename "$PROJECT_DIR")"
 else
-  PROJECT_NAME="$(basename "$(dirname "$RALPH_RUNTIME_DIR")")"
+  # RALPH_RUNTIME_DIR = workspace/.ralph/projects/<name>/; basename gives <name>
+  PROJECT_NAME="$(basename "$RALPH_RUNTIME_DIR")"
 fi
 export PROJECT_NAME
 
@@ -129,8 +136,10 @@ fi
 
 launch_overseer() {
   local project_dir
-  # RALPH_RUNTIME_DIR is the project's .ralph/ directory; its parent IS the project dir.
-  project_dir="${PROJECT_DIR:-$(dirname "$RALPH_RUNTIME_DIR")}"
+  # Derive project dir from workspace + project name
+  local _ws_root
+  _ws_root="$(dirname "$RALPH_TEMPLATES_DIR")"
+  project_dir="${PROJECT_DIR:-$_ws_root/projects/$PROJECT_NAME}"
   local project_name
   project_name="${PROJECT_NAME:-$(basename "$project_dir")}"
 
@@ -144,10 +153,10 @@ launch_overseer() {
         project_name="${BRANCH#agent/}"
       fi
     fi
-    # Fallback: find first project with .ralph/prd.json
+    # Fallback: find first project with prd.json in workspace/.ralph/projects/
     if [ "$project_name" = "workspace" ]; then
-      for candidate in "$project_dir"/projects/*/; do
-        if [ -f "$candidate/.ralph/prd.json" ]; then
+      for candidate in "$RALPH_TEMPLATES_DIR"/projects/*/; do
+        if [ -f "$candidate/prd.json" ]; then
           project_name=$(basename "$candidate")
           break
         fi
@@ -158,8 +167,8 @@ launch_overseer() {
   echo ""
   echo "=== Launching God's Eye Overseer ==="
   echo "  Project: $project_name"
-  echo "  Logging: $project_name/.ralph/overseer.log"
-  echo "  Status:  $project_name/.ralph/overseer-status.json"
+  echo "  Logging: .ralph/projects/$project_name/overseer.log"
+  echo "  Status:  .ralph/projects/$project_name/overseer-status.json"
   echo ""
 
   # Launch in background
@@ -212,7 +221,7 @@ fi
 
 # --- Generate initial ROADMAP.md (before first phase runs) ---
 # ROADMAP lives in the project root, not inside .ralph/
-ROADMAP_DIR="${PROJECT_DIR:-$(dirname "$RALPH_RUNTIME_DIR")}"
+ROADMAP_DIR="${PROJECT_DIR:-$WORKSPACE_ROOT/projects/$PROJECT_NAME}"
 TMP_ROADMAP="${ROADMAP_DIR}/ROADMAP.md.tmp"
 if [ -d "$ROADMAP_DIR" ]; then
   jq -r --arg project "$PROJECT_NAME" \
@@ -467,8 +476,8 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
   set -e
 
   # Check overseer for skipped stories
-  # Alerts are written by overseer to PROJECT_DIR/.ralph/.alerts
-  ALERT_FILE="$PROJECT_DIR/.ralph/.alerts"
+  # Alerts are written by overseer to RALPH_RUNTIME_DIR/.alerts
+  ALERT_FILE="$RALPH_RUNTIME_DIR/.alerts"
   if [ -f "$ALERT_FILE" ]; then
     SKIPPED_COUNT=$(grep -c "|stuck_story\||spinning\||story_too_large" "$ALERT_FILE" 2>/dev/null || echo "0")
     if [ "$SKIPPED_COUNT" -gt 0 ] 2>/dev/null; then
@@ -606,7 +615,7 @@ PHASE_EOF
     echo "  [manifest] Phase $PHASE_NUM marked complete — advancing to phase $((PHASE_NUM + 1))"
 
     # Auto-generate ROADMAP.md in project root (survives session death, human-readable status)
-    ROADMAP_DIR="${PROJECT_DIR:-$(dirname "$RALPH_RUNTIME_DIR")}"
+    ROADMAP_DIR="${PROJECT_DIR:-$WORKSPACE_ROOT/projects/$PROJECT_NAME}"
     if [ -d "$ROADMAP_DIR" ] && [ -f "$MANIFEST" ]; then
       TMP_ROADMAP="${ROADMAP_DIR}/ROADMAP.md.tmp"
       jq -r --arg project "$PROJECT_NAME" \

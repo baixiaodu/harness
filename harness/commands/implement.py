@@ -67,16 +67,18 @@ def handle_implement(args: argparse.Namespace) -> int:
         print(error("Could not find .ralph/ templates directory."), file=sys.stderr)
         return 1
 
-    runtime = templates
+    runtime = templates / "projects" / project.name
+    runtime.mkdir(parents=True, exist_ok=True)
     project_name = project.name
 
     print(bold(f"\nImplement: {project_name}\n"))
 
     # --- Guard 1: tmux session ---
-    if not args.skip_guards and _tmux_session_exists(project_name):
-        print(warn(f"tmux session '{project_name}' is already running."))
+    tmux_session = f"ralph-{project_name}"
+    if not args.skip_guards and _tmux_session_exists(tmux_session):
+        print(warn(f"tmux session '{tmux_session}' is already running."))
         print(info("  Ralph may be in progress. Attach with:"))
-        print(f"    tmux attach -t {project_name}")
+        print(f"    tmux attach -t {tmux_session}")
         return 0
 
     # --- Guard 2: unmerged branches ---

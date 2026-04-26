@@ -535,21 +535,8 @@ def build_recovery_context(
 
 
 def ensure_ralph_gitignore(project_dir: Path) -> None:
-    """Ensure .ralph/ is in .gitignore so git stash -u doesn't steal it."""
-    ralph_dir = project_dir / ".ralph"
-    if not ralph_dir.exists():
-        return
-
-    gitignore = project_dir / ".gitignore"
-    if gitignore.exists():
-        content = gitignore.read_text(encoding="utf-8")
-        import re
-        if re.search(r"^\.?ralph/?$|^\.?ralph/\*$", content, re.MULTILINE):
-            return
-        with gitignore.open("a", encoding="utf-8") as f:
-            f.write(".ralph/\n")
-    else:
-        gitignore.write_text(".ralph/\n", encoding="utf-8")
+    """No-op — projects no longer have .ralph/ directories."""
+    return
 
 
 _MAX_STASH_UNTRACKED_FILES = 200
@@ -721,18 +708,11 @@ def snapshot_working_tree(
     stash_msg = f"ralph-snapshot-{story_id}-{int(time.time())}"
 
     try:
-        # Try with pathspec exclusion first, fall back without
         subprocess.run(
-            ["git", "stash", "push", "-u", "-m", stash_msg, "--", ":!.ralph/"],
+            ["git", "stash", "push", "-u", "-m", stash_msg],
             cwd=project_dir, capture_output=True, check=True,
         )
     except subprocess.CalledProcessError:
-        try:
-            subprocess.run(
-                ["git", "stash", "push", "-u", "-m", stash_msg],
-                cwd=project_dir, capture_output=True, check=True,
-            )
-        except subprocess.CalledProcessError:
             return None
 
     # Get stash ID

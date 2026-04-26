@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import sys
+from pathlib import Path
 
 from harness.colors import bold, error, info, ok, warn
 from harness.discovery import find_templates_dir
@@ -20,6 +22,7 @@ def register_doctor(subparsers: "argparse._SubParsersAction[argparse.ArgumentPar
     parser = subparsers.add_parser("doctor", help="Diagnose common issues")
     parser.add_argument("--skills", action="store_true", help="Check skill conflicts only")
     parser.add_argument("--restore-skills", action="store_true", help="Restore backed-up user skills")
+    parser.add_argument("--migrate", action="store_true", help="Migrate project .ralph/ to workspace/.ralph/projects/<name>/")
     parser.set_defaults(func=handle_doctor)
 
 
@@ -64,6 +67,77 @@ def _check_skill_conflicts(workspace_root: Path | None = None) -> tuple[str, boo
     return "No skill conflicts detected.", False
 
 
+def _check_legacy_ralph_dirs(workspace: Path) -> list[Path]:
+    """Scan projects/ for legacy project/.ralph/ directories."""
+    legacy = []
+    projects_dir = workspace / "projects"
+    if not projects_dir.is_dir():
+        return legacy
+    for candidate in sorted(projects_dir.iterdir()):
+        if candidate.is_dir() and (candidate / ".ralph").is_dir():
+            legacy.append(candidate)
+    return legacy
+
+
+def _migrate_project_ralph(workspace: Path, project_dir: Path) -> bool:
+    """Migrate project/.ralph/ runtime state to workspace/.ralph/projects/<name>/.
+
+    Moves only real files (skips symlinks which point to shared templates).
+    Removes project/.ralph/ after migration. Also cleans up .gitignore.
+    """
+    project_name = project_dir.name
+    src_ralph = project_dir / ".ralph"
+    dst_ralph = workspace / ".ralph" / "projects" / project_name
+
+    if not src_ralph.is_dir():
+        return False
+
+    dst_ralph.mkdir(parents=True, exist_ok=True)
+
+    # State files to migrate (real files only, not symlinks)
+    STATE_FILES = [
+        "prd.json", "session-state.json", "progress.txt",
+        "recovery-config.json", "failure-snapshot.json",
+        ".last-branch", ".pause", ".overseer-action",
+        "overseer-status.json", "overseer.log",
+    ]
+    STATE_DIRS = ["logs", "archives", "phases", "context-history"]
+
+    moved = 0
+    for name in STATE_FILES:
+        src = src_ralph / name
+        if src.is_file() and not src.is_symlink():
+            shutil.move(str(src), str(dst_ralph / name))
+            moved += 1
+
+    for name in STATE_DIRS:
+        src = src_ralph / name
+        if src.is_dir() and not src.is_symlink():
+            shutil.move(str(src), str(dst_ralph / name))
+            moved += 1
+
+    # Move session-state.json from session-state subdirectory if it exists
+    session_dir = src_ralph / "session-state.json"
+    if session_dir.is_file() and not session_dir.is_symlink():
+        if not (dst_ralph / "session-state.json").exists():
+            shutil.move(str(session_dir), str(dst_ralph / "session-state.json"))
+            moved += 1
+
+    # Remove the old project/.ralph/ directory
+    shutil.rmtree(src_ralph, ignore_errors=True)
+
+    # Remove .ralph/ from project .gitignore
+    gitignore = project_dir / ".gitignore"
+    if gitignore.is_file():
+        lines = gitignore.read_text(encoding="utf-8").splitlines()
+        filtered = [l for l in lines if l.strip() not in (".ralph/", ".ralph", ".ralph/*")]
+        if len(filtered) != len(lines):
+            gitignore.write_text("\n".join(filtered) + "\n", encoding="utf-8")
+
+    print(ok(f"  Migrated {project_name}: {moved} items moved to {dst_ralph}"))
+    return True
+
+
 def handle_doctor(args: argparse.Namespace) -> int:
     # Handle --restore-skills first
     if args.restore_skills:
@@ -74,6 +148,23 @@ def handle_doctor(args: argparse.Namespace) -> int:
                 print(f"  - {p}")
         else:
             print(info("No skills to restore."))
+        return 0
+
+    # Handle --migrate
+    if args.migrate:
+        templates = find_templates_dir()
+        if templates is None:
+            print(error("Could not find workspace .ralph/ directory."), file=sys.stderr)
+            return 1
+        workspace = templates.parent
+        legacy = _check_legacy_ralph_dirs(workspace)
+        if not legacy:
+            print(ok("No legacy project/.ralph/ directories found. Already migrated."))
+            return 0
+        print(bold(f"\nMigrating {len(legacy)} project(s)...\n"))
+        for project_dir in legacy:
+            _migrate_project_ralph(workspace, project_dir)
+        print(ok("\nMigration complete."))
         return 0
 
     # Handle --skills only
@@ -102,6 +193,18 @@ def handle_doctor(args: argparse.Namespace) -> int:
         print(skill_report)
     else:
         print(ok("Skills                    no conflicts"))
+
+    # Legacy .ralph/ check
+    templates = find_templates_dir()
+    if templates:
+        workspace = templates.parent
+        legacy = _check_legacy_ralph_dirs(workspace)
+        if legacy:
+            print()
+            print(warn(f"Legacy project/.ralph/ found in {len(legacy)} project(s):"))
+            for p in legacy:
+                print(f"  - {p.name}")
+            print(info("  Run 'harness doctor --migrate' to consolidate to workspace/.ralph/projects/<name>/"))
 
     print()
 

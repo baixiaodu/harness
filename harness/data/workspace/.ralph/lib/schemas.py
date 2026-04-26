@@ -29,6 +29,95 @@ class DiagnosisEntry(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# preflight results
+# ---------------------------------------------------------------------------
+
+
+class PreflightCheck(BaseModel):
+    """Individual pre-flight check result."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    name: str
+    status: Literal["pass", "warn", "fail"]
+    detail: str = ""
+    value: str | None = None
+
+
+class PreflightResult(BaseModel):
+    """Result of pre-flight validation suite."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    ok: bool
+    checks: list[PreflightCheck] = Field(default_factory=list)
+    project_dir: str = ""
+    project_name: str = ""
+
+
+# ---------------------------------------------------------------------------
+# iteration models
+# ---------------------------------------------------------------------------
+
+
+class CounterState(BaseModel):
+    """Track consecutive failure/idle counters across iterations."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    consecutive_timeouts: int = 0
+    consecutive_idle: int = 0
+    consecutive_no_changes: int = 0
+    consecutive_identical_error: int = 0
+    pause_cycles: int = 0
+
+
+class TimeoutResolution(BaseModel):
+    """Result of timeout calculation for a story."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    timeout_seconds: int = 900
+    reason: str = "default"
+    original_timeout: int = 900
+
+
+class StoryCompletionResult(BaseModel):
+    """Result of story completion detection."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    newly_completed: list[str] = Field(default_factory=list)
+    has_new_completions: bool = False
+    before_completed_ids: list[str] = Field(default_factory=list)
+    after_completed_ids: list[str] = Field(default_factory=list)
+
+
+class DeathLoopCheck(BaseModel):
+    """Result of death-loop detection."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    is_death_loop: bool = False
+    error_signature: str = ""
+    consecutive_identical: int = 0
+    max_allowed: int = 3
+
+
+class PauseCheckResult(BaseModel):
+    """Result of memory-pressure pause check."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    should_pause: bool = False
+    should_halt: bool = False
+    reason: str = ""
+    free_mb: int = 0
+    pause_cycles: int = 0
+    max_pause_cycles: int = 10
+
+
+# ---------------------------------------------------------------------------
 # session-state.json
 # ---------------------------------------------------------------------------
 

@@ -30,7 +30,8 @@ def handle_run(args: argparse.Namespace) -> int:
         print(error("Could not find .ralph/ templates directory."), file=sys.stderr)
         return 1
 
-    runtime = project / ".ralph" if (project / ".ralph").exists() else templates
+    runtime = templates / "projects" / project.name
+    runtime.mkdir(parents=True, exist_ok=True)
 
     # --- Workflow guard: prevent concurrent sessions ---
     import subprocess

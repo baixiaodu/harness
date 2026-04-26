@@ -9,7 +9,6 @@ import sys
 import time
 from pathlib import Path
 
-from harness.discovery import find_workspace_root
 from harness.logger import capture_stdout_stderr, get_logger
 
 
@@ -24,14 +23,11 @@ def run_ralph(
     no_overseer: bool = False,
 ) -> int:
     """Execute ralph.sh with proper environment variables."""
-    # Runtime state belongs in the project's .ralph/, not the templates dir.
-    # If the project doesn't have a .ralph/ yet, fall back to templates (legacy).
-    project_ralph = project_dir / ".ralph"
-    actual_runtime = project_ralph if project_ralph.exists() else runtime_dir
+    # Runtime state lives in workspace/.ralph/projects/<name>/
+    actual_runtime = templates_dir / "projects" / project_dir.name
+    actual_runtime.mkdir(parents=True, exist_ok=True)
 
-    workspace_root = find_workspace_root(runtime_dir)
-    if workspace_root is None:
-        workspace_root = project_dir
+    workspace_root = templates_dir.parent
 
     env = os.environ.copy()
     env["RALPH_TEMPLATES_DIR"] = str(templates_dir)
@@ -63,7 +59,7 @@ def run_ralph(
         cmd.append("--no-overseer")
     cmd.append(str(max_iter))
 
-    logger = get_logger(actual_runtime)
+    logger = get_logger(actual_runtime) if actual_runtime.exists() else get_logger(runtime_dir)
     log_file = logger.get_log_dir() / "ralph.stdout.log"
     start = time.time()
     logger.info(
@@ -109,7 +105,7 @@ def run_bootstrap(templates_dir: Path, runtime_dir: Path, project_dir: Path) -> 
         env["RALPH_TEMPLATES_DIR"] = str(templates_dir)
         env["RALPH_RUNTIME_DIR"] = str(runtime_dir)
         env["PROJECT_DIR"] = str(project_dir)
-        env["WORKSPACE_ROOT"] = str(find_workspace_root(runtime_dir) or project_dir)
+        env["WORKSPACE_ROOT"] = str(templates_dir.parent)
         proc = subprocess.run(
             ["bash", str(ralph_state), "--bootstrap"],
             env=env,
@@ -147,7 +143,7 @@ def run_recover(templates_dir: Path, runtime_dir: Path, project_dir: Path) -> in
     env["RALPH_TEMPLATES_DIR"] = str(templates_dir)
     env["RALPH_RUNTIME_DIR"] = str(runtime_dir)
     env["PROJECT_DIR"] = str(project_dir)
-    env["WORKSPACE_ROOT"] = str(find_workspace_root(runtime_dir) or project_dir)
+    env["WORKSPACE_ROOT"] = str(templates_dir.parent)
 
     proc = subprocess.run(
         ["bash", str(ralph_recovery)],
@@ -160,32 +156,18 @@ def run_recover(templates_dir: Path, runtime_dir: Path, project_dir: Path) -> in
 
 
 def run_sync(templates_dir: Path, _runtime_dir: Path, project_dir: Path) -> int:
-    """Sync .ralph/ templates to project .ralph/.
+    """Sync workspace .ralph/ templates from built-in harness template.
 
-    Synchronizes the workspace .ralph/ (templates_dir) to the project's .ralph/
-    target, safely handling symlinks.
+    Project-level .ralph/ no longer exists — runtime state lives in
+    workspace/.ralph/projects/<name>/ instead.
     """
-    from harness.commands.sync import _sync_ralph_dir, _update_workspace_ralph
+    from harness.commands.sync import _update_workspace_ralph
 
-    # Phase 1: Try to update workspace .ralph/ from built-in template
-    # Only applies when templates_dir is inside the harness workspace
     workspace = templates_dir.parent if templates_dir.name == ".ralph" else None
     if workspace and workspace.is_dir() and (workspace / "IDENTITY.md").is_file():
         _update_workspace_ralph(workspace)
-
-    # Phase 2: Sync workspace .ralph/ -> project .ralph/
-    target = project_dir / ".ralph"
-    if target.exists():
-        real_target = target.resolve() if target.is_symlink() else target
-        synced = _sync_ralph_dir(templates_dir, real_target)
-        print(f"Synced {templates_dir} -> {target} ({len(synced)} items)")
+        print(f"Synced workspace .ralph/ templates")
         return 0
-    # No target .ralph/ in project — copy entire dir
-    import shutil
-    shutil.copytree(
-        templates_dir, target,
-        ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'),
-        symlinks=False,
-    )
-    print(f"Copied {templates_dir} -> {target}")
+
+    print("No workspace template to sync")
     return 0

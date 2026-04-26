@@ -37,17 +37,29 @@ fi
 [ -z "$PROJECT_NAME" ] && { echo "[overseer] ERROR: Cannot detect project. Use --project-name NAME."; exit 1; }
 
 # Detect project dir
-PARENT_DIR="$(dirname "$RALPH_TEMPLATES_DIR")"
-if [ -d "$PARENT_DIR/.git" ] || [ -f "$PARENT_DIR/package.json" ] || [ -d "$PARENT_DIR/backend" ] || [ -d "$PARENT_DIR/frontend" ]; then
-  PROJECT_DIR="$PARENT_DIR"
+WORKSPACE_ROOT="$(dirname "$RALPH_TEMPLATES_DIR")"
+if [ -n "$PROJECT_NAME" ] && [ -d "$WORKSPACE_ROOT/projects/$PROJECT_NAME" ]; then
+  PROJECT_DIR="$WORKSPACE_ROOT/projects/$PROJECT_NAME"
+elif [ -f "$RALPH_TEMPLATES_DIR/session-state.json" ]; then
+  # Single-project layout: project IS the workspace
+  PROJECT_DIR="$WORKSPACE_ROOT"
 else
-  WORKSPACE_ROOT="$(dirname "$PARENT_DIR")"
-  [ -n "$PROJECT_NAME" ] && [ -d "$WORKSPACE_ROOT/projects/$PROJECT_NAME" ] && \
-    PROJECT_DIR="$WORKSPACE_ROOT/projects/$PROJECT_NAME"
-  PROJECT_DIR="${PROJECT_DIR:-$WORKSPACE_ROOT}"
+  PROJECT_DIR="$WORKSPACE_ROOT/projects/$PROJECT_NAME"
+  [ -d "$PROJECT_DIR" ] || PROJECT_DIR="$WORKSPACE_ROOT"
 fi
 
-RALPH_DIR="$PROJECT_DIR/.ralph"
+# Runtime state dir: prefer RALPH_RUNTIME_DIR, then multi-project, then single-project
+if [ -n "${RALPH_RUNTIME_DIR:-}" ]; then
+  RALPH_DIR="$RALPH_RUNTIME_DIR"
+elif [ -d "$RALPH_TEMPLATES_DIR/projects/$PROJECT_NAME" ]; then
+  RALPH_DIR="$RALPH_TEMPLATES_DIR/projects/$PROJECT_NAME"
+elif [ -f "$RALPH_TEMPLATES_DIR/session-state.json" ]; then
+  # Single-project layout: state lives directly in workspace/.ralph/
+  RALPH_DIR="$RALPH_TEMPLATES_DIR"
+else
+  RALPH_DIR="$RALPH_TEMPLATES_DIR/projects/$PROJECT_NAME"
+fi
+mkdir -p "$RALPH_DIR"
 STATE_FILE="$RALPH_DIR/session-state.json"
 PRD_FILE="$RALPH_DIR/prd.json"
 PROGRESS_FILE="$RALPH_DIR/progress.txt"

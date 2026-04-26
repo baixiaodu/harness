@@ -1,8 +1,7 @@
-"""harness sync — sync .ralph/ templates to project .ralph/.
+"""harness sync — sync workspace .ralph/ templates from built-in package.
 
-Two-phase sync:
-1. Re-sync workspace .ralph/ from built-in package template (if template is newer)
-2. Sync workspace .ralph/ -> project .ralph/ (safely handles symlinks)
+Single-phase sync only (workspace-level). Project-level .ralph/ no longer
+exists — runtime state lives in workspace/.ralph/projects/<name>/.
 """
 
 from __future__ import annotations
@@ -26,11 +25,7 @@ def _get_template_version(template_dir: Path) -> str:
 
 
 def _safe_copy(src: Path, dst: Path) -> None:
-    """Copy src to dst, safely handling dst symlinks.
-
-    - If dst is a symlink, unlink it first (preserve the target)
-    - Then copy src to dst (creating a real file/dir)
-    """
+    """Copy src to dst, safely handling dst symlinks."""
     if dst.is_symlink():
         dst.unlink()
     if src.is_dir():
@@ -38,98 +33,26 @@ def _safe_copy(src: Path, dst: Path) -> None:
             src, dst,
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
             symlinks=False,
-            dirs_exist_ok=False,
+            dirs_exist_ok=True,
         )
     else:
         shutil.copy2(src, dst)
 
 
-def _safe_symlink(src: Path, dst: Path) -> None:
-    """Create a symlink from dst to src, safely removing existing dst first."""
-    if dst.exists() or dst.is_symlink():
-        if dst.is_symlink() and dst.resolve() == src.resolve():
-            # Already a correct symlink
-            return
-        if dst.is_dir() and not dst.is_symlink():
-            shutil.rmtree(dst)
-        else:
-            dst.unlink()
-    # Use relative symlink for portability
-    src_abs = src.resolve()
-    dst_parent_abs = dst.parent.resolve()
-
-    # Find common prefix and compute relative path
-    dst_parts = list(dst_parent_abs.parts)
-    src_parts = list(src_abs.parts)
-
-    common_len = 0
-    while (common_len < len(dst_parts) and
-           common_len < len(src_parts) and
-           dst_parts[common_len] == src_parts[common_len]):
-        common_len += 1
-
-    # Number of directories to go up from dst.parent to common ancestor
-    levels_up = len(dst_parts) - common_len
-    rel_parts = [".."] * levels_up + src_parts[common_len:]
-    rel_path = Path(*rel_parts)
-
-    dst.symlink_to(rel_path)
-
-
 def _sync_ralph_dir(src: Path, dst: Path) -> list[str]:
-    """Recursively sync files from src to dst, safely handles symlinks.
-
-    SAFETY: always resolves symlinks before writing to avoid accidentally
-    overwriting the symlink target (e.g., if dst/item is a symlink to src/item).
-
-    Strategy for multi-project workspaces:
-    - lib/: symlink to shared workspace .ralph/lib/ (versioned together)
-    - prompts/: symlink to shared workspace .ralph/prompts/
-    - Other .sh scripts: symlink (ralph.sh, ralph-state.sh, etc.)
-    - State directories: real directories (logs/, archives/, phases/, etc.)
-    """
-    # Always symlinked (shared code/templates, no project state)
-    ALWAYS_SYMLINK = {
-        "lib",
-        "prompts",
-        "ralph.sh",
-        "ralph-state.sh",
-        "ralph-runner.sh",
-        "ralph-loop-handlers.sh",
-        "ralph-phases.sh",
-        "ralph-overseer.sh",
-        "ralph-watchdog.sh",
-        "ralph-recovery.sh",
-        "ralph-resume.sh",
-        "wiki-lint.sh",
-        "AGENTS.md",
-        "CLAUDE.md",
-        "VERSION",
-        "constraints.yaml",
-        "prompt.md",
-        "prd.json.example",
-    }
-
+    """Sync files from src to dst, skipping projects/ subdirectory."""
     synced: list[str] = []
     for item in src.iterdir():
-        if item.name in ("__pycache__", ".DS_Store"):
+        if item.name in ("__pycache__", ".DS_Store", "projects"):
             continue
         if item.suffix in (".pyc", ".pyo"):
             continue
         dest = dst / item.name
 
-        # Use symlink for shared code/templates (not stateful items)
-        if item.name in ALWAYS_SYMLINK:
-            _safe_symlink(item, dest)
-            synced.append(f"{item.name} (symlink)")
-            continue
-
-        # Safely remove existing file/symlink/directory for stateful items
         if dest.is_symlink() or dest.is_file():
             dest.unlink()
         elif dest.is_dir():
             shutil.rmtree(dest)
-        # Copy from src to dest
         _safe_copy(item, dest)
         synced.append(item.name)
     return synced
@@ -155,7 +78,6 @@ def _update_workspace_ralph(workspace: Path) -> bool:
     template_ver = _get_template_version(builtin)
     workspace_ver = _get_template_version(workspace_ralph)
 
-    # Compare versions — simple string comparison works for semver
     if template_ver <= workspace_ver:
         return False
 
@@ -168,21 +90,19 @@ def _update_workspace_ralph(workspace: Path) -> bool:
 
 
 def register_sync(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
-    parser = subparsers.add_parser("sync", help="Sync .ralph/ templates to project .ralph/")
-    parser.add_argument("project", nargs="?", help="Project name (default: from .env.harness or cwd)")
+    parser = subparsers.add_parser("sync", help="Sync workspace .ralph/ templates from built-in package")
+    parser.add_argument("project", nargs="?", help="Project name (for context, not used for sync)")
     parser.add_argument("--no-template-update", action="store_true",
                         help="Skip updating workspace .ralph/ from built-in template")
     parser.add_argument("--force-template", action="store_true",
                         help="Force workspace .ralph/ update even if versions match")
-    parser.add_argument("--templates-only", action="store_true",
-                        help="Only sync workspace .ralph/ from template, skip project sync")
     parser.set_defaults(func=handle_sync)
 
 
 def handle_sync(args: argparse.Namespace) -> int:
     project, workspace = resolve_project(args.project)
 
-    # Phase 1: Update workspace .ralph/ from built-in template (unless skipped)
+    # Update workspace .ralph/ from built-in template (unless skipped)
     if not getattr(args, "no_template_update", False):
         updated = _update_workspace_ralph(workspace)
         if getattr(args, "force_template", False) and not updated:
@@ -196,29 +116,5 @@ def handle_sync(args: argparse.Namespace) -> int:
                 pass
     else:
         print(info("Skipping template update (--no-template-update)"))
-
-    # If --templates-only, stop here
-    if getattr(args, "templates_only", False):
-        print(ok("Templates sync complete (--templates-only)."))
-        return 0
-
-    # Phase 2: Sync workspace .ralph/ -> project .ralph/
-    templates = workspace / ".ralph"
-    if not templates.is_dir():
-        print(error(f"Workspace .ralph/ not found at {templates}"), file=sys.stderr)
-        return 1
-
-    target = project / ".ralph"
-    if target.exists():
-        print(info(f"Syncing {templates} -> {target}"))
-        # Resolve target to real path if it's a symlink, to avoid
-        # accidentally syncing to the symlink target (which is the source!)
-        real_target = target.resolve() if target.is_symlink() else target
-        synced = _sync_ralph_dir(templates, real_target)
-        print(ok(f"Sync complete. {len(synced)} items updated."))
-    else:
-        print(info(f"Copying {templates} -> {target}"))
-        shutil.copytree(templates, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
-        print(ok("Copy complete."))
 
     return 0

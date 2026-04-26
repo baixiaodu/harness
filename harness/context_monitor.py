@@ -308,8 +308,11 @@ def scan_ralph() -> dict[str, Any]:
     for project_dir in projects_base.iterdir():
         session_file = project_dir / "memory" / "session-state.json"
         if not session_file.exists():
-            # Also check in .ralph/ subdir
-            session_file = project_dir / ".ralph" / "session-state.json"
+            # Check in workspace/.ralph/projects/<name>/
+            from harness.discovery import find_templates_dir
+            templates = find_templates_dir()
+            if templates:
+                session_file = templates / "projects" / project_dir.name / "session-state.json"
         if not session_file.exists():
             continue
 
@@ -489,9 +492,9 @@ def scan_all(workspace_root: Path | None = None) -> dict[str, Any]:
 def _resolve_workspace_root() -> Path | None:
     """Try to find workspace root from cwd or env."""
     cwd = Path.cwd()
-    # Walk up looking for .ralph/
+    # Walk up looking for workspace root (.ralph/ + IDENTITY.md)
     for _ in range(5):
-        if (cwd / ".ralph").exists():
+        if (cwd / ".ralph").is_dir() and (cwd / "IDENTITY.md").is_file():
             return cwd
         parent = cwd.parent
         if parent == cwd:
