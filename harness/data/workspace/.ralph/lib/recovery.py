@@ -211,7 +211,7 @@ def recover_disk_full(project_dir: Path, ralph_dir: Path) -> str:
     import time
     now = time.time()
     if ralph_dir.exists():
-        for f in ralph_dir.glob("ralph-*.log"):
+        for f in (ralph_dir / "logs").glob("ralph-*.log"):
             if now - f.stat().st_mtime > 86400:
                 f.unlink(missing_ok=True)
     return "clean_artifacts"
@@ -337,7 +337,7 @@ def handle_failure(failure_path: Path, state_path: Path,
     if check_max_attempts(failure.attempt_number, failure.max_recovery_attempts):
         skip_story(failure.story_id, state_path,
                    f"Exceeded {failure.max_recovery_attempts} recovery attempts",
-                   prd_path=ralph_dir / "prd.json")
+                   prd_path=ralph_dir / "state" / "prd.json")
         return "skip_story"
 
     # Restore working tree
@@ -358,7 +358,7 @@ def handle_failure(failure_path: Path, state_path: Path,
     if action == "skip_story":
         skip_story(failure.story_id, state_path,
                    f"fallback_chain: {failure_type} exhausted",
-                   prd_path=ralph_dir / "prd.json")
+                   prd_path=ralph_dir / "state" / "prd.json")
         return "skip_story"
 
     # Apply recovery
@@ -366,7 +366,7 @@ def handle_failure(failure_path: Path, state_path: Path,
     if action == "increased_timeout":
         timeout = failure.timeout_seconds or 900
         action, timeout = recover_timeout(
-            failure.story_id, timeout, ralph_dir / "recovery-config.json",
+            failure.story_id, timeout, ralph_dir / "diagnostics" / "recovery-config.json",
         )
         output = f"Timeout increased to {timeout}s"
 
@@ -396,7 +396,7 @@ def handle_failure(failure_path: Path, state_path: Path,
     elif action == "simplify_and_commit":
         recover_idle_loop(
             failure.story_id,
-            progress_path or (ralph_dir / "progress.txt"),
+            progress_path or (ralph_dir / "state" / "progress.txt"),
         )
         output = "Wrote simplification guidance"
 
@@ -405,7 +405,7 @@ def handle_failure(failure_path: Path, state_path: Path,
 
     # Record recovery
     record_recovery(
-        ralph_dir / "recovery-config.json",
+        ralph_dir / "diagnostics" / "recovery-config.json",
         failure.story_id, action, output, failure.attempt_number,
     )
 

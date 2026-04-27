@@ -5,8 +5,8 @@
 **6a. Archive previous run** (if prd.json + progress.txt both exist and non-empty):
 
 ```bash
-PRD_FILE="projects/$PROJECT_NAME/.ralph/prd.json"
-PROGRESS_FILE="projects/$PROJECT_NAME/.ralph/progress.txt"
+PRD_FILE="projects/$PROJECT_NAME/.ralph/state/prd.json"
+PROGRESS_FILE="projects/$PROJECT_NAME/.ralph/state/progress.txt"
 
 if [ -f "$PRD_FILE" ] && [ -s "$PRD_FILE" ] && [ -f "$PROGRESS_FILE" ] && [ -s "$PROGRESS_FILE" ]; then
   PREV_BRANCH=$(jq -r '.branchName // "unknown"' "$PRD_FILE")
@@ -20,7 +20,7 @@ fi
 
 **5b.** Run `/prd` skill with full context (skip clarifying questions). Save to `projects/$PROJECT_NAME/prd-<slug>.md`.
 
-**5c.** Run `/ralph` skill with PRD content → produces `projects/$PROJECT_NAME/.ralph/prd.json`.
+**5c.** Run `/ralph` skill with PRD content → produces `projects/$PROJECT_NAME/.ralph/state/prd.json`.
 
 **5d. Validate:**
 

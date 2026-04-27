@@ -40,7 +40,7 @@ fi
 WORKSPACE_ROOT="$(dirname "$RALPH_TEMPLATES_DIR")"
 if [ -n "$PROJECT_NAME" ] && [ -d "$WORKSPACE_ROOT/projects/$PROJECT_NAME" ]; then
   PROJECT_DIR="$WORKSPACE_ROOT/projects/$PROJECT_NAME"
-elif [ -f "$RALPH_TEMPLATES_DIR/session-state.json" ]; then
+elif [ -f "$RALPH_TEMPLATES_DIR/state/session-state.json" ]; then
   # Single-project layout: project IS the workspace
   PROJECT_DIR="$WORKSPACE_ROOT"
 else
@@ -53,19 +53,19 @@ if [ -n "${RALPH_RUNTIME_DIR:-}" ]; then
   RALPH_DIR="$RALPH_RUNTIME_DIR"
 elif [ -d "$RALPH_TEMPLATES_DIR/projects/$PROJECT_NAME" ]; then
   RALPH_DIR="$RALPH_TEMPLATES_DIR/projects/$PROJECT_NAME"
-elif [ -f "$RALPH_TEMPLATES_DIR/session-state.json" ]; then
+elif [ -f "$RALPH_TEMPLATES_DIR/state/session-state.json" ]; then
   # Single-project layout: state lives directly in workspace/.ralph/
   RALPH_DIR="$RALPH_TEMPLATES_DIR"
 else
   RALPH_DIR="$RALPH_TEMPLATES_DIR/projects/$PROJECT_NAME"
 fi
 mkdir -p "$RALPH_DIR"
-STATE_FILE="$RALPH_DIR/session-state.json"
-PRD_FILE="$RALPH_DIR/prd.json"
-PROGRESS_FILE="$RALPH_DIR/progress.txt"
-OVERSEER_STATUS="$RALPH_DIR/overseer-status.json"
-OVERSEER_LOG="$RALPH_DIR/overseer.log"
-ACTION_SIGNAL="$RALPH_DIR/.overseer-action"
+STATE_FILE="$RALPH_DIR/state/session-state.json"
+PRD_FILE="$RALPH_DIR/state/prd.json"
+PROGRESS_FILE="$RALPH_DIR/state/progress.txt"
+OVERSEER_STATUS="$RALPH_DIR/diagnostics/overseer-status.json"
+OVERSEER_LOG="$RALPH_DIR/diagnostics/overseer.log"
+ACTION_SIGNAL="$RALPH_DIR/state/.overseer-action"
 
 echo "[overseer] Watching project: $PROJECT_NAME"
 echo "[overseer] Check interval: ${CHECK_INTERVAL}s, auto-heal: $AUTO_HEAL"
@@ -109,7 +109,7 @@ while true; do
     RALPH_ALIVE=true
   else
     # Fallback: check heartbeat file freshness (supports harness run without tmux)
-    HEARTBEAT_FILE="$RALPH_DIR/.heartbeat"
+    HEARTBEAT_FILE="$RALPH_DIR/state/.heartbeat"
     if [ -f "$HEARTBEAT_FILE" ]; then
       HEARTBEAT_TS=$(cat "$HEARTBEAT_FILE" | cut -d'|' -f2 2>/dev/null || echo "0")
       if [ -n "$HEARTBEAT_TS" ] && [ "$HEARTBEAT_TS" -gt 0 ] 2>/dev/null; then
@@ -129,8 +129,8 @@ while true; do
     RALPH_ALIVE=false
     if tmux has-session -t "ralph-${PROJECT_NAME}" 2>/dev/null; then
       RALPH_ALIVE=true
-    elif [ -f "$RALPH_DIR/.heartbeat" ]; then
-      HEARTBEAT_TS=$(cat "$RALPH_DIR/.heartbeat" | cut -d'|' -f2 2>/dev/null || echo "0")
+    elif [ -f "$RALPH_DIR/state/.heartbeat" ]; then
+      HEARTBEAT_TS=$(cat "$RALPH_DIR/state/.heartbeat" | cut -d'|' -f2 2>/dev/null || echo "0")
       if [ -n "$HEARTBEAT_TS" ] && [ "$HEARTBEAT_TS" -gt 0 ] 2>/dev/null; then
         NOW2=$(date +%s)
         HEARTBEAT_AGE=$((NOW2 - HEARTBEAT_TS))
@@ -155,7 +155,7 @@ while true; do
       fi
 
       # --- Kill orphan processes ---
-      if [ -f "$RALPH_DIR/.ralph-shell.pid" ]; then
+      if [ -f "$RALPH_DIR/state/.ralph-shell.pid" ]; then
         ORPHAN_SHELL=$(cat "$RALPH_DIR/.ralph-shell.pid" 2>/dev/null || echo "")
         if [ -n "$ORPHAN_SHELL" ] && kill -0 "$ORPHAN_SHELL" 2>/dev/null; then
           log "  Killing orphan shell (PID: $ORPHAN_SHELL) and its children"
@@ -163,7 +163,7 @@ while true; do
           kill "$ORPHAN_SHELL" 2>/dev/null || true
           _log_event "INFO" "overseer" "orphan_killed" "{\"shell_pid\":$ORPHAN_SHELL}"
         fi
-        rm -f "$RALPH_DIR/.ralph-shell.pid"
+        rm -f "$RALPH_DIR/state/.ralph-shell.pid"
       fi
 
       rm -f "$ACTION_SIGNAL"
@@ -241,8 +241,8 @@ while true; do
 
     # Sustained memory pressure: write .pause after threshold consecutive low checks
     if [ "$MEMORY_LOW_COUNT" -ge "$MEMORY_LOW_THRESHOLD" ] 2>/dev/null; then
-      if [ ! -f "$RALPH_DIR/.pause" ]; then
-        echo "memory_pressure — system memory critically low (${FREE_MB}MB free, sustained ${MEMORY_LOW_COUNT} checks)" > "$RALPH_DIR/.pause"
+      if [ ! -f "$RALPH_DIR/state/.pause" ]; then
+        echo "memory_pressure — system memory critically low (${FREE_MB}MB free, sustained ${MEMORY_LOW_COUNT} checks)" > "$RALPH_DIR/state/.pause"
         log "  AUTO: Wrote .pause marker (sustained low memory)"
         _log_event "WARN" "overseer" "pause_marker_set" "{\"reason\":\"sustained_memory_pressure\",\"free_mb\":$FREE_MB,\"consecutive_checks\":$MEMORY_LOW_COUNT}"
       fi

@@ -36,7 +36,7 @@ run_tool_iteration() {
 
   # --- Symlink runtime files into PROJECT_DIR ---
   # Runtime state (prd.json, progress.txt, session-state.json) lives in
-  # RALPH_RUNTIME_DIR (workspace/.ralph/projects/<name>/).  Create symlinks
+  # RALPH_RUNTIME_DIR/state/ (workspace/.ralph/projects/<name>/state/).  Create symlinks
   # in PROJECT_DIR so Claude can access them with relative paths.
   # Remove any project-level .ralph/ directory first (legacy migration).
   if [ -d "$PROJECT_DIR/.ralph" ]; then
@@ -56,13 +56,13 @@ run_tool_iteration() {
   fi
   # Create/update symlinks for runtime state files
   for _rt_file in prd.json progress.txt session-state.json; do
-    if [ -f "$RALPH_RUNTIME_DIR/$_rt_file" ]; then
+    if [ -f "$RALPH_RUNTIME_DIR/state/$_rt_file" ]; then
       _link="$PROJECT_DIR/$_rt_file"
       # Update existing symlink or create new; skip if it's a real file (user-created)
       if [ -L "$_link" ]; then
-        ln -sf "$RALPH_RUNTIME_DIR/$_rt_file" "$_link"
+        ln -sf "$RALPH_RUNTIME_DIR/state/$_rt_file" "$_link"
       elif [ ! -e "$_link" ]; then
-        ln -s "$RALPH_RUNTIME_DIR/$_rt_file" "$_link"
+        ln -s "$RALPH_RUNTIME_DIR/state/$_rt_file" "$_link"
       fi
     fi
   done
@@ -72,7 +72,7 @@ run_tool_iteration() {
 
   # Read current agent from session state (handoff support)
   local current_agent
-  current_agent=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" get_current_agent "$RALPH_RUNTIME_DIR/session-state.json" 2>/dev/null || echo "coding")
+  current_agent=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" get_current_agent "$RALPH_RUNTIME_DIR/state/session-state.json" 2>/dev/null || echo "coding")
 
   # Assemble prompt via Python (Lost-in-the-Middle optimization + context history + agent-specific prompt)
   python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" assemble_prompt "$RALPH_RUNTIME_DIR" \

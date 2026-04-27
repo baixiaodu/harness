@@ -137,7 +137,7 @@ Run critic (max 2 rounds). Blocking FAIL → FATAL.
 - **10**: Launch Ralph in tmux. Iterations: multi=20, single=10-20 based on story count
 - **11**: Memory Protocol → report → HEARTBEAT_OK
 
-Launch: `tmux new-session -d -s "ralph-${PROJECT_NAME}" -c "projects/$PROJECT_NAME" ".ralph/ralph.sh [--manifest] $MAX_ITER 2>&1 | tee ralph-\$(date +%Y%m%d-%H%M).log"`
+Launch: `tmux new-session -d -s "ralph-${PROJECT_NAME}" -c "projects/$PROJECT_NAME" "mkdir -p .ralph/projects/$PROJECT_NAME/logs && .ralph/ralph.sh [--manifest] $MAX_ITER 2>&1 | tee .ralph/projects/$PROJECT_NAME/logs/ralph-\$(date +%Y%m%d-%H%M).log"`
 
 → **Full details**: `steps/06-launch.md`
 

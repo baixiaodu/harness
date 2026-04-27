@@ -1,6 +1,6 @@
 # Step 8: Critic Review
 
-Inline review of `projects/$PROJECT_NAME/.ralph/prd.json`. Max 2 rounds.
+Inline review of `projects/$PROJECT_NAME/.ralph/state/prd.json`. Max 2 rounds.
 
 ## Severity Classification
 

@@ -37,7 +37,7 @@ def resolve_runtime_dir(script_dir: Path) -> Path:
     use it as runtime. Otherwise use script_dir itself.
     """
     sd = script_dir.resolve()
-    if (sd / "prd.json").exists():
+    if (sd / "state" / "prd.json").exists() or (sd / "prd.json").exists():
         return sd
     return sd
 
@@ -104,12 +104,12 @@ def find_all_projects(workspace_root: Path) -> list[Path]:
     ralph_projects = workspace_root / ".ralph" / "projects"
     if ralph_projects.exists():
         for candidate in sorted(ralph_projects.iterdir()):
-            if candidate.is_dir() and (candidate / "session-state.json").exists():
+            if candidate.is_dir() and ((candidate / "state" / "session-state.json").exists() or (candidate / "session-state.json").exists()):
                 project_dir = workspace_root / "projects" / candidate.name
                 if project_dir.is_dir():
                     projects.append(project_dir)
     # Also check workspace-level .ralph (single-project layout)
-    if (workspace_root / ".ralph" / "session-state.json").exists():
+    if (workspace_root / ".ralph" / "state" / "session-state.json").exists() or (workspace_root / ".ralph" / "session-state.json").exists():
         projects.append(workspace_root)
     return projects
 

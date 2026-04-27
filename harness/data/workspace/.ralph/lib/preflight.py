@@ -84,7 +84,7 @@ def run_preflight(
         ))
 
     # 3. PRD / manifest validation
-    prd_file = runtime_dir / "prd.json"
+    prd_file = runtime_dir / "state" / "prd.json"
     if manifest_file and Path(manifest_file).exists():
         checks.append(PreflightCheck(
             name="prd", status="pass",

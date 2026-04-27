@@ -26,14 +26,14 @@ check_project() {
 
   # Resolve runtime dir: multi-project first, then single-project fallback
   local ralph_runtime_dir="$RALPH_DIR/projects/$project_name"
-  if [ ! -d "$ralph_runtime_dir" ] && [ -f "$RALPH_DIR/session-state.json" ]; then
+  if [ ! -d "$ralph_runtime_dir" ] && [ -f "$RALPH_DIR/state/session-state.json" ]; then
     # Single-project layout: state lives directly in workspace/.ralph/
     ralph_runtime_dir="$RALPH_DIR"
     project_dir="$WORKSPACE_DIR"
   fi
 
-  local state_file="$ralph_runtime_dir/session-state.json"
-  local progress_file="$ralph_runtime_dir/progress.txt"
+  local state_file="$ralph_runtime_dir/state/session-state.json"
+  local progress_file="$ralph_runtime_dir/state/progress.txt"
 
   echo "[watchdog] Checking project: $project_name"
 
@@ -98,7 +98,7 @@ check_project() {
 
           # Write a synthetic failure snapshot so recovery can work
           mkdir -p "$ralph_runtime_dir"
-          local failure_file="$ralph_runtime_dir/failure-snapshot.json"
+          local failure_file="$ralph_runtime_dir/diagnostics/failure-snapshot.json"
           local now
           now=$(date -u +"%Y-%m-%dT%H:%M:%S+08:00")
           local timeout
@@ -157,8 +157,8 @@ restart_session() {
   local ralph_runtime_dir="$RALPH_DIR/projects/$project_name"
 
   # Get timeout from recovery config if set
-  local state_file="$ralph_runtime_dir/session-state.json"
-  local recovery_file="$ralph_runtime_dir/recovery-config.json"
+  local state_file="$ralph_runtime_dir/state/session-state.json"
+  local recovery_file="$ralph_runtime_dir/diagnostics/recovery-config.json"
   local timeout=900
 
   if [ -f "$recovery_file" ] && [ -f "$state_file" ]; then
@@ -187,7 +187,7 @@ restart_session() {
 
   # Launch new tmux session
   tmux new-session -d -s "$session_name" -c "$project_dir" \
-    "HOME=/home/sandbox $runner --tool claude 15 2>&1 | tee $ralph_runtime_dir/ralph-\$(date +%Y%m%d-%H%M)-recovered.log"
+    "HOME=/home/sandbox $runner --tool claude 15 2>&1 | tee $ralph_runtime_dir/logs/ralph-\$(date +%Y%m%d-%H%M)-recovered.log"
 
   echo "[watchdog] Restarted session: $session_name (timeout: ${timeout}s)"
 }
@@ -206,7 +206,7 @@ else
   done
 
   # Also check multi-project runtime dirs that may have crashed
-  for state_file in "$WORKSPACE_DIR"/.ralph/projects/*/session-state.json; do
+  for state_file in "$WORKSPACE_DIR"/.ralph/projects/*/state/session-state.json; do
     if [ -f "$state_file" ]; then
       project=$(basename "$(dirname "$state_file")")
       session="ralph-${project}"
@@ -218,7 +218,7 @@ else
   done
 
   # Also check single-project layout (session-state.json directly in workspace/.ralph/)
-  if [ -f "$WORKSPACE_DIR/.ralph/session-state.json" ]; then
+  if [ -f "$WORKSPACE_DIR/.ralph/state/session-state.json" ]; then
     if ! tmux has-session -t "ralph-workspace" 2>/dev/null; then
       check_project "workspace"
     fi

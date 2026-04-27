@@ -20,15 +20,15 @@ _log_event() {
     > /dev/null 2>&1 || true
 }
 
-FAILURE_FILE="$SCRIPT_DIR/failure-snapshot.json"
-STATE_FILE="$SCRIPT_DIR/session-state.json"
+FAILURE_FILE="$SCRIPT_DIR/diagnostics/failure-snapshot.json"
+STATE_FILE="$SCRIPT_DIR/state/session-state.json"
 
 # Pre-flight
 if [ ! -f "$FAILURE_FILE" ]; then
-  echo "[recovery] No failure-snapshot.json — nothing to recover"; echo "no_failure"; exit 0
+  echo "[recovery] No diagnostics/failure-snapshot.json — nothing to recover"; echo "no_failure"; exit 0
 fi
 if [ ! -f "$STATE_FILE" ]; then
-  echo "[recovery] No session-state.json — cannot recover"
+  echo "[recovery] No state/session-state.json — cannot recover"
   _log_event "ERROR" "ralph" "recovery_failed" "{\"reason\":\"no_session_state\"}"
   exit 1
 fi
@@ -42,7 +42,7 @@ _log_event "INFO" "ralph" "recovery_start" "{\"story_id\":\"$STORY_ID\",\"attemp
 
 # Delegate to Python
 result=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" handle_recovery "$FAILURE_FILE" --input \
-  "{\"state_path\":\"$STATE_FILE\",\"project_dir\":\"$PROJECT_DIR\",\"ralph_dir\":\"$SCRIPT_DIR\",\"progress_path\":\"$SCRIPT_DIR/progress.txt\"}")
+  "{\"state_path\":\"$STATE_FILE\",\"project_dir\":\"$PROJECT_DIR\",\"ralph_dir\":\"$SCRIPT_DIR\",\"progress_path\":\"$SCRIPT_DIR/state/progress.txt\"}")
 
 _log_event "INFO" "ralph" "recovery_end" "{\"story_id\":\"$STORY_ID\",\"result\":$(echo "$result" | jq -Rs .)}"
 

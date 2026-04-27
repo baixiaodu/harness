@@ -231,7 +231,7 @@ set_timeout_override() {
 
 state_snapshot_working_tree() {
   local script_dir="$1" project_dir="$2" story_id="$3"
-  local state_file="$script_dir/session-state.json"
+  local state_file="$script_dir/state/session-state.json"
   [ -d "$project_dir" ] || { echo "[snapshot] No project dir — skip" >&2; return; }
   _python_cli snapshot_working_tree "$state_file" --input \
     "{\"project_dir\":\"$project_dir\",\"story_id\":\"$story_id\"}" > /dev/null 2>&1 || true
@@ -240,7 +240,7 @@ state_snapshot_working_tree() {
 
 state_restore_working_tree() {
   local script_dir="$1" project_dir="$2"
-  local state_file="$script_dir/session-state.json"
+  local state_file="$script_dir/state/session-state.json"
   [ -f "$state_file" ] || return
   [ -d "$project_dir" ] || return
   cd "$project_dir" 2>/dev/null || return

@@ -12,8 +12,8 @@ You are an autonomous coding agent working on a software project.
 
 ## Your Task
 
-1. Read the PRD at `$RALPH_RUNTIME_DIR/prd.json`
-2. Read the progress log at `$RALPH_RUNTIME_DIR/progress.txt` (check Codebase Patterns section first)
+1. Read the PRD at `$RALPH_RUNTIME_DIR/state/prd.json`
+2. Read the progress log at `$RALPH_RUNTIME_DIR/state/progress.txt` (check Codebase Patterns section first)
 3. Check you're on the correct branch from PRD `branchName`. If not, check it out or create from main.
 4. Pick the **highest priority** user story where `passes: false`
 5. Implement that single user story
@@ -21,11 +21,11 @@ You are an autonomous coding agent working on a software project.
 7. Update CLAUDE.md files if you discover reusable patterns (see below)
 8. If checks pass, commit ALL changes with message: `feat: [Story ID] - [Story Title]`
 9. Update the PRD to set `passes: true` for the completed story
-10. Append your progress to `$RALPH_RUNTIME_DIR/progress.txt`
+10. Append your progress to `$RALPH_RUNTIME_DIR/state/progress.txt`
 
 ## Progress Report Format
 
-APPEND to `$RALPH_RUNTIME_DIR/progress.txt` (never replace, always append):
+APPEND to `$RALPH_RUNTIME_DIR/state/progress.txt` (never replace, always append):
 ```
 ## [Date/Time] - [Story ID]
 - What was implemented
@@ -44,7 +44,7 @@ The learnings section is critical - it helps future iterations avoid repeating m
 
 ## Consolidate Patterns
 
-If you discover a **reusable pattern** that future iterations should know, add it to the `## Codebase Patterns` section at the TOP of `$RALPH_RUNTIME_DIR/progress.txt` (create it if it doesn't exist). This section should consolidate the most important learnings:
+If you discover a **reusable pattern** that future iterations should know, add it to the `## Codebase Patterns` section at the TOP of `$RALPH_RUNTIME_DIR/state/progress.txt` (create it if it doesn't exist). This section should consolidate the most important learnings:
 
 ```
 ## Codebase Patterns
@@ -77,7 +77,7 @@ Before committing, check if any edited files have learnings worth preserving in 
 **Do NOT add:**
 - Story-specific implementation details
 - Temporary debugging notes
-- Information already in `$RALPH_RUNTIME_DIR/progress.txt`
+- Information already in `$RALPH_RUNTIME_DIR/state/progress.txt`
 
 Only update CLAUDE.md if you have **genuinely reusable knowledge** that would help future work in that directory.
 
@@ -110,11 +110,11 @@ If there are still stories with `passes: false`, end your response normally (ano
 ## Workflow Discipline — MANDATORY
 
 1. **One story at a time**: You MUST implement exactly ONE userStory per iteration.
-2. **Strict sequential order**: Work on stories in the exact order they appear in `$RALPH_RUNTIME_DIR/prd.json`. Story N MUST NOT be started until stories 1..N-1 have `passes: true`.
+2. **Strict sequential order**: Work on stories in the exact order they appear in `$RALPH_RUNTIME_DIR/state/prd.json`. Story N MUST NOT be started until stories 1..N-1 have `passes: true`.
 3. **No skipping**: You MUST NOT mark a story `passes: true` unless ALL preceding stories are also `passes: true`.
 4. **No premature completion**: Do NOT mark `passes: true` if acceptance criteria are not met. It is better to leave `passes: false` and report blockers.
 5. **No cross-story work**: Do NOT create files, modify code, or run commands that belong to a different story. Focus ONLY on the current story's scope.
-6. **Completion verification**: Before marking `passes: true`, re-read `$RALPH_RUNTIME_DIR/prd.json` to confirm the story you completed is indeed the first pending one.
+6. **Completion verification**: Before marking `passes: true`, re-read `$RALPH_RUNTIME_DIR/state/prd.json` to confirm the story you completed is indeed the first pending one.
 7. **No skills during loop**: You are inside a Ralph loop. You MUST NOT trigger any skill (e.g., `session-end`, `implement`, `universal-plan`, `ci-check`, etc.). Do NOT call `Skill(...)`. Do NOT invoke slash commands (`/implement`, `/plan`, etc.). Focus only on implementing the current user story.
 8. **Violation = halt**: If you discover you are working on the wrong story, STOP immediately and report the violation. Do NOT continue.
 
@@ -123,7 +123,7 @@ If there are still stories with `passes: false`, end your response normally (ano
 - Work on ONE story per iteration
 - Commit frequently
 - Keep CI green
-- Read the Codebase Patterns section in `$RALPH_RUNTIME_DIR/progress.txt` before starting
+- Read the Codebase Patterns section in `$RALPH_RUNTIME_DIR/state/progress.txt` before starting
 
 ## Git Safety — CRITICAL
 
@@ -147,7 +147,7 @@ Before marking US-FINAL as `passes: true`, you MUST verify ALL of these:
 2. Dev server is running and responding (curl to the dev URL returns 200). If not running, start it and wait for ready.
 3. Archive exists: `ls archives/YYYY-MM-DD/<feature>/prd.json` succeeds. If not, create the archive now.
 4. Run the project's test suite (e.g., `npm test`, `pytest`, `go test`) — all checks must pass.
-5. **Wiki lint** (if `$WORKSPACE_ROOT/wiki/` exists): run `bash $WORKSPACE_ROOT/.ralph/wiki-lint.sh $WORKSPACE_ROOT`, note any issues in `$RALPH_RUNTIME_DIR/progress.txt`. Non-blocking — wiki issues don't block completion.
+5. **Wiki lint** (if `$WORKSPACE_ROOT/wiki/` exists): run `bash $WORKSPACE_ROOT/.ralph/wiki-lint.sh $WORKSPACE_ROOT`, note any issues in `$RALPH_RUNTIME_DIR/state/progress.txt`. Non-blocking — wiki issues don't block completion.
 
 If ANY of these fail, fix them before marking complete. Do NOT mark passes: true and move on.
 
@@ -273,7 +273,7 @@ After implementing any story that touches frontend (components, pages, styles, l
 5. **List every mismatch** found — even minor ones
 6. **Fix ALL mismatches** in the SAME iteration
 7. **Re-verify** — take a second screenshot confirming fixes
-8. **Log Browser QA result** in `$RALPH_RUNTIME_DIR/progress.txt` (see format below)
+8. **Log Browser QA result** in `$RALPH_RUNTIME_DIR/state/progress.txt` (see format below)
 
 **If browser QA reveals errors: the story is NOT complete.** You must fix and re-verify before marking `passes: true`. Do NOT defer fixes to the next iteration. The next iteration will pick up the NEXT story — not your unfinished work.
 
@@ -301,7 +301,7 @@ Before marking ANY story as `passes: true`:
 
 **Hard rule: If ANY check fails, fix it in the SAME iteration. Never mark `passes: true` with known failures. Never defer bug fixes to the next iteration.**
 
-### Progress Report Format (APPEND to `$RALPH_RUNTIME_DIR/progress.txt`, never replace)
+### Progress Report Format (APPEND to `$RALPH_RUNTIME_DIR/state/progress.txt`, never replace)
 
 ```
 ## [Date/Time] - [Story ID]

@@ -38,7 +38,7 @@ handle_idle_loop() {
 
   state_snapshot_working_tree "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" "$CURRENT_STORY_ID" 2>/dev/null || true
 
-  state_record_failure "$RALPH_RUNTIME_DIR/failure-snapshot.json" "$STATE_FILE" \
+  state_record_failure "$RALPH_RUNTIME_DIR/diagnostics/failure-snapshot.json" "$STATE_FILE" \
     "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$iter" 0 0 "$duration" "$OUTPUT" "$PROGRESS_FILE" "idle_loop"
 
   if [ -d "$PROJECT_DIR" ]; then
@@ -115,7 +115,7 @@ handle_timeout() {
     return 0
   fi
 
-  local dump_dir="$RALPH_RUNTIME_DIR/timeout-dumps"
+  local dump_dir="$RALPH_RUNTIME_DIR/diagnostics/timeout-dumps"
   mkdir -p "$dump_dir"
   local dump_file="$dump_dir/iteration-${iter}-$(date +%Y%m%d-%H%M%S).log"
   echo "$OUTPUT" > "$dump_file"
@@ -132,7 +132,7 @@ handle_timeout() {
   CURRENT_STORY_ID=$(jq -r '[.userStories[] | select(.passes == false)] | first | .id // ""' "$PRD_FILE" 2>/dev/null || echo "")
   CURRENT_STORY_TITLE=$(jq -r --arg sid "$CURRENT_STORY_ID" '[.userStories[] | select(.id == $sid)] | first | .title // ""' "$PRD_FILE" 2>/dev/null || echo "")
 
-  state_record_failure "$RALPH_RUNTIME_DIR/failure-snapshot.json" "$STATE_FILE" \
+  state_record_failure "$RALPH_RUNTIME_DIR/diagnostics/failure-snapshot.json" "$STATE_FILE" \
     "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$iter" 124 "$CURRENT_TIMEOUT" "$duration" "$OUTPUT" "$PROGRESS_FILE"
   echo "  [timeout] Story: $CURRENT_STORY_ID ($CURRENT_STORY_TITLE)"
 }
@@ -151,7 +151,7 @@ handle_crash() {
   echo "$OUTPUT" | tail -20
   echo "Possible causes: OOM kill, network error, permission denied, missing binary"
 
-  local dump_dir="$RALPH_RUNTIME_DIR/crash-dumps"
+  local dump_dir="$RALPH_RUNTIME_DIR/diagnostics/crash-dumps"
   mkdir -p "$dump_dir"
   local dump_file="$dump_dir/iteration-${iter}-$(date +%Y%m%d-%H%M%S).log"
   echo "$OUTPUT" > "$dump_file"
@@ -167,7 +167,7 @@ handle_crash() {
   CURRENT_STORY_ID=$(jq -r '[.userStories[] | select(.passes == false)] | first | .id // ""' "$PRD_FILE" 2>/dev/null || echo "")
   CURRENT_STORY_TITLE=$(jq -r --arg sid "$CURRENT_STORY_ID" '[.userStories[] | select(.id == $sid)] | first | .title // ""' "$PRD_FILE" 2>/dev/null || echo "")
 
-  state_record_failure "$RALPH_RUNTIME_DIR/failure-snapshot.json" "$STATE_FILE" \
+  state_record_failure "$RALPH_RUNTIME_DIR/diagnostics/failure-snapshot.json" "$STATE_FILE" \
     "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$iter" "$exit_code" "$CURRENT_TIMEOUT" "$duration" "$OUTPUT" "$PROGRESS_FILE"
   echo "  [crash] Story: $CURRENT_STORY_ID ($CURRENT_STORY_TITLE)"
 
@@ -198,7 +198,7 @@ handle_crash() {
     echo "  Last 3 non-empty output lines:"
     echo "$OUTPUT" | grep -v '^$' | tail -3 | sed 's/^/    /'
     echo "  This is the failure mode that consumed 12+ iterations in real runs (e.g., git from wrong cwd)."
-    echo "  Halting before more iterations are wasted. Inspect crash dumps in $RALPH_RUNTIME_DIR/crash-dumps/"
+    echo "  Halting before more iterations are wasted. Inspect crash dumps in $RALPH_RUNTIME_DIR/diagnostics/crash-dumps/"
     _log_event "CRITICAL" "ralph" "death_loop_detected" \
       "{\"consecutive_identical\":$CONSECUTIVE_IDENTICAL_ERROR,\"max_allowed\":$MAX_CONSECUTIVE_IDENTICAL_ERROR,\"error_sig\":\"$error_sig\",\"exit_code\":$exit_code,\"story_id\":\"$CURRENT_STORY_ID\"}"
     state_mark_session_status "$STATE_FILE" "stopped_death_loop"
@@ -248,7 +248,7 @@ check_completion() {
     echo "CRITICAL: All $TOTAL_STORIES stories were skipped — false complete"
     _log_event "CRITICAL" "ralph" "false_complete" "{\"skipped\":$skipped,\"total\":$TOTAL_STORIES,\"reason\":\"all_stories_skipped\"}"
     state_mark_session_status "$STATE_FILE" "stopped_all_skipped"
-    echo "$(date -u +"%Y-%m-%dT%H:%M:%S+08:00")|false_complete|all_stories_skipped|$skipped/$TOTAL_STORIES skipped|$(date +%s)" >> "$RALPH_RUNTIME_DIR/.alerts"
+    echo "$(date -u +"%Y-%m-%dT%H:%M:%S+08:00")|false_complete|all_stories_skipped|$skipped/$TOTAL_STORIES skipped|$(date +%s)" >> "$RALPH_RUNTIME_DIR/diagnostics/.alerts"
     rm -f "$HEARTBEAT_FILE"
     exit 1
   elif [ "$skipped" -gt 0 ]; then
@@ -335,7 +335,7 @@ handle_story_budget() {
   echo "  → Marking as skipped and moving to next story"
   _log_event "WARN" "ralph" "story_budget_exhausted" "{\"story_id\":\"$CURRENT_STORY_ID\",\"iterations\":$story_iter_count,\"limit\":$story_max_iter}"
 
-  state_record_failure "$RALPH_RUNTIME_DIR/failure-snapshot.json" "$STATE_FILE" \
+  state_record_failure "$RALPH_RUNTIME_DIR/diagnostics/failure-snapshot.json" "$STATE_FILE" \
     "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$iter" 1 0 0 "" "$PROGRESS_FILE" "budget_exhausted"
 
   bash "$RALPH_TEMPLATES_DIR/ralph-recovery.sh" "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" 2>/dev/null || true

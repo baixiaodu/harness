@@ -341,7 +341,7 @@ def validate_tool_calls(calls: list[ToolCall]) -> list[ValidationError]:
 # Logging
 # ---------------------------------------------------------------------------
 
-HISTORY_FILE = "tool-audit.jsonl"
+HISTORY_FILE = "diagnostics/tool-audit.jsonl"
 
 
 def audit_log(
@@ -355,6 +355,7 @@ def audit_log(
     Returns the path to the audit file.
     """
     audit_path = runtime_dir / HISTORY_FILE
+    audit_path.parent.mkdir(parents=True, exist_ok=True)
 
     entry = {
         "timestamp": datetime.now(CST8).strftime("%Y-%m-%dT%H:%M:%S+08:00"),

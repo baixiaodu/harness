@@ -67,7 +67,7 @@ PROJECT_DIR="projects/$PROJECT_NAME"
 if [ "$MODE" = "multi" ]; then
   MAX_ITER=20
 else
-  STORY_COUNT=$(jq '.userStories | length' "$PROJECT_DIR/.ralph/prd.json")
+  STORY_COUNT=$(jq '.userStories | length' "$PROJECT_DIR/.ralph/state/prd.json" 2>/dev/null || jq '.userStories | length' "$PROJECT_DIR/.ralph/prd.json" 2>/dev/null || echo "0")
   if [ "$STORY_COUNT" -le 4 ]; then MAX_ITER=10
   elif [ "$STORY_COUNT" -le 7 ]; then MAX_ITER=15
   else MAX_ITER=20; fi
@@ -83,7 +83,7 @@ WORKSPACE_ROOT="$(pwd)"
 # Preserve PATH to ensure claude/harness commands are found in tmux
 RALPH_CMD="export PROJECT_DIR=\$(pwd); export PATH=\"${PATH}\"; .ralph/ralph.sh --tool claude"
 [ "$MODE" = "multi" ] && RALPH_CMD="$RALPH_CMD --manifest $MANIFEST_FILE"
-RALPH_CMD="$RALPH_CMD $MAX_ITER 2>&1 | tee ralph-\$(date +%Y%m%d-%H%M).log"
+RALPH_CMD="$RALPH_CMD $MAX_ITER 2>&1 | tee .ralph/projects/${PROJECT_NAME}/logs/ralph-\$(date +%Y%m%d-%H%M).log"
 
 if [ -d /home/sandbox ]; then
   tmux new-session -d -s "$SESSION_NAME" -c "$PROJECT_DIR" \

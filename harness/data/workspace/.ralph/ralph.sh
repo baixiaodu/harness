@@ -52,14 +52,14 @@ RALPH_TEMPLATES_DIR="$(_ralph_resolve_templates "$SCRIPT_DIR")"
 # Runtime directory = workspace/.ralph/projects/<project-name>/
 # Respect RALPH_RUNTIME_DIR if already provided by the orchestrator (e.g. harness CLI).
 # Otherwise, derive from PROJECT_DIR (project name = basename of project directory).
-# Fallback: detect single-project layout (prd.json in templates dir) vs multi-project.
+# Fallback: detect single-project layout (state/ in templates dir) vs multi-project.
 if [ -n "${RALPH_RUNTIME_DIR:-}" ]; then
   : # keep orchestrator-provided value
 elif [ -n "${PROJECT_DIR:-}" ]; then
   RALPH_RUNTIME_DIR="$RALPH_TEMPLATES_DIR/projects/$(basename "$PROJECT_DIR")"
 else
   # Single-project layout: runtime state lives directly in templates dir
-  if [ -f "$RALPH_TEMPLATES_DIR/prd.json" ] || [ -f "$RALPH_TEMPLATES_DIR/session-state.json" ]; then
+  if [ -f "$RALPH_TEMPLATES_DIR/state/prd.json" ] || [ -f "$RALPH_TEMPLATES_DIR/state/session-state.json" ]; then
     RALPH_RUNTIME_DIR="$RALPH_TEMPLATES_DIR"
   else
     # Try to infer project name from tmux session
@@ -78,7 +78,7 @@ else
     fi
   fi
 fi
-mkdir -p "$RALPH_RUNTIME_DIR"
+mkdir -p "$RALPH_RUNTIME_DIR" "$RALPH_RUNTIME_DIR/state" "$RALPH_RUNTIME_DIR/diagnostics" "$RALPH_RUNTIME_DIR/logs"
 
 export RALPH_TEMPLATES_DIR RALPH_RUNTIME_DIR
 
@@ -87,12 +87,12 @@ source "$RALPH_TEMPLATES_DIR/ralph-state.sh"
 source "$RALPH_TEMPLATES_DIR/ralph-runner.sh"
 source "$RALPH_TEMPLATES_DIR/ralph-loop-handlers.sh"
 
-PRD_FILE="$RALPH_RUNTIME_DIR/prd.json"
-PROGRESS_FILE="$RALPH_RUNTIME_DIR/progress.txt"
+PRD_FILE="$RALPH_RUNTIME_DIR/state/prd.json"
+PROGRESS_FILE="$RALPH_RUNTIME_DIR/state/progress.txt"
 ARCHIVE_DIR="$RALPH_RUNTIME_DIR/archives"
-LAST_BRANCH_FILE="$RALPH_RUNTIME_DIR/.last-branch"
-STATE_FILE="$RALPH_RUNTIME_DIR/session-state.json"
-ACTION_SIGNAL="$RALPH_RUNTIME_DIR/.overseer-action"  # signals from overseer daemon
+LAST_BRANCH_FILE="$RALPH_RUNTIME_DIR/state/.last-branch"
+STATE_FILE="$RALPH_RUNTIME_DIR/state/session-state.json"
+ACTION_SIGNAL="$RALPH_RUNTIME_DIR/state/.overseer-action"  # signals from overseer daemon
 
 # --- Memory detection helper ---
 # macOS caches aggressively: inactive + speculative pages are reclaimable on demand.
@@ -125,7 +125,7 @@ _log_event() {
 echo "=== Pre-flight checks ==="
 
 # Clean up stale temp files from crashed runs
-rm -f /tmp/ralph-prompt-*.md /tmp/ralph-iter-*.out "$RALPH_RUNTIME_DIR"/*.tmp 2>/dev/null || true
+rm -f /tmp/ralph-prompt-*.md /tmp/ralph-iter-*.out "$RALPH_RUNTIME_DIR/state"/*.tmp "$RALPH_RUNTIME_DIR/diagnostics"/*.tmp 2>/dev/null || true
 
 # Multi-phase manifest check happens BEFORE preflight (preflight_run validates prd.json
 # but we must intercept manifest mode to delegate to ralph-phases.sh first).
@@ -169,11 +169,11 @@ echo ""
 
 PROJECT_NAME=$(basename "$PROJECT_DIR" 2>/dev/null || echo "unknown")
 HEARTBEAT_FILE="/tmp/ralph-heartbeat-${PROJECT_NAME}"
-HEARTBEAT_PERSISTENT="$RALPH_RUNTIME_DIR/.heartbeat"
+HEARTBEAT_PERSISTENT="$RALPH_RUNTIME_DIR/state/.heartbeat"
 
 # Generate a stable session ID for this run
 SESSION_ID="ralph-${PROJECT_NAME}-$(date +%Y%m%d-%H%M%S)"
-RALPH_PID_FILE="$RALPH_RUNTIME_DIR/.ralph-shell.pid"
+RALPH_PID_FILE="$RALPH_RUNTIME_DIR/state/.ralph-shell.pid"
 
 # --- Process lifecycle: PID file + child cleanup + signal traps ---
 _cleanup_children() {
@@ -241,7 +241,7 @@ else
 fi
 
 # Check for recovery timeout override
-RECOVERY_FILE="$RALPH_RUNTIME_DIR/recovery-config.json"
+RECOVERY_FILE="$RALPH_RUNTIME_DIR/diagnostics/recovery-config.json"
 if [ -f "$STATE_FILE" ] && [ -f "$RECOVERY_FILE" ]; then
   CURRENT_STORY_ID=$(jq -r '.currentStory.id // ""' "$STATE_FILE" 2>/dev/null || echo "")
   OVERRIDE=$(jq -r --arg sid "$CURRENT_STORY_ID" '.storyTimeoutOverrides[$sid] // "0"' "$RECOVERY_FILE" 2>/dev/null || echo "0")
@@ -363,8 +363,8 @@ MAX_CONSECUTIVE_IDLE=3
 MAX_CONSECUTIVE_NO_CHANGES=5
 MAX_CONSECUTIVE_IDENTICAL_ERROR=3
 MAX_PAUSE_CYCLES=10
-LAST_COMMIT_HASH="$RALPH_RUNTIME_DIR/.last-commit-hash"
-LAST_ERROR_HASH_FILE="$RALPH_RUNTIME_DIR/.last-error-hash"
+LAST_COMMIT_HASH="$RALPH_RUNTIME_DIR/diagnostics/.last-commit-hash"
+LAST_ERROR_HASH_FILE="$RALPH_RUNTIME_DIR/diagnostics/.last-error-hash"
 
 for i in $(seq 1 $MAX_ITERATIONS); do
   # --- Pause/resume check (via Python IPC) ---
@@ -393,22 +393,22 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   if [ "$_SHOULD_PAUSE" = "true" ]; then
     PAUSE_REASON=$(echo "$PAUSE_RESULT" | jq -r '.reason // "unknown"')
     # Create .pause marker if not already present
-    [ ! -f "$RALPH_RUNTIME_DIR/.pause" ] && echo "$PAUSE_REASON" > "$RALPH_RUNTIME_DIR/.pause"
+    [ ! -f "$RALPH_RUNTIME_DIR/state/.pause" ] && echo "$PAUSE_REASON" > "$RALPH_RUNTIME_DIR/state/.pause"
     echo ""
     echo "PAUSED ($_NEW_PAUSE_CYCLES/$MAX_PAUSE_CYCLES): $PAUSE_REASON (currently ${_PAUSE_MEM_MB}MB free)"
-    echo "  Close other applications, or remove $RALPH_RUNTIME_DIR/.pause manually to resume"
+    echo "  Close other applications, or remove $RALPH_RUNTIME_DIR/state/.pause manually to resume"
     _log_event "WARN" "ralph" "iteration_paused" "{\"reason\":\"$PAUSE_REASON\",\"iteration\":$i,\"pause_cycles\":$_NEW_PAUSE_CYCLES,\"free_mb\":$_PAUSE_MEM_MB}"
     sleep 30
     continue
   fi
 
   # If .pause was present but Python says no pause needed, clear it (memory recovered)
-  if [ -f "$RALPH_RUNTIME_DIR/.pause" ]; then
-    PAUSE_REASON=$(cat "$RALPH_RUNTIME_DIR/.pause" 2>/dev/null || echo "unknown")
+  if [ -f "$RALPH_RUNTIME_DIR/state/.pause" ]; then
+    PAUSE_REASON=$(cat "$RALPH_RUNTIME_DIR/state/.pause" 2>/dev/null || echo "unknown")
     echo ""
     echo "RESUMED: memory recovered to ${_PAUSE_MEM_MB}MB free (was: $PAUSE_REASON) — clearing .pause"
     _log_event "INFO" "ralph" "iteration_resumed" "{\"free_mb\":$_PAUSE_MEM_MB,\"prior_reason\":\"$PAUSE_REASON\",\"pause_cycles\":$_PAUSE_CYCLES}"
-    rm -f "$RALPH_RUNTIME_DIR/.pause"
+    rm -f "$RALPH_RUNTIME_DIR/state/.pause"
     COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.pause_cycles = 0')
   fi
 
@@ -510,7 +510,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     echo "$OVERSEER_CHECK" | jq -r '.alerts[] | "  [overseer] \(.type): \(.detail)"'
     # Persist alerts to .alerts log for post-mortem analysis
     echo "$OVERSEER_CHECK" | jq -r '.alerts[] | "\(.at // "")|\(.type)|\(.target)|\(.detail)"' \
-      >> "$RALPH_RUNTIME_DIR/.alerts" 2>/dev/null || true
+      >> "$RALPH_RUNTIME_DIR/diagnostics/.alerts" 2>/dev/null || true
     # Also write to structured log
     echo "$OVERSEER_CHECK" | jq -c '.alerts[]' | while read -r alert; do
       alert_type=$(echo "$alert" | jq -r '.type')
@@ -522,7 +522,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     # --- Memory pressure: create pause marker for next iteration ---
     MEMORY_ALERT=$(echo "$OVERSEER_CHECK" | jq -r '.alerts[] | select(.type == "memory_pressure" or .type == "memory_danger") | .type' | head -1)
     if [ -n "$MEMORY_ALERT" ]; then
-      echo "$MEMORY_ALERT — system memory critically low ($(echo "$OVERSEER_CHECK" | jq -r '.alerts[] | select(.type | startswith("memory_")) | .value')MB free)" > "$RALPH_RUNTIME_DIR/.pause"
+      echo "$MEMORY_ALERT — system memory critically low ($(echo "$OVERSEER_CHECK" | jq -r '.alerts[] | select(.type | startswith("memory_")) | .value')MB free)" > "$RALPH_RUNTIME_DIR/state/.pause"
       echo ""
       echo "  [overseer] $MEMORY_ALERT — next iteration will pause until memory is freed"
       _log_event "WARN" "ralph" "pause_marker_set" "{\"alert_type\":\"$MEMORY_ALERT\",\"story_id\":\"$CURRENT_STORY_ID\"}"

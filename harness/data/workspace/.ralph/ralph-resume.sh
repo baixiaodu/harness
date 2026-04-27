@@ -30,7 +30,7 @@ export WORKSPACE_ROOT RALPH_TEMPLATES_DIR
 # Check if backoff is active. Returns 0 if resume is allowed, 1 if blocked.
 check_backoff() {
   local ralph_dir="$1"
-  local recovery_file="$ralph_dir/recovery-config.json"
+  local recovery_file="$ralph_dir/diagnostics/recovery-config.json"
   [ -f "$recovery_file" ] || return 0  # no config, allow resume
 
   local backoff
@@ -47,11 +47,11 @@ check_backoff() {
   # Over max — mark unrecoverable
   if [ "$consecutive" -ge "$max_resumes" ]; then
     echo "[resume] UNRECOVERABLE: $consecutive consecutive resumes (max: $max_resumes)"
-    echo "[resume] Manual intervention required. Check $ralph_dir/.alerts"
-    echo "$(date -u +"%Y-%m-%dT%H:%M:%S+08:00")|unrecoverable|session|$consecutive resumes exceeded|$(date +%s)" >> "$ralph_dir/.alerts"
+    echo "[resume] Manual intervention required. Check $ralph_dir/diagnostics/.alerts"
+    echo "$(date -u +"%Y-%m-%dT%H:%M:%S+08:00")|unrecoverable|session|$consecutive resumes exceeded|$(date +%s)" >> "$ralph_dir/diagnostics/.alerts"
 
     # Update session state so Guardian doesn't retry
-    local state_file="$ralph_dir/session-state.json"
+    local state_file="$ralph_dir/state/session-state.json"
     if [ -f "$state_file" ]; then
       local tmp="${state_file}.tmp"
       jq '.session.status = "unrecoverable"' "$state_file" > "$tmp" 2>/dev/null && mv "$tmp" "$state_file"
@@ -79,7 +79,7 @@ check_backoff() {
 update_backoff() {
   local ralph_dir="$1"
   local consecutive="$2"
-  local recovery_file="$ralph_dir/recovery-config.json"
+  local recovery_file="$ralph_dir/diagnostics/recovery-config.json"
 
   # Backoff sequence: 0s → 300s → 900s → 1800s → 3600s
   local wait_times=(0 300 900 1800 3600)
@@ -111,9 +111,9 @@ resume_project() {
   local ralph_dir="$WORKSPACE_ROOT/.ralph/projects/$project_name"
 
   # Handle case where .ralph is at workspace/.ralph/ (single-project layout)
-  if [ ! -d "$ralph_dir" ] || [ ! -f "$ralph_dir/session-state.json" ]; then
+  if [ ! -d "$ralph_dir" ] || [ ! -f "$ralph_dir/state/session-state.json" ]; then
     # Check workspace-level .ralph (single-project or legacy layout)
-    if [ -f "$WORKSPACE_ROOT/.ralph/session-state.json" ]; then
+    if [ -f "$WORKSPACE_ROOT/.ralph/state/session-state.json" ]; then
       ralph_dir="$WORKSPACE_ROOT/.ralph"
       project_dir="$WORKSPACE_ROOT"
     else
@@ -122,7 +122,7 @@ resume_project() {
     fi
   fi
 
-  local state_file="$ralph_dir/session-state.json"
+  local state_file="$ralph_dir/state/session-state.json"
 
   # Check if tmux session is already alive
   local session_name="ralph-${project_name}"
@@ -206,7 +206,7 @@ resume_project() {
   local consecutive
   consecutive=$(jq '.resumeBackoff.consecutiveResumes // 0' "$state_file" 2>/dev/null || echo "0")
   # Use recovery-config.json for backoff tracking
-  local recovery_file="$ralph_dir/recovery-config.json"
+  local recovery_file="$ralph_dir/diagnostics/recovery-config.json"
   if [ -f "$recovery_file" ]; then
     consecutive=$(jq '.resumeBackoff.consecutiveResumes // 0' "$recovery_file" 2>/dev/null || echo "0")
   fi
@@ -223,7 +223,7 @@ resume_all() {
   local resumed=0
 
   # Scan project directories via workspace/.ralph/projects/<name>/
-  for state_file in "$WORKSPACE_ROOT"/.ralph/projects/*/session-state.json; do
+  for state_file in "$WORKSPACE_ROOT"/.ralph/projects/*/state/session-state.json; do
     [ -f "$state_file" ] || continue
     local project_name
     project_name=$(basename "$(dirname "$state_file")")
@@ -248,8 +248,8 @@ resume_all() {
   done
 
   # Also check workspace-level .ralph (single-project layout)
-  if [ -f "$WORKSPACE_ROOT/.ralph/session-state.json" ]; then
-    local state_file="$WORKSPACE_ROOT/.ralph/session-state.json"
+  if [ -f "$WORKSPACE_ROOT/.ralph/state/session-state.json" ]; then
+    local state_file="$WORKSPACE_ROOT/.ralph/state/session-state.json"
     local status
     status=$(jq -r '.session.status // "unknown"' "$state_file" 2>/dev/null || echo "unknown")
     if [[ "$status" == "running" || "$status" == "recovering" ]]; then

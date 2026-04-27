@@ -36,14 +36,14 @@ elif [ -n "$MANIFEST_FILE" ] && [ -f "$MANIFEST_FILE" ]; then
   RALPH_RUNTIME_DIR="$MANIFEST_PARENT"
 else
   # Single-project layout: runtime state lives directly in templates dir
-  if [ -f "$RALPH_TEMPLATES_DIR/prd.json" ] || [ -f "$RALPH_TEMPLATES_DIR/session-state.json" ]; then
+  if [ -f "$RALPH_TEMPLATES_DIR/state/prd.json" ] || [ -f "$RALPH_TEMPLATES_DIR/state/session-state.json" ]; then
     RALPH_RUNTIME_DIR="$RALPH_TEMPLATES_DIR"
   else
     RALPH_RUNTIME_DIR="$RALPH_TEMPLATES_DIR"
     echo "  [ralph] WARNING: Could not determine RALPH_RUNTIME_DIR. Using $RALPH_TEMPLATES_DIR (single-project mode)." >&2
   fi
 fi
-mkdir -p "$RALPH_RUNTIME_DIR"
+mkdir -p "$RALPH_RUNTIME_DIR" "$RALPH_RUNTIME_DIR/state" "$RALPH_RUNTIME_DIR/diagnostics" "$RALPH_RUNTIME_DIR/logs"
 
 export RALPH_TEMPLATES_DIR RALPH_RUNTIME_DIR
 
@@ -97,9 +97,9 @@ elif [ -z "$MANIFEST" ]; then
   MANIFEST="${MANIFEST_FILE:-$RALPH_TEMPLATES_DIR/phases/manifest.json}"
 fi
 
-PRD_FILE="$RALPH_RUNTIME_DIR/prd.json"
-PROGRESS_FILE="$RALPH_RUNTIME_DIR/progress.txt"
-STATE_FILE="$RALPH_RUNTIME_DIR/session-state.json"
+PRD_FILE="$RALPH_RUNTIME_DIR/state/prd.json"
+PROGRESS_FILE="$RALPH_RUNTIME_DIR/state/progress.txt"
+STATE_FILE="$RALPH_RUNTIME_DIR/state/session-state.json"
 OVERSEER_PID=""
 
 # Derive project name: prefer env var, then PROJECT_DIR, then basename of RALPH_RUNTIME_DIR
@@ -157,7 +157,7 @@ launch_overseer() {
     # Fallback: find first project with prd.json in workspace/.ralph/projects/
     if [ "$project_name" = "workspace" ]; then
       for candidate in "$RALPH_TEMPLATES_DIR"/projects/*/; do
-        if [ -f "$candidate/prd.json" ]; then
+        if [ -f "$candidate/state/prd.json" ]; then
           project_name=$(basename "$candidate")
           break
         fi
@@ -168,8 +168,8 @@ launch_overseer() {
   echo ""
   echo "=== Launching God's Eye Overseer ==="
   echo "  Project: $project_name"
-  echo "  Logging: .ralph/projects/$project_name/overseer.log"
-  echo "  Status:  .ralph/projects/$project_name/overseer-status.json"
+  echo "  Logging: .ralph/projects/$project_name/diagnostics/overseer.log"
+  echo "  Status:  .ralph/projects/$project_name/diagnostics/overseer-status.json"
   echo ""
 
   # Launch in background
@@ -177,7 +177,7 @@ launch_overseer() {
     --project-name "$project_name" \
     --check-interval 30 \
     --auto-heal \
-    > "$RALPH_RUNTIME_DIR/overseer-output.log" 2>&1 &
+    > "$RALPH_RUNTIME_DIR/diagnostics/overseer-output.log" 2>&1 &
   OVERSEER_PID=$!
   echo "  Overseer PID: $OVERSEER_PID"
   echo "=================================="
@@ -467,7 +467,7 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
   # Clean up stale .pause marker from previous phase (memory pressure)
   # Without this, a phase that entered memory-pressure pause would leave
   # .pause behind, causing the next phase to immediately re-pause.
-  rm -f "$RALPH_RUNTIME_DIR/.pause"
+  rm -f "$RALPH_RUNTIME_DIR/state/.pause"
 
   # Run Ralph — retry loop: if phase completes but next PRD needs generation,
   # the outer while-loop will regenerate and re-run. If ralph.sh exits cleanly
@@ -479,8 +479,8 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
   set -e
 
   # Check overseer for skipped stories
-  # Alerts are written by overseer to RALPH_RUNTIME_DIR/.alerts
-  ALERT_FILE="$RALPH_RUNTIME_DIR/.alerts"
+  # Alerts are written by overseer to RALPH_RUNTIME_DIR/diagnostics/.alerts
+  ALERT_FILE="$RALPH_RUNTIME_DIR/diagnostics/.alerts"
   if [ -f "$ALERT_FILE" ]; then
     SKIPPED_COUNT=$(grep -c "|stuck_story\||spinning\||story_too_large" "$ALERT_FILE" 2>/dev/null || echo "0")
     if [ "$SKIPPED_COUNT" -gt 0 ] 2>/dev/null; then
@@ -600,7 +600,7 @@ PHASE_EOF
   if echo "$PHASE_ISSUE" | jq -e '.type' > /dev/null 2>&1; then
     echo "  [overseer] Phase issue: $(echo "$PHASE_ISSUE" | jq -r '.detail')"
     echo "$(echo "$PHASE_ISSUE" | jq -r '.at // ""')|$(echo "$PHASE_ISSUE" | jq -r '.type')|$(echo "$PHASE_ISSUE" | jq -r '.target')|$(echo "$PHASE_ISSUE" | jq -r '.detail')" \
-      >> "$RALPH_RUNTIME_DIR/.alerts" 2>/dev/null || true
+      >> "$RALPH_RUNTIME_DIR/diagnostics/.alerts" 2>/dev/null || true
   fi
 
   if [ "$PENDING_NON_FINAL" -eq 0 ] 2>/dev/null; then
