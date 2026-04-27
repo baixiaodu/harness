@@ -98,19 +98,14 @@ def handle_new(args: argparse.Namespace) -> int:
             encoding="utf-8",
         )
 
-    # 3. Create tasks/ directories
-    for subdir in ("_backlog", "_in-progress", "_done"):
-        (project_path / "tasks" / subdir).mkdir(parents=True, exist_ok=True)
-    print(info("Created tasks/ directories"))
-
-    # 4. Create runtime state dir (workspace/.ralph/projects/<name>/)
+    # 3. Create runtime state dir (workspace/.ralph/projects/<name>/)
     workspace_ralph = workspace / ".ralph"
     if workspace_ralph.is_dir():
         runtime_dir = workspace_ralph / "projects" / args.name
         runtime_dir.mkdir(parents=True, exist_ok=True)
         print(info(f"Runtime state dir: {runtime_dir}"))
 
-    # 5. Initialize git and create initial commit
+    # 4. Initialize git and create initial commit
     git_dir = project_path / ".git"
     if not git_dir.exists():
         branch_name = f"agent/{args.name}"

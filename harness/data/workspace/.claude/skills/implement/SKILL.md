@@ -99,7 +99,7 @@ Do NOT create task card — already approved.
 
 ### Adapter B: Roadmap Mode (single)
 
-1. Pick top item from ROADMAP.md → `tasks/_backlog/001-slug.md`
+1. Pick top item from ROADMAP.md
 2. Archive previous run if prd.json exists
 3. Run `/prd` skill → `/ralph` skill → prd.json
 
@@ -154,7 +154,6 @@ Launch: `tmux new-session -d -s "ralph-${PROJECT_NAME}" -c "projects/$PROJECT_NA
 
 | Resource | Path |
 |----------|------|
-| Task cards | `projects/$PROJECT_NAME/tasks/_backlog/` |
 | Manifest | `projects/.ralph/phases/manifest.json` |
 | Ralph (source) | `.ralph/ralph.sh` |
 | Ralph (project) | `projects/$PROJECT_NAME/.ralph/ralph.sh` |

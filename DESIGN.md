@@ -558,8 +558,6 @@ User Need
     │   └── /merge-completed Feature branch merge and deploy
     │
     ▼
-    ├── /backlog-rank       Prioritize and rank backlog items
-    ├── /issue-triage       Bug and issue triage
     ├── /figma-ui-plan      Design-to-code pipeline (FigSpec → PRD)
     ├── /axure-ui-plan      Axure prototype → implementation plan
     ├── /ci-status          Quick CI status check
@@ -608,9 +606,9 @@ The `/ralph` skill converts markdown PRD to the `prd.json` format. Enforces:
 
 Integrated into Ralph's inner loop for UI stories. After implementation, the agent-browser skill is invoked to navigate to the affected page, take screenshots, and verify visual fidelity against design references. Screenshots are saved to `$PROJECT_DIR/screenshots/<story-id>-qa.png`.
 
-#### /prd — Task Card to PRD
+#### /prd — Feature to PRD
 
-Converts a task card (`projects/$PROJECT_NAME/tasks/_backlog/`) into a structured PRD markdown file.
+Converts a feature description (from manifest.json or ROADMAP.md) into a structured PRD markdown file.
 
 ### Runnable Helpers
 

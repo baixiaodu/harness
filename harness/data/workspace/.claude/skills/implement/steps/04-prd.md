@@ -1,36 +1,6 @@
-# Step 5, 6, 7: Task Card + PRD + US-FINAL
+# Step 5, 6, 7: PRD + US-FINAL
 
-## Step 5: Create Task Card
-
-```bash
-TASK_DIR="projects/$PROJECT_NAME/tasks"
-SLUG=$(echo "$ITEM_TITLE" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g; s/--*/-/g; s/^-//; s/-$//')
-CARD_FILE="$TASK_DIR/_backlog/$(printf '%03d' $TASK_ID)-${SLUG}.md"
-
-if [ ! -f "$CARD_FILE" ]; then
-  mkdir -p "$TASK_DIR/_backlog"
-  cat > "$CARD_FILE" << EOF
----
-id: $TASK_ID
-title: $ITEM_TITLE
-priority: high
-status: pending
-created: $(date +%Y-%m-%d)
----
-
-## 描述
-<item description>
-
-## 验收标准
-- [ ] Criterion 1
-- [ ] typecheck 通过
-- [ ] 测试通过
-EOF
-  echo "[implement] Created task card: $CARD_FILE"
-fi
-```
-
-## Step 6: Generate PRD → prd.json
+## Step 5: Generate PRD → prd.json
 
 **6a. Archive previous run** (if prd.json + progress.txt both exist and non-empty):
 
@@ -48,11 +18,11 @@ if [ -f "$PRD_FILE" ] && [ -s "$PRD_FILE" ] && [ -f "$PROGRESS_FILE" ] && [ -s "
 fi
 ```
 
-**6b.** Run `/prd` skill with full context (skip clarifying questions). Save to `projects/$PROJECT_NAME/tasks/prd-<slug>.md`.
+**5b.** Run `/prd` skill with full context (skip clarifying questions). Save to `projects/$PROJECT_NAME/prd-<slug>.md`.
 
-**6c.** Run `/ralph` skill with PRD content → produces `projects/$PROJECT_NAME/.ralph/prd.json`.
+**5c.** Run `/ralph` skill with PRD content → produces `projects/$PROJECT_NAME/.ralph/prd.json`.
 
-**6d. Validate:**
+**5d. Validate:**
 
 ```bash
 jq empty "$PRD_FILE" || { echo "FATAL: prd.json invalid JSON"; exit 1; }
@@ -84,7 +54,6 @@ TASK_ID_PADDED=$(printf '%03d' $TASK_ID)
     "Archive prd.json + progress.txt to projects/.ralph/archives/YYYY-MM-DD/<feature>/",
     "Create feat/<TASK_ID_PADDED>-<shortdesc> from agent/$PROJECT_NAME",
     "Create MERGE_REQUEST.md with Closes task reference and Roadmap Context",
-    "Move task card from _backlog/ to _in-progress/",
     "Run $WORKSPACE_ROOT/.claude/skills/ci-status/ci-local.sh — must exit 0",
     "Verify dev server returns HTTP 200",
     "If $WORKSPACE_ROOT/wiki/ exists: run wiki-lint check (bash $WORKSPACE_ROOT/.ralph/wiki-lint.sh $WORKSPACE_ROOT), report any issues in progress.txt"

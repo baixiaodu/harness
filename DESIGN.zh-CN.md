@@ -557,8 +557,6 @@ Harness 包含一个**基于技能的工作流系统**——18 个技能形成�
     │   └── /merge-completed 功能分支合并与部署
     │
     ▼
-    ├── /backlog-rank       优先排列积压项
-    ├── /issue-triage       缺陷和问题分类
     ├── /figma-ui-plan      设计到代码流水线（FigSpec → PRD）
     ├── /axure-ui-plan      Axure 原型 → 实现计划
     ├── /ci-status          快速 CI 状态检查
@@ -607,9 +605,9 @@ Harness 包含一个**基于技能的工作流系统**——18 个技能形成�
 
 集成到 Ralph 的内循环中用于 UI 故事。实现后，调用 agent-browser 技能导航到受影响的页面，截取屏幕截图，并对照设计参考验证视觉保真度。截图保存到 `$PROJECT_DIR/screenshots/<story-id>-qa.png`。
 
-#### /prd — 任务卡片到 PRD
+#### /prd — 功能到 PRD
 
-将任务卡片（`projects/$PROJECT_NAME/tasks/_backlog/`）转换为结构化的 PRD Markdown 文件。
+将功能描述（来自 manifest.json 或 ROADMAP.md）转换为结构化的 PRD Markdown 文件。
 
 ### 可运行辅助工具
 

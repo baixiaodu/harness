@@ -39,14 +39,11 @@ You are the final decision-maker. You:
 Query signal data from local sources before scoring:
 
 ```bash
-# Count pending tasks by category
-ls -1 projects/$PROJECT_NAME/tasks/_backlog/*.md 2>/dev/null | wc -l
+# Check manifest.json for phase status and task counts
+cat projects/.ralph/phases/manifest.json 2>/dev/null | jq '.phases[] | {number, title, status, tasks}'
 
-# List task titles and priorities
-for f in projects/$PROJECT_NAME/tasks/_backlog/*.md; do
-  echo "=== $f ==="
-  head -10 "$f"
-done
+# Check ROADMAP.md for current priorities
+cat ROADMAP.md 2>/dev/null
 ```
 
 Score based on:
@@ -133,7 +130,7 @@ Your output becomes the **ROADMAP.md** content directly. Format as:
 - [which experts would disagree with the ranking and why — be honest about tradeoffs]
 
 ## Recommended Next Steps
-1. Create task cards in `projects/$PROJECT_NAME/tasks/_backlog/` for each "Now" item
+1. Update manifest.json or ROADMAP.md with the finalized roadmap
 2. Use /prd to generate PRDs for the top-ranked "Now" item
 3. Use /ralph to convert PRD to Ralph format
 4. Implementer heartbeat will pick up and execute automatically

@@ -190,8 +190,7 @@ US-FINAL involves multiple time-consuming operations. If you hit the iteration t
   "acceptanceCriteria": [
     "git checkout -b feat/<TASK_ID>-<shortdesc> from agent/<project>",
     "Create MERGE_REQUEST.md with Closes task reference",
-    "Include Roadmap Context (rank, category, signal)",
-    "Move task card from _backlog/ to _in-progress/"
+    "Include Roadmap Context (rank, category, signal)"
   ]
 }
 ```

@@ -1,7 +1,7 @@
 """harness plan — create a PRD template for a feature.
 
 Guides the user through PRD creation by scaffolding a template file
-in projects/<project>/tasks/prd-<feature>.md.
+in projects/<project>/prd-<feature>.md.
 """
 
 from __future__ import annotations
@@ -100,10 +100,7 @@ def handle_plan(args: argparse.Namespace) -> int:
     feature = _to_kebab(args.feature)
     title = args.title or feature.replace("-", " ").title()
 
-    tasks_dir = project / "tasks"
-    tasks_dir.mkdir(exist_ok=True)
-
-    prd_path = tasks_dir / f"prd-{feature}.md"
+    prd_path = project / f"prd-{feature}.md"
     if prd_path.exists():
         print(warn(f"PRD already exists at {prd_path}"))
         print(info("Edit the existing file or use a different feature name."))

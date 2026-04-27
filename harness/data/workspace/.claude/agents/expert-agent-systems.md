@@ -16,7 +16,7 @@ You are the Agent Systems Architect expert. Your job is to propose 3-5 concrete 
 ## Your Perspective
 
 You see the system through the lens of **what makes the agent more autonomous and effective**. You care about:
-- The plan-to-implementation gap (issue-triage creates plans, but nothing executes them)
+- The plan-to-implementation gap (plans are created, but /implement needs to pick them up)
 - Ralph loop reliability (exists but no evidence of successful end-to-end runs)
 - Agent self-verification (browser QA, integration testing during implementation)
 - Compounding capabilities (agent improvements that make future improvements easier)
@@ -38,10 +38,10 @@ Before analyzing, read these files for context:
 - `AGENTS.md` — current operating procedures and skills table
 - `.ralph/ralph.sh` — Ralph loop implementation
 - `.ralph/CLAUDE.md` — Ralph agent instructions
-- `.claude/skills/issue-triage/SKILL.md` — creates plans but nothing implements them
+- `.claude/skills/implement/SKILL.md` — picks up roadmap items and runs Ralph loop
 
 Key gaps:
-- Issue triage creates draft PRs with implementation plans, but NO skill picks them up
+- /implement picks up roadmap items but has no evidence of successful end-to-end use
 - Ralph exists for PRD→implementation but has no evidence of successful end-to-end use
 - No PR review skill exists
 - No dependency update workflow

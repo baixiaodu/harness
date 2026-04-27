@@ -80,10 +80,8 @@ Available as slash commands (`.claude/skills/`):
 | `/ralph` | Convert a PRD to `.ralph/prd.json` for the autonomous agent loop |
 | `/quality-gate` | Template: validate decisions against thresholds before acting |
 | `/strategy-review` | Template: measure decision quality over time |
-| `/backlog-rank` | Rank tasks in `projects/$PROJECT_NAME/tasks/_backlog/` by PM criteria, update ROADMAP.md |
 | `/strategic-proposal` | Spawn 5 experts + AI council, produce signal-validated product roadmap |
 | `/implement` | Pick top validated roadmap item, run Ralph loop in tmux, create MERGE_REQUEST.md |
-| `/issue-triage` | Triage tasks from `projects/$PROJECT_NAME/tasks/_backlog/` with parallel sub-agents + council |
 
 **Important:** After every feature branch creation, run `/ci-status` to confirm local CI is green. Work is not done until CI passes.
 

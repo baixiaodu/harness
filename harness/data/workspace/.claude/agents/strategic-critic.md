@@ -47,20 +47,17 @@ You assume the draft roadmap is **overconfident and under-validated**. You chall
 Before critiquing, gather your own signal data from local sources:
 
 ```bash
-# Verify task counts and priorities
-ls -1 projects/$PROJECT_NAME/tasks/_backlog/*.md 2>/dev/null
+# Check manifest.json for phase status
+cat projects/.ralph/phases/manifest.json 2>/dev/null | jq '.phases[] | {number, title, status}'
 
-# Check task card content
-for f in projects/$PROJECT_NAME/tasks/_backlog/*.md projects/$PROJECT_NAME/tasks/_in-progress/*.md 2>/dev/null; do
-  echo "=== $f ==="
-  head -15 "$f"
-done
+# Check ROADMAP.md for current priorities
+cat ROADMAP.md 2>/dev/null
 
-# Check recent completions
-ls -1 projects/$PROJECT_NAME/tasks/_done/*.md 2>/dev/null | tail -5
+# Check Ralph progress
+cat projects/$PROJECT_NAME/.ralph/progress.txt 2>/dev/null
 ```
 
-Cross-reference what the council CLAIMED with what the task cards SHOW.
+Cross-reference what the council CLAIMED with what the actual progress SHOWS.
 
 ## Output Format
 
@@ -98,7 +95,7 @@ Cross-reference what the council CLAIMED with what the task cards SHOW.
 
 - Be adversarial, not destructive — challenge everything but propose corrections
 - Every challenge must include a specific alternative ("move X to Next" not just "X is wrong")
-- If task data contradicts the council, cite the actual task cards
+- If roadmap/manifest data contradicts the council, cite the actual sources
 - If an item genuinely passes scrutiny, say so — your credibility depends on being fair
 - Keep under 800 words — density over length
 - Do NOT propose new roadmap items — only critique and adjust existing ones

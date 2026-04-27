@@ -118,20 +118,14 @@ EOF
   REPAIRS+=("IDENTITY.md created")
 fi
 
-# 3. Ensure tasks/ directories exist
-for d in _backlog _in-progress _done; do
-  mkdir -p "$PROJECT_DIR/tasks/$d"
-done
-[ ! -d "$PROJECT_DIR/tasks/_backlog" ] || REPAIRS+=("tasks/ dirs created")
-
-# 4. Ensure phases/ symlink exists
+# 3. Ensure phases/ symlink exists
 if [ ! -L "$PROJECT_DIR/.ralph/phases" ] && [ ! -d "$PROJECT_DIR/.ralph/phases" ]; then
   mkdir -p "projects/.ralph/phases"
   ln -s "$(pwd)/projects/.ralph/phases" "$PROJECT_DIR/.ralph/phases" 2>/dev/null || true
   REPAIRS+=("phases/ linked")
 fi
 
-# 5. Report repairs
+# 4. Report repairs
 if [ ${#REPAIRS[@]} -gt 0 ]; then
   echo "[implement] Auto-repaired: ${REPAIRS[*]}"
 fi
@@ -143,7 +137,7 @@ Run `/ready-state` skill to validate execution prerequisites.
 
 - Checks `ROADMAP.md` exists — generates minimal version if missing
 - Scans `feat/*` branches — calls `/merge-completed` for completed ones
-- Ensures `_backlog/` directory exists for each healthy project
+- Ensures `_backlog/` has tasks ready for `/implement` to pick (manifest or ROADMAP)
 - Writes `~/.claude/memory/ralph-state/ready-state.json`
 
 **If ready-state reports NOT_READY**: log the blocking reason → Memory Protocol (Result: FATAL) → exit.

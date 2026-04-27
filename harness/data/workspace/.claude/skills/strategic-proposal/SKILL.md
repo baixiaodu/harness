@@ -86,8 +86,6 @@ Read the following to build the briefing:
 - `ROADMAP.md` — current roadmap state
 - `projects/$PROJECT_NAME/prisma/schema.prisma` — current data models
 - `projects/$PROJECT_NAME/src/` — list current routes and pages
-- `projects/$PROJECT_NAME/tasks/_backlog/` — pending task cards (count and titles)
-- `projects/$PROJECT_NAME/tasks/_in-progress/` — in-progress tasks
 
 ### 2. Compose the Current State Briefing
 
@@ -112,11 +110,10 @@ Assemble a structured markdown briefing to pass to ALL 5 experts:
 - Local CI: `.claude/skills/ci-status/ci-local.sh` (lint, format, type-check, build, test)
 - Release: CalVer → GHCR Docker image
 - Agent: 8 skills, 7 sub-agents, 4 heartbeats, memory protocol
-- Task Management: `projects/$PROJECT_NAME/tasks/_backlog/`, `projects/$PROJECT_NAME/tasks/_in-progress/`, `projects/$PROJECT_NAME/tasks/_done/`
+- Task Management: manifest.json (multi-phase) or ROADMAP.md (single-phase)
 
 ### Community Signal
-- Backlog tasks: [N in _backlog/, N in _in-progress/]
-- Recent completed tasks: [list from `projects/$PROJECT_NAME/tasks/_done/`]
+- Roadmap items: [N building now, N next, N later]
 
 ### Gaps
 1. User accounts + auth (CRITICAL)

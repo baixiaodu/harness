@@ -27,5 +27,5 @@
 ## Relationships
 
 - **Orchestrator** (Open Harness at root): manages sandbox lifecycle, scaffolds initial workspace
-- **Task Cards** (`tasks/_backlog/`): source of truth for work items
+- **manifest.json** / **ROADMAP.md**: source of truth for work items and phase tracking
 - **MERGE_REQUEST.md**: output format for implementation plans — includes Roadmap Context metadata

@@ -11,7 +11,7 @@ description: |
 
 Creates a new project at `projects/<name>/`.
 
-**Default mode: scaffold only** — creates `.ralph/`, `tasks/`, `IDENTITY.md`, `MEMORY.md`, `.gitignore`, and initializes git.  
+**Default mode: scaffold only** — creates `.ralph/`, `IDENTITY.md`, `MEMORY.md`, `.gitignore`, and initializes git.  
 **Full mode** — additionally copies `backend/` + `frontend/` + `docker-compose.yml` from the template.
 
 ## Usage
@@ -119,7 +119,6 @@ If `create-project.sh` is not used, manually:
 Scaffold mode:
 - [ ] `projects/$PROJECT_NAME/.gitignore` exists
 - [ ] `projects/$PROJECT_NAME/README.md` exists
-- [ ] `projects/$PROJECT_NAME/tasks/` directory exists
 - [ ] `cd "projects/$PROJECT_NAME" && git log --oneline -1` shows commit
 - [ ] `cd "projects/$PROJECT_NAME" && git status` is clean
 - [ ] `projects/.ralph/` has latest scripts synced

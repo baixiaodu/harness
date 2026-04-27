@@ -4,7 +4,7 @@ description: |
   Adversarial reviewer for issue triage. Finds edge cases, security concerns, performance
   issues, failure modes, missing requirements, and testing gaps. Challenges assumptions
   to catch problems before implementation.
-  TRIGGER when: spawned by issue-triage skill as one of 3 parallel planning sub-agents.
+  TRIGGER when: spawned by /implement or strategic skills as one of 3 parallel planning sub-agents.
 tools: Read, Glob, Grep, Bash
 model: sonnet
 ---

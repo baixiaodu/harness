@@ -1,6 +1,6 @@
 """harness implement — full implementation workflow.
 
-Runs guards, picks the top backlog item, and launches Ralph loop.
+Runs guards and launches Ralph loop.
 """
 
 from __future__ import annotations
@@ -39,16 +39,6 @@ def _list_unmerged_branches(project: Path) -> list[str]:
         if branch.startswith("feat/") or branch.startswith("fix/"):
             branches.append(branch)
     return branches
-
-
-def _list_backlog_items(project: Path) -> list[Path]:
-    backlog = project / "tasks" / "_backlog"
-    if not backlog.is_dir():
-        return []
-    return sorted(
-        [p for p in backlog.iterdir() if p.is_file() and p.suffix == ".md"],
-        key=lambda p: p.stat().st_mtime,
-    )
 
 
 def register_implement(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
@@ -92,18 +82,17 @@ def handle_implement(args: argparse.Namespace) -> int:
             print(info("Merge or delete these branches before starting a new implementation."))
             return 1
 
-    # --- Guard 3: backlog items ---
-    backlog = _list_backlog_items(project)
-    if not backlog and not args.skip_guards:
-        print(warn("No backlog items found."))
-        print(info(f"  Add items to {project / 'tasks' / '_backlog'}/"))
-        print(info("  Or create a PRD with: harness plan <feature>"))
-        return 1
-
-    if backlog:
-        top = backlog[0]
-        print(info(f"Top backlog item: {top.name}"))
-        print()
+    # --- Guard 3: manifest or ROADMAP ---
+    if not args.skip_guards:
+        manifest_shared = workspace / "projects" / ".ralph" / "phases" / "manifest.json"
+        manifest_local = project / ".ralph" / "phases" / "manifest.json"
+        has_manifest = manifest_shared.is_file() or manifest_local.is_file()
+        has_roadmap = (project / "ROADMAP.md").is_file()
+        if not has_manifest and not has_roadmap:
+            print(warn("No manifest.json or ROADMAP.md found."))
+            print(info("  Create a plan with: harness plan <feature>"))
+            print(info("  Or add a ROADMAP.md to the project directory"))
+            return 1
 
     # --- Launch Ralph ---
     print(ok("Guards passed. Launching Ralph loop..."))

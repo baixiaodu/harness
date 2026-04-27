@@ -4,7 +4,7 @@ description: |
   Project management analyst for issue triage. Decomposes issues into discrete tasks
   with implementation contracts, model delegation recommendations, dependency ordering,
   and scope boundaries.
-  TRIGGER when: spawned by issue-triage skill as one of 3 parallel planning sub-agents.
+  TRIGGER when: spawned by /implement or strategic skills as one of 3 parallel planning sub-agents.
 tools: Read, Glob, Grep, Bash
 model: sonnet
 ---

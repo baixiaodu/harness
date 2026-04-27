@@ -111,12 +111,6 @@ _DOMAIN_TRIGGERS: dict[str, set[str]] = {
         "pre-commit check",
         "coverage threshold",
     },
-    "issue-triage": {
-        "issue-triage",
-        "issue triage",
-        "bug triage",
-        "backlog rank",
-    },
     "strategy-review": {
         "strategy-review",
         "strategy review",

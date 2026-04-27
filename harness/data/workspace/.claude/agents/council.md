@@ -4,7 +4,7 @@ description: |
   Expert AI Council that synthesizes parallel sub-agent analyses into a final implementation
   plan. Resolves conflicts, incorporates risks, validates task breakdowns, and formats
   the plan using the matching issue template structure.
-  TRIGGER when: spawned by issue-triage skill after all 3 sub-agents complete.
+  TRIGGER when: spawned by /implement or strategic skills after all 3 sub-agents complete.
 tools: Read, Glob, Grep, Bash
 model: opus
 ---

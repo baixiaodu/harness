@@ -15,7 +15,7 @@ Create detailed Product Requirements Documents that are clear, actionable, and s
 2. **If context is complete**: skip questions, proceed to Step 2
 3. **If context is incomplete**: ask 1-3 essential clarifying questions (with lettered options), then proceed
 4. Generate a structured PRD based on answers (or direct context)
-5. Save to `projects/$PROJECT_NAME/tasks/prd-[feature-name].md`
+5. Save to `projects/$PROJECT_NAME/prd-[feature-name].md`
 
 **Important:** Do NOT start implementing. Just create the PRD.
 
@@ -207,7 +207,7 @@ The PRD reader may be a junior developer or AI agent. Therefore:
 ## Output
 
 - **Format:** Markdown (`.md`)
-- **Location:** `projects/$PROJECT_NAME/tasks/`
+- **Location:** `projects/$PROJECT_NAME/`
 - **Filename:** `prd-[feature-name].md` (kebab-case)
 
 ---
@@ -318,4 +318,4 @@ Before saving the PRD:
 - [ ] User stories are small and specific
 - [ ] Functional requirements are numbered and unambiguous
 - [ ] Non-goals section defines clear boundaries
-- [ ] Saved to `projects/$PROJECT_NAME/tasks/prd-[feature-name].md`
+- [ ] Saved to `projects/$PROJECT_NAME/prd-[feature-name].md`

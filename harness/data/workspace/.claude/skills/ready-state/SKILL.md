@@ -32,10 +32,10 @@ flowchart TD
     L -->|No| N["PASS: branch still in-progress"]
     M --> O["Verify clean state (no unmerged)"]
     N --> P
-    O --> P["Step 3: Check backlog sync"]
-    P --> Q{Has _backlog/ tasks?}
-    Q -->|Yes| R["PASS: tasks available"]
-    Q -->|No| S["Step 3b: Sync from ROADMAP → backlog"]
+    O --> P["Step 3: Check execution source"]
+    P --> Q{Has manifest or ROADMAP?}
+    Q -->|Yes| R["PASS: execution source available"]
+    Q -->|No| S["Step 3b: Generate minimal ROADMAP.md"]
     S --> R
     R --> T["Step 4: Write ready-state.json"]
     T --> REPORT["Output: READY or NOT_READY"]
@@ -155,31 +155,26 @@ if [ ${#BRANCHES_NEED_MERGE[@]} -gt 0 ]; then
 fi
 ```
 
-### 3. Backlog Sync
+### 3. Execution Source Check
 
-**Ensure _backlog/ has tasks ready for /implement to pick**:
+**Ensure project has manifest.json or ROADMAP.md for /implement to pick**:
 
 ```bash
 for PROJECT_NAME in $PROJECTS; do
-  BACKLOG_DIR="projects/$PROJECT_NAME/tasks/_backlog"
+  MANIFEST_SHARED="projects/.ralph/phases/manifest.json"
+  MANIFEST_LOCAL="projects/$PROJECT_NAME/.ralph/phases/manifest.json"
+  HAS_MANIFEST=false
+  [ -f "$MANIFEST_SHARED" ] || [ -f "$MANIFEST_LOCAL" ] && HAS_MANIFEST=true
 
-  if [ -d "$BACKLOG_DIR" ]; then
-    BACKLOG_COUNT=$(ls -1 "$BACKLOG_DIR"/*.md 2>/dev/null | wc -l | tr -d ' ')
+  HAS_ROADMAP=false
+  [ -f "projects/$PROJECT_NAME/ROADMAP.md" ] && HAS_ROADMAP=true
+
+  if [ "$HAS_MANIFEST" = "true" ]; then
+    echo "[ready] $PROJECT_NAME: manifest.json available (multi-phase mode)"
+  elif [ "$HAS_ROADMAP" = "true" ]; then
+    echo "[ready] $PROJECT_NAME: ROADMAP.md available (single-phase mode)"
   else
-    BACKLOG_COUNT=0
-  fi
-
-  if [ "$BACKLOG_COUNT" -eq 0 ]; then
-    echo "[ready] $PROJECT_NAME: empty backlog — checking ROADMAP for items to sync"
-
-    # Extract items from ROADMAP.md "Building Now" section that don't have cards
-    # This is a simple sync — just ensure each roadmap item has a card
-    # The actual card content is filled in by /implement Step 4
-
-    mkdir -p "$BACKLOG_DIR"
-    echo "[ready] $PROJECT_NAME: backlog directory ready (cards created by /implement)"
-  else
-    echo "[ready] $PROJECT_NAME: $BACKLOG_COUNT tasks in backlog"
+    echo "[ready] $PROJECT_NAME: no manifest or ROADMAP — /implement will generate minimal ROADMAP"
   fi
 done
 ```
@@ -228,7 +223,7 @@ EOF
 
 1. **Never delete existing ROADMAP.md** — only create if missing or regenerate via /strategic-proposal
 2. **Never force-merge branches** — /merge-completed handles safety checks
-3. **Empty backlog is OK** — /implement creates cards from ROADMAP items
+3. **Empty manifest/ROADMAP is OK** — /implement creates minimal ROADMAP if needed
 4. **Auto-fix first, report second** — fix ROADMAP.md and merge branches before reporting status
 
 ## Reference

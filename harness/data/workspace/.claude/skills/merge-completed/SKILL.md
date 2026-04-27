@@ -26,8 +26,7 @@ flowchart TD
     G -->|Yes| H["Step 3: Merge to agent/$PROJECT_NAME"]
     G -->|No| I["Step 4: Mark as NEEDS_WORK"]
     I --> REPORT_SKIP["Log: branch not ready"]
-    H --> J["Move task card _in-progress/ → _done/"]
-    J --> K["Delete feat/* branch"]
+    H --> J["Delete feat/* branch"]
     K --> L["Update ROADMAP.md status"]
     L --> REPORT["Report: merged N branches"]
 ```
@@ -126,16 +125,9 @@ fi
 
 ### 4. Post-Merge Cleanup
 
-**Move task card, delete branch, update roadmap**:
+**Delete branch, update roadmap**:
 
 ```bash
-# Move task card from _in-progress/ to _done/
-TASK_CARD=$(ls tasks/_in-progress/$(printf '%03d' $TASK_ID)-*.md 2>/dev/null | head -1)
-if [ -n "$TASK_CARD" ] && [ -f "$TASK_CARD" ]; then
-  mv "$TASK_CARD" "tasks/_done/"
-  echo "[merge] Moved task card to _done/: $(basename $TASK_CARD)"
-fi
-
 # Delete the feature branch
 git branch -d "$branch" 2>/dev/null || git branch -D "$branch" 2>/dev/null
 echo "[merge] Deleted branch: $branch"
@@ -192,4 +184,3 @@ EOF
 | Merge report | `~/.claude/memory/ralph-state/merge-report.json` |
 | CI checker | `.claude/skills/ci-status/ci-local.sh` |
 | ROADMAP.md | `ROADMAP.md` (workspace root) |
-| Task cards | `projects/$PROJECT_NAME/tasks/_in-progress/`, `_done/` |

@@ -1,10 +1,10 @@
 ---
 name: implementer
 description: |
-  Practical implementation analyst for issue triage. Proposes how to build a feature
+  Practical implementation analyst. Proposes how to build a feature
   based on the repo's stack and existing patterns. Focuses on affected files, architecture
   decisions, data flow, and dependencies.
-  TRIGGER when: spawned by issue-triage skill as one of 3 parallel planning sub-agents.
+  TRIGGER when: spawned by /implement or strategic skills as one of 3 parallel planning sub-agents.
 tools: Read, Glob, Grep, Bash
 model: sonnet
 ---

@@ -48,4 +48,4 @@
 
 ## Triage History
 
-<!-- Populated by issue-triage skill. -->
+<!-- Populated by /implement and /merge-completed skills. -->
