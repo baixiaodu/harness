@@ -95,18 +95,19 @@ STATE_FILE="$RALPH_RUNTIME_DIR/session-state.json"
 ACTION_SIGNAL="$RALPH_RUNTIME_DIR/.overseer-action"  # signals from overseer daemon
 
 # --- Memory detection helper ---
-# Get available memory including purgeable + inactive pages (Mac caches heavily)
-# free + purgeable + ~80% of inactive = realistic available memory for new processes
+# macOS caches aggressively: inactive + speculative pages are reclaimable on demand.
+# free + purgeable + speculative + inactive = realistic available memory.
+# Must match health.py _macos_memory_free_mb() and overseer.py detect_memory_pressure().
 _get_free_memory_mb() {
   vm_stat 2>/dev/null | awk '
     /page size of/ { page_size = $8 }
     /Pages free:/ { free_pages = $3 + 0 }
     /Pages purgeable:/ { purgeable_pages = $3 + 0 }
+    /Pages speculative:/ { speculative_pages = $3 + 0 }
     /Pages inactive:/ { inactive_pages = $3 + 0 }
     END {
-      if (page_size == "") page_size = 4096  # fallback to 4KB
-      # Inactive is mostly reclaimable — use 80% as conservative estimate
-      total_available = free_pages + purgeable_pages + int(inactive_pages * 0.8)
+      if (page_size == "") page_size = 4096
+      total_available = free_pages + purgeable_pages + speculative_pages + inactive_pages
       print int(total_available * page_size / 1024 / 1024)
     }
   ' 2>/dev/null || echo "0"
@@ -579,7 +580,17 @@ for i in $(seq 1 $MAX_ITERATIONS); do
         ;;
       SKIP_STORY)
         echo "  [overseer] Story $SIGNAL_STORY auto-skipped: $SIGNAL_DETAIL"
-        echo "  [overseer] See .alerts log and prd.json for details"
+        # Actually mark the story as skipped in prd.json
+        if [ -n "$SIGNAL_STORY" ]; then
+          TMP_SKIP="${PRD_FILE}.tmp"
+          jq --arg sid "$SIGNAL_STORY" --arg reason "$SIGNAL_DETAIL" \
+            '.userStories |= map(if .id == $sid then . + {skipped: true, skipReason: $reason, passes: true} else . end)' \
+            "$PRD_FILE" > "$TMP_SKIP" 2>/dev/null && mv "$TMP_SKIP" "$PRD_FILE"
+          # Reset counters so next story starts fresh
+          COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_timeouts = 0 | .consecutive_idle = 0 | .consecutive_no_changes = 0 | .consecutive_identical_error = 0')
+          rm -f "$LAST_ERROR_HASH_FILE"
+          echo "  [overseer] Marked $SIGNAL_STORY as skipped in prd.json"
+        fi
         _log_event "WARN" "ralph" "recovery_triggered" "{\"signal_type\":\"SKIP_STORY\",\"story_id\":\"$SIGNAL_STORY\",\"reason\":\"$SIGNAL_DETAIL\"}"
         ;;
       *)

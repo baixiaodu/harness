@@ -199,15 +199,25 @@ while true; do
     fi
   fi
 
-  # Timeout escalation
+  # Timeout escalation / skip
   alert=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" overseer_detect_timeout_escalation "$STATE_FILE" 2>/dev/null)
   if [ "$alert" != "null" ] && [ -n "$alert" ] && [ "$AUTO_HEAL" = true ]; then
+    alert_type=$(echo "$alert" | python3 -c "import sys,json; print(json.load(sys.stdin).get('type',''))" 2>/dev/null || echo "")
     story_id=$(echo "$alert" | python3 -c "import sys,json; print(json.load(sys.stdin).get('target',''))" 2>/dev/null)
-    new_timeout=$(echo "$alert" | python3 -c "import sys,json; print(json.load(sys.stdin).get('value','900'))" 2>/dev/null)
-    if [ -n "$story_id" ] && [ -n "$new_timeout" ]; then
-      _ralph_write_signal "$ACTION_SIGNAL" "TIMEOUT_OVERRIDE|$story_id|$new_timeout"
-      log "  AUTO: Timeout override for $story_id → ${new_timeout}s"
-      _log_event "INFO" "overseer" "auto_heal_timeout" "{\"story_id\":\"$story_id\",\"new_timeout\":$new_timeout}"
+
+    if [ "$alert_type" = "timeout_skip" ] && [ -n "$story_id" ]; then
+      # 2nd+ timeout on same story — skip it instead of extending timeout again
+      _ralph_write_signal "$ACTION_SIGNAL" "SKIP_STORY|$story_id|Timed out multiple times"
+      log "  AUTO: Story $story_id timed out repeatedly → recommending skip"
+      _log_event "WARN" "overseer" "auto_heal_timeout_skip" "{\"story_id\":\"$story_id\",\"action\":\"skip\"}"
+    elif [ -n "$story_id" ]; then
+      # 1st timeout — extend timeout by 50%
+      new_timeout=$(echo "$alert" | python3 -c "import sys,json; print(json.load(sys.stdin).get('value','900'))" 2>/dev/null)
+      if [ -n "$new_timeout" ]; then
+        _ralph_write_signal "$ACTION_SIGNAL" "TIMEOUT_OVERRIDE|$story_id|$new_timeout"
+        log "  AUTO: Timeout override for $story_id → ${new_timeout}s"
+        _log_event "INFO" "overseer" "auto_heal_timeout" "{\"story_id\":\"$story_id\",\"new_timeout\":$new_timeout}"
+      fi
     fi
   fi
 

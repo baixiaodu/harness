@@ -62,6 +62,15 @@ constraints:
     critical: true
     agents: [coding]
 
+  - id: se-story-granularity
+    domain: story_execution
+    name: "Stories must be completable within one timeout window"
+    forbidden: "Create stories with more than 5 acceptance criteria or stories that span multiple subsystems (e.g., 'implement all CRUD APIs' or 'build entire frontend')"
+    required: "Each story MUST target ≤5 acceptance criteria and be completable within a single timeout window (~15 min). Split large features into focused stories: one story per endpoint, one story per page, one story per component. When generating stories (US-GEN-001), proactively decompose broad requirements into small, independent units."
+    severity: warn
+    critical: false
+    agents: [coding, init]
+
   - id: se-no-silent-skip
     domain: story_execution
     name: "No silent skip"

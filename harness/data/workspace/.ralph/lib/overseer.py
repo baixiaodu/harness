@@ -143,7 +143,12 @@ def detect_spinning(state: schemas.SessionState,
 
 
 def detect_timeout_escalation(state: schemas.SessionState) -> AlertEntry | None:
-    """Check if a story's first timeout should trigger escalation."""
+    """Check if a story's timeouts should trigger escalation or skip.
+
+    Strategy:
+    - 1st timeout: extend timeout by 50% (story may just need more time)
+    - 2nd+ timeout: recommend SKIP (story is too large/broken, retrying wastes time)
+    """
     story_id = state.current_story.id
     if not story_id:
         return None
@@ -169,6 +174,18 @@ def detect_timeout_escalation(state: schemas.SessionState) -> AlertEntry | None:
                     fallback="Simplify: fewer files, smaller scope. If attemptNumber >= 2, implement only P0 criteria.",
                 ),
             )
+
+    if timeout_count >= 2:
+        return AlertEntry(
+            type="timeout_skip",
+            target=story_id,
+            detail=f"Story timed out {timeout_count} times — should be skipped",
+            value=str(timeout_count),
+            suggested_action=_suggested_for_alert(
+                "timeout_skip",
+                fallback="Skip this story and move to the next one. The story is too large or broken for the current timeout.",
+            ),
+        )
 
     return None
 
@@ -222,27 +239,33 @@ def detect_memory_pressure() -> tuple[schemas.AlertEntry | None, int]:
                     page_size = int(line.split()[-2])
                     break
 
-            free_pages = 0
-            purgeable = 0
+            pages = {}
             for line in result.stdout.splitlines():
-                if line.startswith("Pages free:"):
-                    free_pages = int(line.split(":")[1].strip().rstrip("."))
-                elif line.startswith("Pages purgeable:"):
-                    purgeable = int(line.split(":")[1].strip().rstrip("."))
-            free_mb = (free_pages + purgeable) * page_size // (1024 * 1024)
+                if ":" in line and not line.startswith('"'):
+                    key = line.split(":")[0].strip()
+                    try:
+                        pages[key] = int(line.split(":")[1].strip().rstrip("."))
+                    except ValueError:
+                        pass
+            # macOS caches aggressively into inactive+speculative pages;
+            # these are reclaimable by the OS on demand. Without them,
+            # free_mb is drastically under-reported (e.g. 95MB vs 3500MB
+            # on a 16GB system with 43% actually available).
+            free_pages = pages.get("Pages free", 0)
+            purgeable = pages.get("Pages purgeable", 0)
+            speculative = pages.get("Pages speculative", 0)
+            inactive = pages.get("Pages inactive", 0)
+            free_mb = (free_pages + purgeable + speculative + inactive) * page_size // (1024 * 1024)
         except (subprocess.SubprocessError, ValueError, IndexError):
             pass
 
     elif platform.system() == "Linux":
         try:
-            meminfo = {}
             with open("/proc/meminfo") as f:
                 for line in f:
-                    parts = line.split()
-                    if len(parts) >= 2:
-                        meminfo[parts[0].rstrip(":")] = int(parts[1])
-            free_mb = (meminfo.get("MemFree", 0) + meminfo.get("Buffers", 0) +
-                       meminfo.get("Cached", 0)) // 1024
+                    if line.startswith("MemAvailable:"):
+                        free_mb = int(line.split()[1]) // 1024
+                        break
         except (FileNotFoundError, ValueError, KeyError):
             pass
 

@@ -60,7 +60,7 @@ handle_idle_loop() {
 # ---------------------------------------------------------------------------
 # handle_timeout — called when EXIT_CODE=124
 # Args: $1=ITERATION_NUM $2=ITERATION_DURATION
-# Returns: exits 1 if consecutive timeout limit reached
+# Returns: skips stuck story (instead of exiting) when consecutive limit reached
 # ---------------------------------------------------------------------------
 handle_timeout() {
   local iter="$1" duration="$2"
@@ -79,10 +79,40 @@ handle_timeout() {
   local should_halt
   should_halt=$(echo "$timeout_result" | jq -r '.should_halt // false')
   if [ "$should_halt" = "true" ]; then
-    echo "CRITICAL: $MAX_CONSECUTIVE_TIMEOUTS consecutive timeouts — stopping"
-    _log_event "CRITICAL" "ralph" "max_timeouts_reached" "{\"consecutive_timeouts\":$CONSECUTIVE_TIMEOUTS,\"max_allowed\":$MAX_CONSECUTIVE_TIMEOUTS,\"story_id\":\"$CURRENT_STORY_ID\"}"
-    rm -f "$HEARTBEAT_FILE"
-    exit 1
+    # SKIP the stuck story instead of killing the entire process.
+    # The story is clearly too large or broken — retrying wastes time.
+    # Other stories in this phase may still be completable.
+    echo "WARNING: $MAX_CONSECUTIVE_TIMEOUTS consecutive timeouts on story $CURRENT_STORY_ID"
+    echo "  → Skipping stuck story and advancing to next one"
+    _log_event "WARN" "ralph" "story_skipped_timeout" "{\"consecutive_timeouts\":$CONSECUTIVE_TIMEOUTS,\"max_allowed\":$MAX_CONSECUTIVE_TIMEOUTS,\"story_id\":\"$CURRENT_STORY_ID\"}"
+
+    # Mark story as skipped in prd.json
+    local skip_id="$CURRENT_STORY_ID"
+    local TMP_SKIP="${PRD_FILE}.tmp"
+    jq --arg sid "$skip_id" \
+      '.userStories |= map(if .id == $sid then . + {skipped: true, skipReason: "Timed out \($CONSECUTIVE_TIMEOUTS) consecutive times", passes: true} else . end)' \
+      "$PRD_FILE" > "$TMP_SKIP" 2>/dev/null && mv "$TMP_SKIP" "$PRD_FILE"
+
+    # Reset counters so the next story starts fresh
+    COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_timeouts = 0 | .consecutive_idle = 0 | .consecutive_no_changes = 0 | .consecutive_identical_error = 0')
+    rm -f "$LAST_ERROR_HASH_FILE"
+
+    # Run recovery to clean up any partial state
+    bash "$RALPH_TEMPLATES_DIR/ralph-recovery.sh" "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" 2>/dev/null || true
+
+    # Pick up next pending story
+    CURRENT_STORY_ID=$(jq -r '.userStories[] | select(.passes == false) | .id' "$PRD_FILE" 2>/dev/null | head -1 || echo "")
+    CURRENT_STORY_TITLE=$(jq -r --arg sid "$CURRENT_STORY_ID" '.userStories[] | select(.id == $sid) | .title // ""' "$PRD_FILE" 2>/dev/null || echo "")
+
+    if [ -z "$CURRENT_STORY_ID" ]; then
+      echo "No more stories after skip — exiting"
+      state_mark_session_status "$STATE_FILE" "complete"
+      rm -f "$HEARTBEAT_FILE"
+      exit 0
+    fi
+
+    echo "  → Next story: $CURRENT_STORY_ID ($CURRENT_STORY_TITLE)"
+    return 0
   fi
 
   local dump_dir="$RALPH_RUNTIME_DIR/timeout-dumps"

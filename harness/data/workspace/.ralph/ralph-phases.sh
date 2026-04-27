@@ -47,18 +47,19 @@ mkdir -p "$RALPH_RUNTIME_DIR"
 
 export RALPH_TEMPLATES_DIR RALPH_RUNTIME_DIR
 
-# Get available memory including purgeable + inactive pages (Mac caches heavily)
-# free + purgeable + ~80% of inactive = realistic available memory for new processes
+# Get available memory including purgeable + speculative + inactive pages (Mac caches heavily)
+# free + purgeable + speculative + inactive = realistic available memory.
+# Must match health.py _macos_memory_free_mb() and overseer.py detect_memory_pressure().
 _get_free_memory_mb() {
   vm_stat 2>/dev/null | awk '
     /page size of/ { page_size = $8 }
     /Pages free:/ { free_pages = $3 + 0 }
     /Pages purgeable:/ { purgeable_pages = $3 + 0 }
+    /Pages speculative:/ { speculative_pages = $3 + 0 }
     /Pages inactive:/ { inactive_pages = $3 + 0 }
     END {
-      if (page_size == "") page_size = 4096  # fallback to 4KB
-      # Inactive is mostly reclaimable — use 80% as conservative estimate
-      total_available = free_pages + purgeable_pages + int(inactive_pages * 0.8)
+      if (page_size == "") page_size = 4096
+      total_available = free_pages + purgeable_pages + speculative_pages + inactive_pages
       print int(total_available * page_size / 1024 / 1024)
     }
   ' 2>/dev/null || echo "0"
@@ -266,10 +267,11 @@ if [ ! -f "$STATE_FILE" ]; then
     "$PHASE_NUM" "$TOTAL_PHASES" "$PHASE_TITLE"
 fi
 
-# Circuit breaker: track consecutive identical phase failures
-# Prevents infinite auto-split loop when all phases fail identically
-CONSECUTIVE_PHASE_FAILURES=0
-LAST_PHASE_EXIT_CODE=""
+# Circuit breaker: track consecutive phase failures where NO stories completed.
+# A phase with partial progress (some stories done) is not a systemic failure.
+# Only halt when multiple phases in a row produce zero completed stories,
+# indicating a truly systemic issue (OOM, missing deps, etc.).
+CONSECUTIVE_EMPTY_PHASE_FAILURES=0
 CIRCUIT_HALT=false
 
 # Use while-loop so dynamically added sub-phases (from auto-split) are visited
@@ -339,10 +341,11 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
               {
                 "id": "US-GEN-001",
                 "title": "Generate user stories for this phase",
-                "description": ("Phase: " + $title + "\nDescription: " + $desc + "\n\nAction: Read the project context, understand the phase scope, and update this prd.json with concrete user stories. Then mark this story as passes:true so the next iteration picks up real work."),
+                "description": ("Phase: " + $title + "\nDescription: " + $desc + "\n\nAction: Read the project context, understand the phase scope, and update this prd.json with concrete user stories. Then mark this story as passes:true so the next iteration picks up real work.\n\nCRITICAL: Keep stories SMALL and FOCUSED. Each story must be completable within ~15 minutes (one timeout window). Rules:\n- Maximum 5 acceptance criteria per story\n- One story = one endpoint, one page, one component, or one config file\n- If a feature spans multiple subsystems, split it: e.g., 'Create user model + migration' is one story, 'Create user REST API' is another, 'Create user management page' is a third\n- Avoid stories like 'Implement all CRUD operations' or 'Build the entire admin panel' — these WILL timeout"),
                 "acceptanceCriteria": [
-                  "Update prd.json with at least one concrete user story",
-                  "Each story has: id, title, description, acceptanceCriteria, priority, passes:false",
+                  "Update prd.json with concrete user stories (aim for 3-7 stories per phase)",
+                  "Each story has: id, title, description, acceptanceCriteria (≤5), priority, passes:false",
+                  "Each story is small enough to complete in one iteration (~15 min)",
                   "Mark this US-GEN story as passes:true after adding stories"
                 ],
                 "priority": 0,
@@ -518,23 +521,25 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
 }
 PHASE_EOF
 
-      # --- Circuit breaker: halt if N consecutive phases fail identically ---
-      # Prevents infinite auto-split loop when all phases fail with the same
-      # systemic error (OOM, missing deps, etc.)
-      if [ "$LAST_PHASE_EXIT_CODE" = "$PHASE_EXIT" ] 2>/dev/null; then
-        CONSECUTIVE_PHASE_FAILURES=$((CONSECUTIVE_PHASE_FAILURES + 1))
+      # --- Circuit breaker: halt if N consecutive phases fail with zero progress ---
+      # A phase that completed some stories is not a systemic failure —
+      # it made progress even if it didn't finish everything.
+      # Only count phases where NO non-US-GEN stories completed.
+      COMPLETED_IN_PHASE=$(jq '[.userStories[] | select(.passes == true and (.id | startswith("US-GEN") | not))] | length' "$PRD_FILE" 2>/dev/null || echo "0")
+      if [ "$COMPLETED_IN_PHASE" -eq 0 ] 2>/dev/null; then
+        CONSECUTIVE_EMPTY_PHASE_FAILURES=$((CONSECUTIVE_EMPTY_PHASE_FAILURES + 1))
       else
-        CONSECUTIVE_PHASE_FAILURES=0
-        LAST_PHASE_EXIT_CODE=$PHASE_EXIT
+        # Phase made progress — reset counter
+        CONSECUTIVE_EMPTY_PHASE_FAILURES=0
       fi
 
-      if [ "$CONSECUTIVE_PHASE_FAILURES" -ge 3 ] 2>/dev/null; then
+      if [ "$CONSECUTIVE_EMPTY_PHASE_FAILURES" -ge 3 ] 2>/dev/null; then
         echo ""
-        echo "CRITICAL: $CONSECUTIVE_PHASE_FAILURES consecutive phases failed with exit code $PHASE_EXIT"
-        echo "  All phases failing identically — likely a systemic issue (OOM, missing deps, etc.)."
-        echo "  Halting multi-phase runner to prevent infinite auto-split loop."
+        echo "CRITICAL: $CONSECUTIVE_EMPTY_PHASE_FAILURES consecutive phases with zero completed stories"
+        echo "  No progress across multiple phases — likely a systemic issue (OOM, missing deps, etc.)."
+        echo "  Halting multi-phase runner to prevent infinite loop."
         _log_event "CRITICAL" "ralph" "circuit_breaker_halt" \
-          "{\"consecutive_failures\":$CONSECUTIVE_PHASE_FAILURES,\"exit_code\":$PHASE_EXIT}"
+          "{\"consecutive_failures\":$CONSECUTIVE_EMPTY_PHASE_FAILURES,\"completed_in_phase\":$COMPLETED_IN_PHASE}"
         CIRCUIT_HALT=true
       fi
 
