@@ -7,7 +7,6 @@
 - Claude rules (`.claude/rules/`)
 - Git hooks (`.githooks/`)
 - Scripts (`scripts/`)
-- Project templates (`templates/`)
 - Heartbeats and infrastructure
 
 **Projects** (`projects/$PROJECT_NAME/`) are subdirectories tracked by the workspace repo.

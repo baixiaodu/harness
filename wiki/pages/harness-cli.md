@@ -16,8 +16,8 @@ related: [ralph-engine.md]
 ### harness init [path]
 Initialize workspace from built-in template. Creates .ralph/, .claude/, wiki/ (sources/ + pages/), IDENTITY.md. Merge mode by default, --force to overwrite.
 
-### harness new <name> [--template]
-Create project in projects/<name>/. Scaffold mode (default) or --template nestjs-vue for full stack. Creates IDENTITY.md, MEMORY.md, runtime state dir (.ralph/projects/<name>/), wiki/ dirs, git init.
+### harness new <name>
+Create project in projects/<name>/. Scaffold mode: creates .gitignore, README.md, initializes git. Creates IDENTITY.md, MEMORY.md, runtime state dir (.ralph/projects/<name>/), wiki/ dirs, git init.
 
 ### harness sync [project]
 Sync .ralph/ scripts from workspace root to project. Copies scripts + lib/, verifies executable, creates shared phases/ symlink.

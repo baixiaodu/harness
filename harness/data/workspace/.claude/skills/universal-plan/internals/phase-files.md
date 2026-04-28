@@ -92,6 +92,6 @@ or
 
 - manifest.json → `projects/.ralph/phases/manifest.json`
 - phase plans → `projects/.ralph/phases/phase-N-plan.md`
-- **NEVER write to** `templates/`, `projects/$PROJECT_NAME/src/`, or any source directory
+- **NEVER write to** `projects/$PROJECT_NAME/src/` or any source directory
 
 **NEVER write source code, schema files, or component code at this stage. Implementation is handled by `/implement` or `harness run`.**

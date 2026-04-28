@@ -18,9 +18,9 @@ Verify Ralph infrastructure integrity and project health before any execution. A
 flowchart TD
     A["Step 1: Check .ralph/ integrity"] --> B{All 7 core files?}
     B -->|Yes| C["Step 2: Scan projects/*/ health"]
-    B -->|Missing| D["Step 1b: Rebuild from templates"]
+    B -->|Missing| D["Step 1b: Rebuild from .ralph/"]
     D -->|Root .ralph/ exists| E["Copy from .ralph/"]
-    D -->|Root .ralph/ missing| F["Rebuild from skill-embedded templates"]
+    D -->|Root .ralph/ missing| F["Rebuild from stub"]
     E --> C
     F --> C
     C --> G{Health check each project}
@@ -86,7 +86,7 @@ for proj_dir in projects/*/; do
 done
 ```
 
-**Priority 2: Rebuild from skill-embedded templates** (if root .ralph/ is also missing or incomplete):
+**Priority 2: Rebuild from stub** (if root .ralph/ is also missing or incomplete):
 
 The `/implement` skill (Step 0.6) already has a copy mechanism, but it assumes `.ralph/` exists. This step handles the case where `.ralph/` itself needs reconstruction.
 
@@ -97,23 +97,16 @@ if [ ! -d ".ralph" ]; then
   mkdir -p .ralph
 
   # Source templates from the implement skill's Step 0.6 reference
-  # These files MUST exist somewhere — check templates directory first
-  TEMPLATE_DIR="templates/nestjs-vue/.ralph"
-
-  if [ -d "$TEMPLATE_DIR" ]; then
-    cp "$TEMPLATE_DIR"/* .ralph/
-    echo "[bootstrap] Rebuilt .ralph/ from template"
-  else
-    # Last resort: create minimal ralph.sh stub
-    cat > .ralph/ralph.sh << 'RALPH_EOF'
+  # If root .ralph/ is missing, the user should run `harness init --force`
+  # or restore from git history. Fall back to a minimal stub.
+  cat > .ralph/ralph.sh << 'RALPH_EOF'
 #!/usr/bin/env bash
 # Minimal Ralph stub — full version should be restored from git
 echo "FATAL: ralph.sh not properly installed. Restore from git."
 exit 1
 RALPH_EOF
-    chmod +x .ralph/ralph.sh
-    echo "[bootstrap] CRITICAL: Created stub ralph.sh — restore full version from git history"
-  fi
+  chmod +x .ralph/ralph.sh
+  echo "[bootstrap] CRITICAL: Created stub ralph.sh — restore full version from git history"
 fi
 
 # Now ensure each project's .ralph/ is synced
@@ -239,8 +232,7 @@ Output summary:
 
 | Resource | Path |
 |----------|------|
-| Root Ralph scripts (templates) | `.ralph/` |
+| Root Ralph scripts | `.ralph/` |
 | Project Ralph scripts (runtime) | `projects/$PROJECT_NAME/.ralph/` |
 | Shared phases directory | `projects/.ralph/phases/` (symlinked) |
 | Health report | `~/.claude/memory/ralph-state/health-report.json` |
-| Project template | `templates/nestjs-vue/` |

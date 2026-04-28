@@ -40,10 +40,6 @@ class HarnessConfig:
         return self.workspace / self.get("HARNESS_PROJECTS_DIR", "projects")
 
     @property
-    def template_dir(self) -> Path:
-        return self.workspace / self.get("HARNESS_TEMPLATE_DIR", "templates/nestjs-vue")
-
-    @property
     def default_project(self) -> str:
         return self.get("HARNESS_PROJECT_NAME", "")
 

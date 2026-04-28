@@ -48,19 +48,18 @@ harness init [path] [--template TEMPLATE] [--force]
 ```
 
 - `path` — Target directory (default: current directory)
-- `--template` — Custom workspace template (directory path or git URL)
+- `--template` — Custom workspace source directory
 - `--force` — Overwrite existing files
 
 ### `harness new`
 
-Create a new project from a workspace template.
+Create a new project in the workspace.
 
 ```bash
-harness new <name> [--template TEMPLATE]
+harness new <name>
 ```
 
 - `name` — Project name
-- `--template` — Project template (default: `nestjs-vue`)
 
 ### `harness run`
 

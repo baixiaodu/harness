@@ -6,7 +6,6 @@ This is a Harness workspace initialized with `harness init`.
 
 - `.ralph/` — Ralph agent orchestration scripts
 - `.claude/` — Claude Code configuration (rules, skills, docs)
-- `templates/` — Project templates
 - `projects/` — Your projects
 - `scripts/` — Helper scripts
 - `heartbeats/` — Scheduled maintenance tasks
