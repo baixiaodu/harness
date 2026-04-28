@@ -154,30 +154,15 @@ Append to `wiki/log.md`:
 - **Summary**: Queried "<terms>", read N pages, answered from M
 ```
 
-### 9. Memory Improvement Protocol
+### 9. Post-Query Review
 
-**a) Log** — append to unified daily memory:
+**a) Qualify** — ask:
+- Did the query reveal a gap in wiki coverage? → Note missing topic in wiki/log.md
+- Did contradictions appear between pages? → Flag for lint in wiki/log.md
+- Was the file-back decision borderline? → Note reasoning in wiki/log.md
+- Did the index help or was it insufficient? → Note if index needs restructuring in wiki/log.md
 
-Append to `~/.claude/memory/today.md` (create if not exists), following today.md conventions:
-
-```markdown
-### WK (~HH:MM) [wiki-query] <query terms>
-- **Result**: OP | NO-OP
-- **Action**: [answered from N pages / filed synthesis / no matches / wiki empty]
-- **Observation**: [one sentence — coverage quality, gaps noticed, connections found]
-```
-
-**b) Qualify** — ask:
-- Did the query reveal a gap in wiki coverage? → Note missing topic
-- Did contradictions appear between pages? → Flag for lint
-- Was the file-back decision borderline? → Note reasoning
-- Did the index help or was it insufficient? → Note if index needs restructuring
-
-**c) Improve** — if qualification found something actionable:
-- Append to workspace `MEMORY.md > Lessons Learned` for durable project-specific insights
-- Only write non-obvious, counter-intuitive findings — routine queries do NOT update MEMORY.md
-
-**d) Report** — end with:
+**b) Report** — end with:
 - Answer text (always)
 - If filed back: "Filed as synthesis page: wiki/pages/<name>.md"
 - `HEARTBEAT_OK` (if run from heartbeat context)
@@ -191,5 +176,3 @@ Append to `~/.claude/memory/today.md` (create if not exists), following today.md
 | Source documents | `wiki/sources/` | workspace |
 | Wiki pages | `wiki/pages/` | workspace |
 | Identity | `IDENTITY.md` | workspace |
-| Memory (Lessons Learned) | `MEMORY.md` | workspace |
-| Daily Logs | `~/.claude/memory/today.md` | user-global |

@@ -181,32 +181,16 @@ git add wiki/
 git commit -m "wiki: ingest <source-filename>"
 ```
 
-### 12. Memory Improvement Protocol
+### 12. Post-Ingest Review
 
-**a) Log** — append to unified daily memory:
+**a) Qualify** — ask:
+- Did the source reveal connections between existing pages? → Note in wiki/log.md observation
+- Did tag reuse work or did new tags proliferate? → Note if tags need cleanup in wiki/log.md
+- Was the source too large for a single ingest? → Note chunking suggestion in wiki/log.md
+- Did any extracted topic overlap ambiguously with an existing page? → Note merge candidate in wiki/log.md
 
-Append to `~/.claude/memory/today.md` (create if not exists), following today.md conventions:
-
-```markdown
-### WK (~HH:MM) [wiki-ingest] <source-filename>
-- **Result**: OP | NO-OP | SKIP
-- **Action**: [ingested source, created N pages, updated M pages / skipped (not found) / no unprocessed sources]
-- **Observation**: [one sentence — topic coverage, quality of source, connections found]
-```
-
-**b) Qualify** — ask:
-- Did the source reveal connections between existing pages? → Note in observation
-- Did tag reuse work or did new tags proliferate? → Note if tags need cleanup
-- Was the source too large for a single ingest? → Note chunking suggestion
-- Did any extracted topic overlap ambiguously with an existing page? → Note merge candidate
-
-**c) Improve** — if qualification found something actionable:
-- Append to workspace `MEMORY.md > Lessons Learned` for durable project-specific insights
-- Only write non-obvious, counter-intuitive findings — routine ingests do NOT update MEMORY.md
-
-**d) Report** — end with:
+**b) Report** — end with:
 - `HEARTBEAT_OK` (skipped or no unprocessed sources)
-- `HEARTBEAT_OK — memory updated` (learned something)
 - Full report (ingested — pages created/updated + source name)
 
 ## Reference
@@ -218,5 +202,3 @@ Append to `~/.claude/memory/today.md` (create if not exists), following today.md
 | Source documents | `wiki/sources/` | workspace |
 | Wiki pages | `wiki/pages/` | workspace |
 | Identity | `IDENTITY.md` | workspace |
-| Memory (Lessons Learned) | `MEMORY.md` | workspace |
-| Daily Logs | `~/.claude/memory/today.md` | user-global |

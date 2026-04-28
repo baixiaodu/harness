@@ -72,16 +72,27 @@ def _git_diff_summary(project_dir: Path) -> dict[str, Any]:
 
 
 def _extract_key_decisions(output: str) -> list[str]:
-    """Heuristic extraction of key decisions from iteration output.
+    """Extract structured decisions from iteration output.
 
-    Looks for lines that look like conclusions, decisions, or error causes.
+    Primary: parse ``DECISION: ... BECAUSE ... ALTERNATIVE ...`` lines.
+    Fallback: heuristic keyword scan for legacy agents that don't emit structured format.
     """
     decisions: list[str] = []
     if not output:
         return decisions
 
     lines = output.strip().splitlines()
-    # Scan last 20 lines for signal words
+
+    # Primary: structured DECISION lines
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("DECISION:") or "DECISION:" in stripped:
+            if stripped not in decisions:
+                decisions.append(stripped)
+        if len(decisions) >= 5:
+            return decisions
+
+    # Fallback: heuristic keyword scan (for agents without structured format)
     for line in lines[-20:]:
         lowered = line.lower()
         if any(
@@ -89,15 +100,9 @@ def _extract_key_decisions(output: str) -> list[str]:
             for keyword in [
                 "decided",
                 "conclusion",
-                "summary",
                 "fixed",
-                "completed",
                 "error:",
-                "warning:",
                 "failed",
-                "success",
-                "passes",
-                "skipped",
             ]
         ):
             stripped = line.strip()
@@ -185,7 +190,9 @@ def build_context_injection(runtime_dir: Path, max_entries: int = MAX_ENTRIES_DE
                 parts.append(f"  - Changed: {', '.join(changed)}")
         decisions = e.get("key_decisions", [])
         if decisions:
-            parts.append(f"  - Key decisions: {'; '.join(decisions)}")
+            parts.append("  - Decisions:")
+            for d in decisions:
+                parts.append(f"    - {d}")
         parts.append("")
 
     return "\n".join(parts)

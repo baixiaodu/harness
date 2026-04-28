@@ -74,7 +74,7 @@ run_tool_iteration() {
   local current_agent
   current_agent=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" get_current_agent "$RALPH_RUNTIME_DIR/state/session-state.json" 2>/dev/null || echo "coding")
 
-  # Assemble prompt via Python (Lost-in-the-Middle optimization + context history + agent-specific prompt)
+  # Assemble prompt via Python (Lost-in-the-Middle optimization + context history + wiki hint + agent-specific prompt)
   python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" assemble_prompt "$RALPH_RUNTIME_DIR" \
     --input "{\"templates_dir\":\"$RALPH_TEMPLATES_DIR\",\"project_dir\":\"$PROJECT_DIR\",\"workspace_root\":\"$WORKSPACE_ROOT\",\"agent\":\"$current_agent\"}" \
     > "$prompt_file" 2>/dev/null || {

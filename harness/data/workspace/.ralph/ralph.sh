@@ -300,7 +300,10 @@ if [ -f "$PRD_FILE" ] && [ -f "$LAST_BRANCH_FILE" ]; then
     echo "Archiving previous run: $OLD_BRANCH"
     _log_event "INFO" "ralph" "archive_created" "{\"archive_folder\":\"$ARCHIVE_FOLDER\",\"reason\":\"branch_change\",\"from_branch\":\"$OLD_BRANCH\",\"to_branch\":\"$NEW_BRANCH\"}"
     echo "   Archived to: $ARCHIVE_FOLDER"
-    # Reset progress file for new run
+    # Archive progress file alongside PRD, then create fresh file (append-only safe)
+    if [ -f "$PROGRESS_FILE" ]; then
+      mv "$PROGRESS_FILE" "$ARCHIVE_FOLDER/progress.txt" 2>/dev/null || true
+    fi
     echo "# Ralph Progress Log" > "$PROGRESS_FILE"
     echo "Started: $(date)" >> "$PROGRESS_FILE"
     echo "---" >> "$PROGRESS_FILE"

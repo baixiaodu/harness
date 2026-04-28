@@ -103,6 +103,14 @@ def handle_init(args: argparse.Namespace) -> int:
     print(ok(f"Harness workspace initialized at {target}"))
     print()
 
+    # --- Ensure wiki directories exist (knowledge base skeleton) ---
+    wiki_dir = target / "wiki"
+    for subdir in ("sources", "pages"):
+        d = wiki_dir / subdir
+        d.mkdir(parents=True, exist_ok=True)
+        if not (d / ".gitkeep").exists():
+            (d / ".gitkeep").touch()
+
     # --- Skill conflict detection ---
     print(info("Checking for skill conflicts with user-level skills..."))
     conflict_report = detect_conflicts(target)

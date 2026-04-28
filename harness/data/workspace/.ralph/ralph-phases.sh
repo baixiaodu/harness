@@ -437,7 +437,12 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
     continue
   fi
 
-  # Reset progress for this phase
+  # Reset progress for this phase — archive old file, create fresh (append-only safe)
+  if [ -f "$PROGRESS_FILE" ]; then
+    ARCHIVE_PROGRESS_DIR="$ARCHIVE_DIR/phase-$((PHASE_NUM-1))"
+    mkdir -p "$ARCHIVE_PROGRESS_DIR" 2>/dev/null || true
+    mv "$PROGRESS_FILE" "$ARCHIVE_PROGRESS_DIR/progress.txt" 2>/dev/null || true
+  fi
   echo "# Ralph Progress Log - Phase $PHASE_NUM: $PHASE_TITLE" > "$PROGRESS_FILE"
   echo "Started: $(date)" >> "$PROGRESS_FILE"
   echo "Branch: $PHASE_BRANCH" >> "$PROGRESS_FILE"

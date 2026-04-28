@@ -22,6 +22,7 @@ from lib.constraints import (
 )
 from lib.context_history import build_context_injection
 from lib.tool_schemas import format_schemas_as_markdown
+from lib.wiki_context import build_wiki_injection
 
 
 def assemble_prompt(
@@ -39,8 +40,10 @@ def assemble_prompt(
       3. Behavioral constraints from constraints.yaml (head — all rules)
       4. Agent-specific prompt (task descriptions, formats, reference tables)
       5. Tool schemas
-      6. Context history injection
-      7. CRITICAL constraints reminder (tail)
+      6. Progress file injection (Codebase Patterns + recent progress — head)
+      7. Wiki availability hint (if wiki/ exists — head, ~50 tokens)
+      8. Context history injection
+      9. CRITICAL constraints reminder (tail)
 
     Critical constraints appear in both position 3 (within full constraints)
     and position 7 (at the very end), maximizing the chance the model
@@ -100,12 +103,30 @@ def assemble_prompt(
     if tool_schemas:
         parts.append(tool_schemas)
 
-    # 6. Context history injection
+    # 6. Progress file injection (Codebase Patterns + recent progress)
+    progress_path = runtime_dir / "state" / "progress.txt"
+    if progress_path.exists():
+        progress_text = progress_path.read_text(encoding="utf-8").strip()
+        if progress_text:
+            # Inject at head (position 6a) — Codebase Patterns are critical for recovery
+            parts.append(
+                "## Progress & Codebase Patterns (from progress.txt)\n\n"
+                "The following is your progress file. **Codebase Patterns** at the top "
+                "are critical — read them before starting any story.\n\n"
+                f"{progress_text}\n\n---\n"
+            )
+
+    # 7. Wiki availability hint (if wiki/ exists — lightweight, ~50 tokens)
+    wiki_injection = build_wiki_injection(workspace_root)
+    if wiki_injection:
+        parts.append(wiki_injection)
+
+    # 8. Context history injection
     context_injection = build_context_injection(runtime_dir, max_entries=3)
     if context_injection:
         parts.append(context_injection)
 
-    # 7. CRITICAL constraints reminder (tail)
+    # 9. CRITICAL constraints reminder (tail)
     if agent_constraints:
         reminder = render_critical_reminder(agent_constraints)
         if reminder:

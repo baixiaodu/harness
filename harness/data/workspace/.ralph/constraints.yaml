@@ -300,6 +300,18 @@ constraints:
     agents: [coding]
 
   # ========================================================================
+  # Domain: wiki_awareness
+  # ========================================================================
+  - id: wa-check-wiki
+    domain: wiki_awareness
+    name: "Check wiki for domain knowledge"
+    forbidden: "Make architecture or technology decisions without consulting the wiki when domain knowledge is available"
+    required: "Before making design decisions, run `/wiki-query <keywords>` to check if relevant domain knowledge exists. Read wiki/pages/<filename> for full details when a relevant page is found"
+    severity: warn
+    critical: false
+    agents: [coding, init]
+
+  # ========================================================================
   # Domain: agent_scope
   # ========================================================================
   - id: ia-no-stories

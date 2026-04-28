@@ -33,20 +33,17 @@ flowchart TD
 
     I -->|No| CLEAN["Report: wiki healthy, 0 issues"]
     CLEAN --> ROT[Rotate log if needed]
-    ROT --> MEM_CLEAN[Memory Protocol]
-    MEM_CLEAN --> Z_CLEAN[HEARTBEAT_OK]
+    ROT --> Z_CLEAN[HEARTBEAT_OK]
 
     I -->|"Yes, audit"| REPORT["Report: issues table"]
     REPORT --> ROT2[Rotate log if needed]
-    ROT2 --> MEM_REPORT[Memory Protocol]
-    MEM_REPORT --> Z_REPORT["Report: N issues found"]
+    ROT2 --> Z_REPORT["Report: N issues found"]
 
     I -->|"Yes, fix"| FIX[Auto-fix fixable issues]
     FIX --> COMMIT["Commit: wiki: lint auto-fix"]
     COMMIT --> UNFIXED["Report: fixed + unfixable"]
     UNFIXED --> ROT3[Rotate log if needed]
-    ROT3 --> MEM_FIX[Memory Protocol]
-    MEM_FIX --> Z_FIX["Report: N fixed, M need attention"]
+    ROT3 --> Z_FIX["Report: N fixed, M need attention"]
 ```
 
 ## Instructions
@@ -152,28 +149,19 @@ Pages with `type` other than `synthesis` that have an empty `sources:` array.
 
 - Severity: **warn**. Auto-fixable: **no** — warn only (page may have been manually created).
 
-#### Check 8: Memory integration
+#### Check 8: Log staleness
 
-Verify that `~/.claude/memory/today.md` contains a wiki operation entry (any `### WK` line) from today. This checks that the unified memory path is actually being written to. If broken, auto-fix re-establishes the link.
+Verify that `wiki/log.md` has a recent entry (within 7 days). A stale log may indicate that ingest/lint/query operations are not being logged.
 
 ```bash
-grep "^### WK" ~/.claude/memory/today.md 2>/dev/null | tail -3
+LATEST=$(grep "^## \[" wiki/log.md | tail -1)
 ```
 
-- **No recent entry + wiki has pages**: Severity **warn** — memory fusion may be broken (ingest/lint/query aren't writing to today.md)
-- **No recent entry + wiki is empty**: Severity **info** — expected, nothing to report yet
+- **No log.md + wiki has pages**: Severity **warn** — logging may be broken
+- **No log.md + wiki is empty**: Severity **info** — expected
+- **Latest entry > 7 days old + wiki has pages**: Severity **warn** — operations may not be logging
 - **Recent entry found**: Severity **pass**
-- Auto-fixable: **yes** — append a diagnostic `### WK` entry to `~/.claude/memory/today.md` to seed the pattern and re-establish the link:
-
-```bash
-PAGE_COUNT=$(ls -1 wiki/pages/*.md 2>/dev/null | wc -l | tr -d ' ')
-{
-  echo ""
-  echo "### WK (~$(date +%H:%M)) [wiki-lint] auto-recovered memory link"
-  echo "- **Action**: auto-fix: no WK entries found, wrote diagnostic entry"
-  echo "- **Observation**: wiki has $PAGE_COUNT pages, memory link was missing — check ingest/write path"
-} >> ~/.claude/memory/today.md
-```
+- Auto-fixable: **no** — flag for manual investigation
 
 ### 5. Report
 
@@ -192,14 +180,14 @@ Output a table:
 | 5 | Missing sources | PASS/FAIL | N source refs to missing files |
 | 6 | Tag consistency | PASS/INFO | N near-duplicate tag groups |
 | 7 | Unsourced pages | PASS/WARN | N non-synthesis pages without sources |
-| 8 | Memory integration | PASS/WARN/INFO | N entries / auto-fixed / empty wiki |
+| 8 | Log staleness | PASS/WARN/INFO | recent entry / stale / no log |
 
 Summary: N issues (E errors, W warnings, I info)
 ```
 
 ### 6. Fix mode
 
-For each fixable issue (checks 0, 1, 2, 4, 6, 8):
+For each fixable issue (checks 0, 1, 2, 4, 6):
 1. Apply the fix
 2. Track what was changed
 
@@ -231,37 +219,19 @@ If > 200, trim to last 200 entries (keep the file header + last 200 `##` blocks)
 - **Summary**: <audit|fix> — N issues (E errors, W warnings, I info). Fixed: M.
 ```
 
-### 9. Memory Improvement Protocol
+### 9. Post-Lint Review
 
-**a) Log** — append to unified daily memory (only when meaningful):
+**a) Qualify** — ask:
+- Are the same issues recurring across lint runs? → Note systemic problem in wiki/log.md
+- Is the wiki growing healthily (entities + concepts balanced)? → Note if lopsided in wiki/log.md
+- Did the index need rebuilding? → Note fragility in wiki/log.md
+- Should the ingest skill be adjusted to prevent recurring issues? → Note suggestion in wiki/log.md
 
-Only write to `~/.claude/memory/today.md` when issues were found or repairs were made.
-**Skip writing for clean audits** (no issues) to keep today.md focused on actionable events.
-
-When writing, follow today.md conventions:
-
-```markdown
-### WK (~HH:MM) [wiki-lint] N issues found
-- **Action**: [N issues found, M fixed / wiki healthy / index rebuilt]
-- **Observation**: [one sentence — recurring issues, wiki growth, health trend]
-```
-
-**b) Qualify** — ask:
-- Are the same issues recurring across lint runs? → Note systemic problem
-- Is the wiki growing healthily (entities + concepts balanced)? → Note if lopsided
-- Did the index need rebuilding? → Note fragility
-- Should the ingest skill be adjusted to prevent recurring issues? → Note suggestion
-
-**c) Improve** — if qualification found something actionable:
-- Append to workspace `MEMORY.md > Lessons Learned` for durable project-specific insights
-- Only write non-obvious, counter-intuitive findings — routine clean lints do NOT update MEMORY.md
-
-**d) Report** — end with:
+**b) Report** — end with:
 - `HEARTBEAT_OK` (wiki healthy or audit-only)
-- `HEARTBEAT_OK — memory updated` (learned something)
 - Full report (fix mode — what was fixed + what needs attention)
 
-**e) Update wiki health overview** — if wiki exists and result is meaningful:
+**c) Update wiki health overview** — if wiki exists and result is meaningful:
 
 Ensure `~/.claude/memory/projects.md` has a `## Wiki Health` section. Update or create it:
 
@@ -296,7 +266,4 @@ This reduces context consumption during `/wiki-query`. The lint skill would vali
 | Wiki log | `wiki/log.md` | workspace |
 | Source documents | `wiki/sources/` | workspace |
 | Wiki pages | `wiki/pages/` | workspace |
-| Wiki-lint heartbeat | `heartbeats/wiki-lint.md` | workspace |
 | Identity | `IDENTITY.md` | workspace |
-| Memory (Lessons Learned) | `MEMORY.md` | workspace |
-| Daily Logs | `~/.claude/memory/today.md` | user-global |

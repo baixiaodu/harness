@@ -31,6 +31,9 @@ APPEND to `$RALPH_RUNTIME_DIR/state/progress.txt` (never replace, always append)
 - What was implemented
 - Files changed
 - **Browser QA:** [DONE — screenshot matches design | BLOCKED — tool unavailable | SKIPPED — no UI changes]
+- **Decisions:** [Structured decision log — one per line]
+  - DECISION: <what was decided> BECAUSE <why> ALTERNATIVE <what was rejected>
+  - Example: DECISION: Used Redis for caching BECAUSE sub-ms latency needed for /api/health ALTERNATIVE in-memory Map
 - **Learnings for future iterations:**
   - Patterns discovered (e.g., "this codebase uses X for Y")
   - Gotchas encountered (e.g., "don't forget to update Z when changing W")
