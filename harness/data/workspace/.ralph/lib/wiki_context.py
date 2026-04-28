@@ -1,7 +1,10 @@
 """Wiki context hint for Ralph prompt assembly.
 
-When a wiki/ directory exists in the workspace, this module produces a
-lightweight hint (~50 tokens) telling the agent that domain knowledge is
+Checks two wiki scopes:
+1. Project wiki: <workspace>/wiki/ — user project domain knowledge
+2. Harness wiki: <harness_root>/wiki/ — harness architecture, features, iteration records
+
+Produces a lightweight hint (~50-80 tokens) telling the agent that domain knowledge is
 available and how to query it. Content is never injected — only metadata
 (page count, tag list) and a /wiki-query instruction.
 
@@ -11,7 +14,7 @@ let the agent pull details via /wiki-query when needed.
 
 from __future__ import annotations
 
-import re
+import os
 from pathlib import Path
 
 
@@ -26,7 +29,7 @@ def _collect_tags(index_path: Path) -> list[str]:
     # Find the Tags column in pipe-delimited tables
     table_lines = [
         line for line in text.splitlines()
-        if line.strip().startswith("|") and not re.match(r"^\|\s*-+", line)
+        if line.strip().startswith("|") and not line.strip().startswith("|-")
     ]
     if len(table_lines) < 2:
         return []
@@ -45,7 +48,6 @@ def _collect_tags(index_path: Path) -> list[str]:
         cells = [c.strip() for c in line.split("|")[1:-1]]
         if len(cells) > tags_idx:
             cell = cells[tags_idx]
-            # Strip brackets and split
             cell = cell.strip("[]")
             for tag in cell.split(","):
                 tag = tag.strip().strip("'\"")
@@ -59,38 +61,66 @@ def _count_pages(pages_dir: Path) -> int:
     """Count .md files in wiki/pages/."""
     if not pages_dir.is_dir():
         return 0
-    return sum(1 for f in pages_dir.iterdir() if f.suffix == ".md")
+    return sum(1 for f in pages_dir.iterdir() if f.suffix == ".md" and f.name != ".gitkeep")
+
+
+def _harness_root() -> Path | None:
+    """Resolve the harness project root (where this package lives)."""
+    # Walk up from this file to find the harness package root
+    # (the directory containing harness/ as a package + wiki/)
+    current = Path(__file__).resolve()
+    for parent in current.parents:
+        if (parent / "wiki" / "index.md").exists() and (parent / "harness").is_dir():
+            return parent
+    return None
+
+
+def _format_wiki_hint(name: str, page_count: int, tags: list[str]) -> str:
+    """Format a single wiki scope hint line."""
+    tag_hint = ""
+    if tags:
+        tag_str = ", ".join(tags[:15])
+        if len(tags) > 15:
+            tag_str += f" (+{len(tags) - 15} more)"
+        tag_hint = f" `[{tag_str}]`"
+    return f"- **{name}**: {page_count} pages{tag_hint}"
 
 
 def build_wiki_injection(workspace_root: str | Path) -> str:
     """Build a lightweight wiki hint for the Ralph prompt.
 
-    Returns an empty string if wiki/ doesn't exist (graceful no-op).
-    Output is ~50 tokens: page count + tag list + /wiki-query instruction.
+    Checks both project wiki (<workspace>/wiki/) and harness wiki
+    (<harness-root>/wiki/). Returns an empty string if neither exists.
+    Output is ~50-80 tokens.
     """
-    wiki_dir = Path(workspace_root) / "wiki"
-    if not wiki_dir.is_dir():
+    hints: list[str] = []
+
+    # Project wiki
+    project_wiki = Path(workspace_root) / "wiki"
+    project_pages = _count_pages(project_wiki / "pages")
+    if project_pages > 0:
+        tags = _collect_tags(project_wiki / "index.md")
+        hints.append(_format_wiki_hint("Project wiki", project_pages, tags))
+    elif project_wiki.is_dir():
+        hints.append("- **Project wiki**: empty (add sources to `wiki/sources/`, run `/wiki-ingest`)")
+
+    # Harness wiki
+    harness_root = _harness_root()
+    if harness_root:
+        harness_wiki = harness_root / "wiki"
+        harness_pages = _count_pages(harness_wiki / "pages")
+        if harness_pages > 0:
+            tags = _collect_tags(harness_wiki / "index.md")
+            hints.append(_format_wiki_hint("Harness wiki", harness_pages, tags))
+
+    if not hints:
         return ""
 
-    pages_dir = wiki_dir / "pages"
-    index_path = wiki_dir / "index.md"
-    page_count = _count_pages(pages_dir)
-
-    if page_count == 0:
-        return ""
-
-    # Collect tags for the hint
-    tags = _collect_tags(index_path)
-    tag_hint = ""
-    if tags:
-        tag_str = ", ".join(tags[:15])  # Cap at 15 tags
-        if len(tags) > 15:
-            tag_str += f" (+{len(tags) - 15} more)"
-        tag_hint = f"\n- **Tags**: {tag_str}"
-
+    hint_lines = "\n".join(hints)
     return (
         "\n## Wiki Available\n\n"
-        f"Domain knowledge base with **{page_count} pages** exists at `wiki/`.{tag_hint}\n"
-        "- **Query**: Run `/wiki-query <keywords>` to search and synthesize answers before making architecture decisions\n"
-        "- **Ingest**: Add documents to `wiki/sources/` then run `/wiki-ingest` to extract knowledge\n"
+        f"{hint_lines}\n"
+        "- **Query**: Run `/wiki-query <keywords>` to search both wikis\n"
+        "- **Harness only**: `/wiki-query <keywords> --harness`\n"
+        "- **Project only**: `/wiki-query <keywords> --project`\n"
     )

@@ -4,9 +4,11 @@ description: |
   Search the wiki and synthesize answers from existing pages. Reads
   wiki/index.md to find relevant pages, reads matching pages, produces
   a cited answer. Optionally files the answer back as a new synthesis page.
+  Supports two scopes: project wiki (workspace/wiki/) and harness wiki
+  (harness-root/wiki/). Default searches both.
   TRIGGER when: asked to search the wiki, "wiki query", "wiki search",
   "what does the wiki say about", or "find in wiki".
-argument-hint: "<question or search terms>"
+argument-hint: "<question or search terms> [--harness|--project]"
 ---
 
 # Wiki Query
@@ -50,23 +52,33 @@ flowchart TD
 
 ## Instructions
 
-### 1. Parse query
+### 1. Parse query and scope
 
-`$ARGUMENTS` is the question or search terms. If empty, ask the user what they want to search for.
+`$ARGUMENTS` is the question or search terms, optionally followed by `--harness` or `--project`.
 
-### 2. Read the index
+| Flag | Scope | Wiki location |
+|------|-------|---------------|
+| (none) | Both | workspace `wiki/` + harness root `wiki/` |
+| `--project` | Project only | `wiki/` in workspace |
+| `--harness` | Harness only | `wiki/` in harness project root |
 
-Read `wiki/index.md`. If the Pages table is empty:
+If empty query, ask the user what they want to search for.
+
+### 2. Read index(es)
+
+Read `wiki/index.md` for the selected scope(s). If searching both, read each index separately and merge results.
+
+If both indexes are empty:
 
 ```
 Wiki is empty. Add source documents to wiki/sources/ and run /wiki-ingest.
 ```
 
-Then Memory Protocol, done.
+Then done.
 
 ### 3. Find relevant pages
 
-Scan the index table. Match the query against:
+Scan index table(s). Match the query against:
 - **Titles**: fuzzy match (partial, case-insensitive)
 - **Tags**: exact or substring match
 - **Type**: if query implies entity vs concept (e.g., "who is X" → entity, "how does X work" → concept)
@@ -75,7 +87,7 @@ Rank by relevance. Select top 10 matches. If fewer than 3 matches, also check pa
 
 ### 4. Read matched pages
 
-Read each matched page from `wiki/pages/`. Extract:
+Read each matched page from `wiki/pages/` in the appropriate scope. Extract:
 - Key points and their source citations
 - Context sections (relationships to other pages)
 - The `related:` frontmatter for additional leads
