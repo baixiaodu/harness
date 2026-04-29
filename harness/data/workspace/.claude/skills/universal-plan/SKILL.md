@@ -44,68 +44,32 @@ Input → Clear ─────────────────────�
 
 → **Full heuristics:** `internals/brainstorming.md`
 
-### Process (结构化交互)
+### Process (Structured AskUserQuestion — 3 rounds)
 
-**MANDATORY: Every confirmation/disambiguation step MUST use the `AskUserQuestion` tool call — NEVER output confirmation options as plain text.**
+**MANDATORY: Present ALL questions via `AskUserQuestion` tool calls with structured options (checkboxes/radio). NEVER ask open-ended text questions.**
 
-Each question → user answers → synthesize → show progress → **`AskUserQuestion` tool call** (确认/修改/跳过/够了) → next.
+**Step A — Analyze Input:** After entering Phase 0, analyze user's vague input to infer domain and generate option pools. → Domain inference table: `internals/brainstorming.md` Section 2
 
-1. Initialize empty Requirements Memo, ask Q1 (as conversational text — no tool call for the question itself)
-2. After answer: synthesize, update memo, show progress text, then **call `AskUserQuestion` tool** with structured options
-3. User selects from the interactive widget: 确认 / 修改 / 跳过 / 够了
-4. Repeat Q2–Q7. After Q7 or "够了" → show complete memo
-5. Final: **`AskUserQuestion` tool call** (确认 / 修改 / 重新开始) → confirm → Step 1
+**Step B — Round 1 (Q1-Q4):** Present up to 4 questions in one AskUserQuestion call:
 
-**Anti-pattern — DO NOT do this:**
-```
-Q1: 核心问题是什么？
-→ 确认 / 修改 / 跳过 / 够了
-```
-This outputs options as plain text. The AI agent cannot respond to plain text choices.
+| # | Dimension | Type | Memo Field |
+|---|-----------|------|------------|
+| Q1 | Core Problem | singleSelect (4-6 inferred + Other) | 核心问题 |
+| Q2 | Core Capabilities | multiSelect (4-8 from domain pool + Other) | 核心能力 |
+| Q3 | Scope Level | singleSelect (MVP/Standard/Full) | 范围 |
+| Q4 | Target Users | multiSelect, conditional | 目标用户 |
 
-**Correct pattern — MUST do this:**
-```
-## 当前进度
-核心问题: Timely user notification after report completion ✅
-目标用户: (pending)
-...
+**Step C — Round 2 (Q5-Q7):** Based on Round 1 answers, present remaining dimensions:
 
-AskUserQuestion({
-  questions: [{
-    question: "核心问题已记录。如何继续？",
-    header: "Q1 确认",
-    options: [
-      { label: "确认，继续", description: "记录当前回答，进入下一题" },
-      { label: "修改当前回答", description: "重新编辑这道题的回答" },
-      { label: "跳过此题", description: "留空此字段，进入下一题" },
-      { label: "够了，出结果", description: "结束问答，用已有内容生成需求备忘录" }
-    ],
-    multiSelect: false
-  }]
-})
-```
+| # | Dimension | Type | Memo Field |
+|---|-----------|------|------------|
+| Q5 | Key Constraints | multiSelect (Tech/Timeline/Team/Budget/Compliance) | 约束条件 |
+| Q6 | Success Criteria | singleSelect (inferred from Q1+Q2) | 成功标准 |
+| Q7 | Out-of-Scope | multiSelect, optional | 排除项 |
 
-**AskUserQuestion rules:**
-- **CRITICAL**: Use the actual `AskUserQuestion` tool call, NOT text rendering of options
-- Q1 itself is conversational text (no tool call) — the tool call comes AFTER the user answers
-- After synthesizing user's answer → show progress text, then call `AskUserQuestion` with 3-4 options
-- Option labels must be short (1-5 words), descriptions explain what each does
-- "修改" option: when selected, re-ask the same question allowing free-text edit
-- Final memo confirmation: `AskUserQuestion` with 确认/修改/重新开始
+**Step D — Final Confirmation:** Show synthesized Requirements Memo, then AskUserQuestion (确认/修改/重新开始) → confirm → Step 1.
 
-→ **Full AskUserQuestion patterns, option definitions, edge cases:** `internals/brainstorming.md` Section 3
-
-| # | Question | Memo Field |
-|---|----------|------------|
-| 1 | Core problem or opportunity? | 核心问题 |
-| 2 | Who would use or benefit? | 目标用户 |
-| 3 | 2-3 must-have capabilities? | 核心能力 |
-| 4 | In scope vs. out of scope? | 范围边界 |
-| 5 | How would you know this is done? | 成功标准 |
-| 6 | Realistic constraints? | 约束条件 |
-| 7 | Anything else? | 补充 |
-
-→ **Full prompts, examples, edge cases:** `internals/brainstorming.md`
+→ **Full call specs, domain mapping, flow examples:** `internals/brainstorming.md`
 
 ## Steps 0–7
 

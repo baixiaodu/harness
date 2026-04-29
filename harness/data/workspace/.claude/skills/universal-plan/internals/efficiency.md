@@ -18,14 +18,13 @@
 
 ### Brainstorming Mode Context Rules
 
-When Phase 0 (Brainstorming) is active:
+When Phase 0 (Brainstorming) is active (structured AskUserQuestion mode, ~3-4 turns total):
 
 | Content | Rule |
 |---------|------|
 | Requirements Memo | **NEVER compress or archive** — it is the primary input to Step 1 |
-| Active question + last 2 answers | Keep intact — needed for coherent Q&A flow |
-| Prior Q&A turns (>4 turns ago) | Summarize to `Q{N}: {synthesis}` format |
-| If brainstorming exceeds 8 turns | Summarize earliest turns, preserve memo only |
+| Round 1 + Round 2 AskUserQuestion selections | Keep intact — needed for memo synthesis |
+| If brainstorming exceeds 6 turns | Summarize earliest turns, preserve memo only |
 
 ## Tool Call Batching
 

@@ -35,204 +35,189 @@ Referenced by SKILL.md Phase 0 when user input is vague or exploratory.
 
 **IMPORTANT — Chinese input fallback:** If you are unsure whether the input is concrete enough, err on the side of entering Phase 0. It is better to ask one extra question than to generate a plan based on incorrect assumptions.
 
-### Commands While in Phase 0
+## 2. Input Analysis & Domain Inference
 
-All confirmation/disambiguation steps use **AskUserQuestion** to present structured choices. Users can also type free-text at any time (the tool provides an "Other" option automatically).
+After entering Phase 0, analyze the user's vague input to **infer the domain** and generate structured options for AskUserQuestion.
 
-| User Action | AskUserQuestion Option | Behavior |
-|-------------|----------------------|----------|
-| Confirm field | **确认，继续** | Confirm current field, proceed to next question |
-| Revise field | **修改当前回答** | Re-open current field for free-text revision, then re-display and re-ask |
-| Skip field | **跳过此题** | Skip current field (leave blank), proceed to next question |
-| Exit early | **够了，出结果** | Exit Phase 0 early, show partial memo for final confirmation |
-| Undo | **回到上题** | Go back to previous question, re-ask with option to update |
-| Free-text override | "Other" input field | Always available — user can type 确认/修改/跳过/够了 or any custom response |
+### Domain Inference Table
 
-## 2. Q&A Sequence (7 Questions)
+Match keywords from user input to a domain category. Use the matched domain to populate Q1 and Q2 option pools.
 
-Questions follow a **divergent → convergent** arc:
+| Keywords in input | Domain | Q1 Problem Options | Q2 Capability Pool |
+|---|---|---|---|
+| 登录/注册/auth/权限/SSO/认证 | Auth | 统一认证管理, 权限体系搭建, OAuth2/OIDC集成, 安全合规, Other | RBAC, SSO, MFA, Session管理, OAuth2, JWT, 安全审计 |
+| 商品/订单/支付/店铺/购物车/电商 | E-commerce | 在线交易闭环, 商品管理优化, 支付集成, 供应链管理, Other | 商品CRUD, 购物车, 订单流程, 支付, 库存, 物流, 促销 |
+| 报表/数据/统计/分析/dashboard/可视化 | Data | 数据可视化, 报表自动化, 实时监控, 数据治理, Other | Charts, Real-time, Date picker, Export, Filters, Dashboard |
+| 通知/推送/消息/email/sms/告警 | Notification | 消息触达不及时, 通知渠道单一, 模板管理困难, Other | Email, In-app, Push, SMS, Templates, 偏好设置 |
+| 用户/角色/权限/邀请/个人中心 | User Mgmt | 用户体系混乱, 角色权限管理, 邀请流程缺失, Other | Profile, Roles, Permissions, Invitation, 组织架构 |
+| 接口/API/集成/webhook/对接 | Integration | API对接困难, 数据同步, Webhook处理, 系统集成, Other | Rate limiting, Caching, Retry, Webhooks, 数据映射 |
+| 工作流/审批/流程/自动化/bpm | Workflow | 流程自动化, 审批管理, 任务编排, 规则引擎, Other | 流程设计器, 审批链, 条件分支, 定时触发, 通知节点 |
+| 搜索/推荐/筛选/索引/search | Search | 搜索体验差, 推荐不精准, 数据检索效率, Other | 全文搜索, 模糊匹配, 推荐算法, 筛选器, 聚合统计 |
+| (other/unclear/general) | General | 效率提升, 流程自动化, 用户体验改善, 数据管理优化, Other | (infer from context clues) |
 
-```
-Q1 (Core Problem) ──→ Q2 (Users) ──→ Q3 (Capabilities)
-        ↓                                       ↓
-  Explore the "why"                     Converge on "what"
-        ↓                                       ↓
-Q7 ←── Q6 ←── Q5 ←── Q4 ←── (pivot: scope)
-Open   Constrain  Measure  Boundaries
-```
+### Inference Rules
 
-### Q1: 核心问题 / Core Problem
+1. **Match by keyword density**: If input has 2+ keywords from one domain, use that domain
+2. **Multi-domain**: If input spans 2 domains (e.g., "用户权限+通知"), merge capability pools from both
+3. **No match**: Use "General" domain — Q1 = generic problem options, Q2 = context-based
+4. **Q1 options**: 4-5 inferred problems + always include "Other (自定义)"
+5. **Q2 options**: 4-8 capabilities from pool + always include "Other (自定义)"
+6. **First option = most essential**: Sort by relevance to the inferred problem
 
-**Purpose**: Understand the fundamental need, not the solution.
+### Scope Inference
 
-**Prompt (English)**:
-> "Tell me about the core problem or opportunity you see. What's driving this idea — what would it help users or the team achieve?"
+| Input Complexity | Default Scope |
+|---|---|
+| Single sentence, <10 words | MVP |
+| 2-3 sentences with some specifics | Standard |
+| Detailed description with constraints | Full-featured |
 
-**Prompt (Chinese)**:
-> "说说核心问题或机会是什么？是什么驱动这个想法——它帮用户或团队解决什么？"
+### Success Criteria Inference (Q6)
 
-**Memo field**: `核心问题 (Core Problem)`
+Dynamically generated from Q1-Q4 answers:
 
-**Synthesis**: Extract ONE paragraph that captures the need. If user gives a solution, ask "what problem does that solution address?" and capture the answer instead.
+| If Q1 + Q2 suggest | Q6 Success Criteria Options |
+|---|---|
+| Auth system | 用户可正常登录并获取权限, SSO集成可用, 审计日志完整 |
+| E-commerce | 用户可完成下单支付, 库存同步准确, 退换货流程通畅 |
+| Dashboard | 图表正确渲染, 数据实时刷新, 导出功能可用 |
+| Notification | 通知及时送达, 用户可配置偏好, 多渠道正常发送 |
+| User Mgmt | 用户CRUD正常, 角色权限控制正确, 邀请流程可用 |
+| General/unclear | 功能按预期工作, 用户反馈良好, 性能达标 |
 
-### Q2: 目标用户 / Target Users
+## 3. AskUserQuestion Call Specifications
 
-**Purpose**: Identify stakeholders and beneficiaries.
+**CRITICAL: Present ALL questions via AskUserQuestion tool calls with structured options. NEVER ask open-ended text questions.**
 
-**Prompt (English)**:
-> "Who would use or benefit from this? Are there different types of users with different needs?"
+### Round 1: Core Dimensions (Q1-Q4)
 
-**Prompt (Chinese)**:
-> "谁会使用或受益？有没有不同类型的用户，他们的需求有什么不同？"
-
-**Memo field**: `目标用户 / 受众 (Target Users / Audience)`
-
-**Synthesis**: List specific user roles (end users, admins, API consumers, etc.). Note stakeholder priorities if given.
-
-### Q3: 核心能力 / Key Capabilities
-
-**Purpose**: Extract 2-3 essential capabilities that define the solution.
-
-**Prompt (English)**:
-> "If you had to pick the 2-3 most important things this should do — the non-negotiable capabilities — what would they be?"
-
-**Prompt (Chinese)**:
-> "如果只选 2-3 个最重要的功能——必须有的核心能力——是什么？"
-
-**Memo field**: `核心能力 (Key Capabilities)`
-
-**Synthesis**: Bullet list, max 3 items. If user lists more, note them in Additional Notes.
-
-### Q4: 范围边界 / Scope Boundaries
-
-**Purpose**: Establish what's in and explicitly out of scope.
-
-**Prompt (English)**:
-> "Let's draw some boundaries. What's clearly in scope for this effort, and what's explicitly out of scope — things you know you DON'T want to include?"
-
-**Prompt (Chinese)**:
-> "我们来划一下边界。什么是范围内的，什么是明确不做的？"
-
-**Memo field**: `范围边界 (Scope)`
-
-**Synthesis**: Two bullet lists: In Scope / Out of Scope.
-
-### Q5: 成功标准 / Success Criteria
-
-**Purpose**: Define "done" before starting.
-
-**Prompt (English)**:
-> "How would you know this is successful? What would you check or verify to say 'yes, this is done'?"
-
-**Prompt (Chinese)**:
-> "怎么才算做成了？你会检查什么来确认'这个搞定了'？"
-
-**Memo field**: `成功标准 (Success Criteria)`
-
-**Synthesis**: 1-3 concrete, verifiable criteria. Prefer behavioral over technical (e.g., "User can see their report status" over "Add status field to model").
-
-### Q6: 约束条件 / Constraints
-
-**Purpose**: Surface real-world limits.
-
-**Prompt (English)**:
-> "Any realistic constraints we should keep in mind — technology preferences, timeline expectations, team availability, budget, or compliance requirements?"
-
-**Prompt (Chinese)**:
-> "有什么现实约束需要考虑吗——技术偏好、时间线、团队情况、预算、合规要求？"
-
-**Memo field**: `约束条件 (Constraints)`
-
-**Synthesis**: Grouped by category (Tech / Timeline / Team / Budget / Compliance). Note which are hard vs. soft.
-
-### Q7: 补充 / Additional Notes
-
-**Purpose**: Open floor for anything missed.
-
-**Prompt (English)**:
-> "Is there anything else we haven't covered that feels important? Any concerns, ideas, or context you'd like to add?"
-
-**Prompt (Chinese)**:
-> "还有什么我们没聊到但你觉得重要的吗？任何顾虑、想法或背景信息？"
-
-**Memo field**: `补充 (Additional Notes)`
-
-## 3. AskUserQuestion Integration
-
-**CRITICAL: You MUST call the `AskUserQuestion` tool for every confirmation step. NEVER output "→ 确认/修改/跳过" as plain text — the AI agent cannot interact with text-rendered options.**
-
-### Confirmation Call Pattern
-
-After synthesizing each answer, show progress text, then **call the AskUserQuestion tool**:
+Present up to 4 questions in a single AskUserQuestion call:
 
 ```
 AskUserQuestion({
-  questions: [{
-    question: "核心问题已记录：「Users miss timely report completion notifications」。如何继续？",
-    header: "Q1 确认",
-    options: [
-      { label: "确认，继续", description: "记录当前回答，进入下一题" },
-      { label: "修改当前回答", description: "重新编辑这道题的回答" },
-      { label: "跳过此题", description: "留空此字段，进入下一题" },
-      { label: "够了，出结果", description: "结束问答，用已有内容生成需求备忘录" }
-    ],
-    multiSelect: false
-  }]
+  questions: [
+    {
+      question: "核心问题或机会是什么？",
+      header: "核心问题",
+      options: [
+        { label: "<inferred problem 1>", description: "<1-line explanation>" },
+        { label: "<inferred problem 2>", description: "<1-line explanation>" },
+        { label: "<inferred problem 3>", description: "<1-line explanation>" },
+        { label: "Other (自定义)", description: "输入你自己的描述" }
+      ],
+      multiSelect: false
+    },
+    {
+      question: "需要包含哪些核心能力？(可多选)",
+      header: "核心能力",
+      options: [
+        { label: "<capability 1>", description: "<what it means>" },
+        { label: "<capability 2>", description: "<what it means>" },
+        { label: "<capability 3>", description: "<what it means>" },
+        { label: "<capability 4>", description: "<what it means>" },
+        { label: "Other (自定义)", description: "输入自定义能力" }
+      ],
+      multiSelect: true
+    },
+    {
+      question: "实现深度？",
+      header: "范围",
+      options: [
+        { label: "MVP", description: "核心功能 + 基础测试，快速可用" },
+        { label: "Standard", description: "完整功能 + 全面的错误处理和测试" },
+        { label: "Full-featured", description: "所有功能 + 性能优化 + 国际化 + 无障碍" }
+      ],
+      multiSelect: false
+    },
+    {
+      question: "目标用户？(可多选)",
+      header: "目标用户",
+      options: [
+        { label: "End users (终端用户)", description: "直接使用产品的人" },
+        { label: "Admins (管理员)", description: "后台管理人员" },
+        { label: "API consumers", description: "第三方开发者/集成方" },
+        { label: "Internal team", description: "内部团队成员" }
+      ],
+      multiSelect: true
+    }
+  ]
 })
 ```
 
-### Option Definitions
+**Conditional rules:**
+- Q4 (Target Users): Skip if user type is obvious from context (e.g., "给管理员用的后台")
+- Q2 option count: 4-8 based on domain, first option = most essential
+- If input is very vague (<5 words), add an extra Q1 option like "我还没想清楚，帮我分析"
 
-| Option | Label | Description | Action on Select |
-|--------|-------|-------------|------------------|
-| confirm | 确认，继续 | 记录当前回答，进入下一题 | Save synthesis to memo, advance to next Q |
-| modify | 修改当前回答 | 重新编辑这道题的回答 | Re-ask same question, allow free-text edit, re-synthesize |
-| skip | 跳过此题 | 留空此字段，进入下一题 | Leave field blank in memo, advance to next Q |
-| done | 够了，出结果 | 结束问答，用已有内容生成需求备忘录 | Exit Q&A loop, show memo for final confirmation |
+### Round 2: Refinement (Q5-Q7)
 
-### First Question (Q1) — No Confirmation Needed
+Based on Round 1 answers, present remaining dimensions:
 
-Q1 is asked as conversational text (no AskUserQuestion before it). The confirmation call comes **after** the user answers Q1.
+```
+AskUserQuestion({
+  questions: [
+    {
+      question: "有哪些关键约束？(可多选)",
+      header: "约束条件",
+      options: [
+        { label: "Technology (技术栈)", description: "必须使用特定技术或框架" },
+        { label: "Timeline (时间)", description: "有明确的截止日期" },
+        { label: "Team (团队)", description: "团队规模或技能限制" },
+        { label: "Budget (预算)", description: "有成本限制" },
+        { label: "Compliance (合规)", description: "法规或安全合规要求" }
+      ],
+      multiSelect: true
+    },
+    {
+      question: "成功标准是什么？",
+      header: "成功标准",
+      options: [
+        { label: "<inferred criterion 1>", description: "<measurable outcome>" },
+        { label: "<inferred criterion 2>", description: "<measurable outcome>" },
+        { label: "<inferred criterion 3>", description: "<measurable outcome>" },
+        { label: "Other (自定义)", description: "输入自定义标准" }
+      ],
+      multiSelect: false
+    },
+    {
+      question: "明确不做哪些？(可多选)",
+      header: "排除项",
+      options: [
+        { label: "<excluded item 1>", description: "<reason>" },
+        { label: "<excluded item 2>", description: "<reason>" },
+        { label: "None — 全部都要", description: "不排除任何内容" }
+      ],
+      multiSelect: true
+    }
+  ]
+})
+```
 
-### Final Memo Confirmation
+**Conditional rules:**
+- Q7 (Out-of-Scope): Skip if scope is clearly defined from Round 1
+- Q6 options: Must be dynamically inferred from Q1+Q2 answers (see table in Section 2)
+- If Round 1 answers cover everything, skip Round 2 entirely → go to final confirmation
 
-After all questions answered or early exit:
+### Round 3: Final Confirmation
+
+After both rounds, synthesize a Requirements Memo and present:
 
 ```
 AskUserQuestion({
   questions: [{
-    question: "请确认以下需求备忘录是否正确？\n\n核心问题: ...\n目标用户: ...\n核心能力: ...\n范围边界: ...\n成功标准: ...\n约束条件: ...\n补充: ...",
+    question: "请确认以下需求备忘录是否正确？\n\n核心问题: ...\n核心能力: ...\n范围: ...\n目标用户: ...\n约束条件: ...\n成功标准: ...\n排除项: ...",
     header: "备忘录确认",
     options: [
       { label: "确认，开始规划", description: "需求已明确，进入 Step 1 分类阶段" },
-      { label: "修改部分内容", description: "指定要修改的字段" },
-      { label: "重新开始", description: "清空备忘录，从头开始 Q&A" }
+      { label: "修改部分内容", description: "指定要修改的字段，回到对应问题" },
+      { label: "重新开始", description: "清空备忘录，从头开始" }
     ],
     multiSelect: false
   }]
 })
 ```
 
-### Modify Flow
-
-When user selects "修改当前回答" or "修改部分内容":
-1. Ask: "请输入修改后的内容" (conversational text)
-2. Re-synthesize the answer
-3. Show updated progress
-4. Call `AskUserQuestion` again with the same confirmation options
-
-### Back Navigation
-
-Add "回到上题" option **only when not on Q1**:
-```
-options: [
-  { label: "确认，继续", description: "记录当前回答，进入下一题" },
-  { label: "修改当前回答", description: "重新编辑这道题的回答" },
-  { label: "跳过此题", description: "留空此字段，进入下一题" },
-  { label: "够了，出结果", description: "结束问答，用已有内容生成需求备忘录" },
-  { label: "回到上题", description: "返回上一题重新回答" }  // only for Q2-Q7
-]
-```
+**On "修改部分内容"**: Ask which field to modify via AskUserQuestion with field names as options. After user provides new answer, re-synthesize and re-ask final confirmation.
 
 ## 4. Requirements Memo Format
 
@@ -242,162 +227,160 @@ options: [
 # Requirements Memo
 
 ## 核心问题 (Core Problem)
-{One paragraph synthesizing the core need from Q1}
-
-## 目标用户 / 受众 (Target Users / Audience)
-{User roles identified from Q2}
+{From Q1 selection, or "Other" text}
 
 ## 核心能力 (Key Capabilities)
-- {Capability 1}
-- {Capability 2}
-- {Capability 3}
+- {From Q2 selections}
+- ...
 
-## 范围边界 (Scope)
-- **In Scope**: {bullet list}
-- **Out of Scope**: {bullet list}
+## 范围 (Scope)
+{Q3 selection: MVP / Standard / Full-featured}
 
-## 成功标准 (Success Criteria)
-1. {Criterion 1}
-2. {Criterion 2}
+## 目标用户 (Target Users)
+- {From Q4 selections}
+- ...
 
 ## 约束条件 (Constraints)
-- **Tech**: {constraint}
-- **Timeline**: {constraint}
-- **Other**: {constraint}
+- {From Q5 selections}
+- ...
+
+## 成功标准 (Success Criteria)
+{From Q6 selection}
+
+## 排除项 (Out of Scope)
+- {From Q7 selections}
+- ...
 
 ## 补充 (Additional Notes)
-{Anything else captured}
+{Any "Other" text or context from user input}
 ```
 
-### Per-turn Output Format
-
-After each answer, show the **current progress + next question + AskUserQuestion**:
+## 5. Turn Flow Example
 
 ```
-## 当前进度 (Progress)
-核心问题: {confirmed value} ✅
-目标用户: (pending)
-核心能力: (pending)
-范围边界: (pending)
-成功标准: (pending)
-约束条件: (pending)
-补充: (pending)
+Turn 1 (User): "我想规划一个统一认证管理平台"
 
-Q3: What are the 2-3 must-have capabilities?
+Turn 2 (Agent — detects "规划" + "认证" → Phase 0, Auth domain):
+  Text: "进入 Phase 0 需求梳理。检测到认证/权限相关需求，让我确认几个关键维度："
 
-[AskUserQuestion: 确认，继续 / 修改当前回答 / 跳过此题 / 够了，出结果]
-```
+  AskUserQuestion({
+    questions: [
+      {
+        question: "核心问题是什么？",
+        header: "核心问题",
+        options: [
+          { label: "统一认证管理", description: "多系统登录分散，需要统一入口" },
+          { label: "权限体系搭建", description: "角色权限模型缺失或不完善" },
+          { label: "OAuth2/OIDC集成", description: "需要对接第三方认证" },
+          { label: "安全合规要求", description: "满足等保/GDPR等合规审计需求" },
+          { label: "Other (自定义)", description: "输入你自己的描述" }
+        ],
+        multiSelect: false
+      },
+      {
+        question: "这套平台必须具备的核心能力是什么？(可多选)",
+        header: "核心能力",
+        options: [
+          { label: "统一权限管理(RBAC)", description: "集中管理用户、角色、权限，支持RBAC模型" },
+          { label: "安全审计日志", description: "完整的登录日志、操作审计、安全报告" },
+          { label: "单点登录(SSO)", description: "用户登录一次即可访问所有系统" },
+          { label: "安全策略/MFA", description: "密码策略、MFA、异常检测、账号锁定" },
+          { label: "组织架构管理", description: "部门、团队、岗位的层级管理" },
+          { label: "Other (自定义)", description: "输入自定义能力" }
+        ],
+        multiSelect: true
+      },
+      {
+        question: "实现深度？",
+        header: "范围",
+        options: [
+          { label: "MVP", description: "核心功能 + 基础测试，快速可用" },
+          { label: "Standard", description: "完整功能 + 全面的错误处理和测试" },
+          { label: "Full-featured", description: "所有功能 + 性能优化 + 国际化 + 无障碍" }
+        ],
+        multiSelect: false
+      },
+      {
+        question: "目标用户？(可多选)",
+        header: "目标用户",
+        options: [
+          { label: "End users (终端用户)", description: "直接使用产品的人" },
+          { label: "Admins (管理员)", description: "后台管理人员" },
+          { label: "API consumers", description: "第三方开发者/集成方" },
+          { label: "Internal team", description: "内部团队成员" }
+        ],
+        multiSelect: true
+      }
+    ]
+  })
 
-Only show ✅ for confirmed fields. Show the full progress list every turn so the user always sees where they are.
+Turn 3 (User selects):
+  Q1 = "统一认证管理"
+  Q2 = ["统一权限管理(RBAC)", "安全审计日志"]
+  Q3 = "Standard"
+  Q4 = ["End users", "Admins"]
 
-### Synthesis Rules
+Turn 4 (Agent — infers Q5-Q7 from answers):
+  Text: "已记录核心需求。再确认几个维度："
 
-| Situation | Action |
-|-----------|--------|
-| User gives short answer | Accept as-is, show in progress, AskUserQuestion for confirmation |
-| User gives very long answer | Extract key sentence, show synthesis, AskUserQuestion for confirmation |
-| User answers covers upcoming questions | Fill those memo fields, skip to next unanswered, AskUserQuestion for confirmation |
-| User contradicts earlier answer | Note both views, ask for clarification, AskUserQuestion for current field |
-| User asks question back | Answer briefly if possible, redirect, AskUserQuestion for current field |
+  AskUserQuestion({
+    questions: [
+      {
+        question: "有哪些关键约束？(可多选)",
+        header: "约束条件",
+        options: [
+          { label: "Technology", description: "必须使用特定技术或框架" },
+          { label: "Timeline", description: "有明确的截止日期" },
+          { label: "Compliance", description: "法规或安全合规要求" }
+        ],
+        multiSelect: true
+      },
+      {
+        question: "成功标准？",
+        header: "成功标准",
+        options: [
+          { label: "用户可正常登录并获取权限", description: "RBAC权限控制正确运行" },
+          { label: "审计日志完整可查", description: "登录和操作日志可追溯" },
+          { label: "多系统统一登录", description: "一个账号访问所有系统" }
+        ],
+        multiSelect: false
+      },
+      {
+        question: "明确不做哪些？(可多选)",
+        header: "排除项",
+        options: [
+          { label: "SSO (本期不做)", description: "单点登录后续迭代" },
+          { label: "MFA", description: "多因素认证本期不实现" },
+          { label: "None — 全部都要", description: "不排除任何内容" }
+        ],
+        multiSelect: true
+      }
+    ]
+  })
 
-## 5. Turn Flow
+Turn 5 (User selects):
+  Q5 = ["Compliance"]
+  Q6 = "用户可正常登录并获取权限"
+  Q7 = ["SSO"]
 
-### Full Flow Example
+Turn 6 (Agent — synthesizes memo, final confirmation):
+  Text: shows full Requirements Memo
 
-```
-Turn 1 (User): "I'm thinking about adding notification system"
-
-Turn 2 (Agent → Q1):
-  "Let's explore that. Q1: What's the core problem you see?"
-  (shows empty progress + Q1 — no AskUserQuestion yet, waiting for answer)
-
-Turn 3 (User): "Users miss important updates when reports finish"
-
-Turn 4 (Agent — shows progress text, then CALLS AskUserQuestion TOOL):
-  Text output:
-  ## 当前进度
-  核心问题: Users miss timely report completion notifications
-  目标用户: (pending)
-  ...
-
-  Tool call: AskUserQuestion({
+  AskUserQuestion({
     questions: [{
-      question: "核心问题已记录：「Users miss timely report completion notifications」。如何继续？",
-      header: "Q1 确认",
+      question: "请确认以上需求备忘录？",
+      header: "备忘录确认",
       options: [
-        { label: "确认，继续", description: "记录当前回答，进入下一题" },
-        { label: "修改当前回答", description: "重新编辑这道题的回答" },
-        { label: "跳过此题", description: "留空此字段，进入下一题" },
-        { label: "够了，出结果", description: "结束问答，用已有内容生成需求备忘录" }
+        { label: "确认，开始规划", description: "需求已明确，进入分类阶段" },
+        { label: "修改部分内容", description: "指定要修改的字段" },
+        { label: "重新开始", description: "清空备忘录，从头开始" }
       ],
       multiSelect: false
     }]
   })
 
-Turn 5 (User selects "确认，继续")
-
-Turn 6 (Agent → Q2):
-  Text output:
-  ## 当前进度
-  核心问题: Users miss timely report completion notifications ✅
-  目标用户: (pending)
-  ...
-  Q2: Who specifically would benefit?
-
-Turn 7 (User): "Mainly end users, sometimes admins"
-
-Turn 8 (Agent — shows progress text, then CALLS AskUserQuestion TOOL):
-  Text output:
-  ## 当前进度
-  核心问题: Users miss timely report completion notifications ✅
-  目标用户: End users + admins
-  ...
-
-  Tool call: AskUserQuestion({
-    questions: [{
-      question: "目标用户已记录：「End users + admins」。如何继续？",
-      header: "Q2 确认",
-      options: [
-        { label: "确认，继续", description: "记录当前回答，进入下一题" },
-        { label: "修改当前回答", description: "重新编辑这道题的回答" },
-        { label: "跳过此题", description: "留空此字段，进入下一题" },
-        { label: "够了，出结果", description: "结束问答，用已有内容生成需求备忘录" },
-        { label: "回到上题", description: "返回上一题重新回答" }
-      ],
-      multiSelect: false
-    }]
-  })
-
-  ...continues through Q7 with same AskUserQuestion TOOL CALL pattern...
+Turn 7 (User selects "确认，开始规划") → enter Step 1
 ```
-
-### Early Exit Flow
-
-```
-Turn N (User selects "够了，出结果")
-Agent:
-  1. Show complete Requirements Memo (all fields, confirmed or blank) as text
-  2. CALL AskUserQuestion TOOL:
-     AskUserQuestion({
-       questions: [{
-         question: "请确认以下需求备忘录是否正确？\n\n核心问题: ...\n目标用户: ...\n...",
-         header: "备忘录确认",
-         options: [
-           { label: "确认，开始规划", description: "需求已明确，进入 Step 1 分类阶段" },
-           { label: "修改部分内容", description: "指定要修改的字段" },
-           { label: "重新开始", description: "清空备忘录，从头开始 Q&A" }
-         ],
-         multiSelect: false
-       }]
-     })
-  3. If 确认 → "Proceeding to Step 1" → enter Step 1
-  4. If 修改 → "Which field would you like to update?" → update → re-display → re-ask with AskUserQuestion
-  5. If 重新开始 → reset memo, restart Phase 0 from Q1
-```
-
-### Adaptive Skip Flow
-
-If user's answer naturally covers multiple questions (e.g., answering Q1 also describes users, capabilities, and scope), fill all covered fields and skip to the first unanswered question. Show the auto-filled fields with ✅, then ask the next unanswered Q.
 
 ## 6. Transition Protocol
 
@@ -415,20 +398,21 @@ If user's answer naturally covers multiple questions (e.g., answering Q1 also de
 
 ## 7. Edge Cases
 
-### Empty Answers ("I don't know")
-Accept the uncertainty. Note in memo: "TBD — needs further investigation". Move to next question. The plan will flag this as a risk.
+| Situation | Action |
+|-----------|--------|
+| User selects "Other" in Q1 | Accept free text as core problem, continue inferring domain from that text for Q2 |
+| User selects "Other" in all questions | Parse each free-text answer, synthesize into memo |
+| User dismisses/cancels AskUserQuestion | Use inferred defaults (first option in each question), generate memo, request confirmation |
+| Input too vague to infer domain | Use "General" domain: Q1 = [效率提升, 流程自动化, 用户体验改善, Other] |
+| User provides rich detail alongside selections | Merge selected options AND free text into memo |
+| Round 1 answers cover all dimensions | Skip Round 2, go directly to final confirmation |
+| Very simple item (<3 capability options) | Skip Q2, go straight to Q3 (scope) |
+| Bilingual input | Keep memo in the same language as user's primary input |
 
-### Complete Answer (covers everything in one turn)
-Detect which memo fields are filled, skip covered questions, show: "I've captured: [fields]. Let me confirm and continue." Then AskUserQuestion with options to proceed or revise.
+### Skip Conditions for Individual Questions
 
-### User Asks Questions Back ("What do you think?")
-Brief answer (2-3 sentences) if you have context, then redirect: "Based on patterns I've seen, [brief answer]. But more importantly, what's your view on [current question]?"
-
-### Bilingual Answers
-Accept any language. Keep the memo in the same language as the answer. Don't translate.
-
-### Non-stakeholder User
-If user says "it's not for me, it's for client X", ask: "How well do you understand their needs? Should we make more assumptions or keep it high-level?"
-
-### User Types Command Instead of Selecting Option
-If user types "确认" or "修改" as free text instead of using AskUserQuestion, handle it the same way — treat the free text as equivalent to selecting the matching option.
+| Question | Skip When |
+|----------|-----------|
+| Q4 (Target Users) | User type obvious from context (e.g., "给管理员用的后台") |
+| Q7 (Out-of-Scope) | Scope clearly bounded by Q3 (MVP = minimal scope) |
+| Round 2 entirely | Round 1 answers comprehensively cover all dimensions |
