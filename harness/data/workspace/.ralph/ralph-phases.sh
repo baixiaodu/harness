@@ -194,6 +194,20 @@ launch_overseer() {
   _log_event "INFO" "ralph" "overseer_launched" "{\"pid\":$OVERSEER_PID,\"project\":\"$project_name\",\"check_interval\":30,\"auto_heal\":true}"
 }
 
+CLEAN_EXIT=false
+
+cleanup_session_state() {
+  # Update session state to reflect process termination.
+  # Without this, session-state.json stays at status="running" indefinitely
+  # after the process dies, causing overseer to never detect the failure.
+  if [ "$CLEAN_EXIT" != "true" ] && [ -f "$STATE_FILE" ] && [ -n "${PHASE_NUM:-}" ]; then
+    jq --arg status "stopped" --arg reason "process_terminated" --argjson phase "$PHASE_NUM" \
+      '.status = $status | .stopReason = $reason | .stoppedAt = (now | todate) | .currentPhase = $phase' \
+      "$STATE_FILE" > "${STATE_FILE}.tmp" 2>/dev/null && mv "${STATE_FILE}.tmp" "$STATE_FILE" 2>/dev/null || true
+    echo "  [session] State updated: status=stopped (process terminated)" >&2
+  fi
+}
+
 cleanup_overseer() {
   if [ -n "$OVERSEER_PID" ] && kill -0 "$OVERSEER_PID" 2>/dev/null; then
     echo ""
@@ -204,7 +218,12 @@ cleanup_overseer() {
   fi
 }
 
-trap cleanup_overseer EXIT INT TERM
+_full_cleanup() {
+  cleanup_session_state
+  cleanup_overseer
+}
+
+trap _full_cleanup EXIT INT TERM
 
 # --- Pre-flight ---
 
@@ -319,6 +338,14 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
     fi
   elif [ -f "$PHASE_PRD" ]; then
     echo "  [phase-$PHASE_NUM] Using existing prd.json (manually edited or previously generated)"
+  fi
+
+  # Guard: validate existing phase PRD is non-empty and valid JSON.
+  # A 0-byte file from a previous failed conversion would be treated as valid
+  # on re-run, causing garbage to be copied to state/prd.json.
+  if [ -f "$PHASE_PRD" ] && { [ ! -s "$PHASE_PRD" ] || ! jq empty "$PHASE_PRD" 2>/dev/null; }; then
+    echo "  [phase-$PHASE_NUM] WARNING: phase PRD is empty or invalid JSON — removing"
+    rm -f "$PHASE_PRD"
   fi
 
   if [ ! -f "$PHASE_PRD" ]; then
@@ -597,6 +624,20 @@ PHASE_EOF
     PENDING_NON_FINAL=$(jq '[.pendingStories[] | select(startswith("US-FINAL") | not)] | length' "$STATE_FILE" 2>/dev/null || echo "0")
   fi
 
+  # Safety: If phase failed and PRD is unreadable, PENDING_NON_FINAL is unreliable.
+  # Don't auto-advance on corrupted state — halt for manual intervention.
+  if [ $PHASE_EXIT -ne 0 ] && { [ ! -s "$PRD_FILE" ] || ! jq -e '.userStories' "$PRD_FILE" >/dev/null 2>&1; }; then
+    echo "  [manifest] Phase $PHASE_NUM failed with unreadable prd.json — halting to prevent false completion"
+    _log_event "CRITICAL" "ralph" "phase_halt_corrupted_prd" "{\"phase\":$PHASE_NUM,\"exit_code\":$PHASE_EXIT}"
+    jq --argjson num "$PHASE_NUM" '.currentPhase = $num' "$MANIFEST" > "${MANIFEST}.tmp" && mv "${MANIFEST}.tmp" "$MANIFEST"
+    ARCHIVE_DATE=$(date +%Y-%m-%d)
+    ARCHIVE_FOLDER="$RALPH_RUNTIME_DIR/archives/$ARCHIVE_DATE/phase-${PHASE_NUM}-halted"
+    mkdir -p "$ARCHIVE_FOLDER"
+    [ -f "$PRD_FILE" ] && cp "$PRD_FILE" "$ARCHIVE_FOLDER/prd.json"
+    [ -f "$PROGRESS_FILE" ] && cp "$PROGRESS_FILE" "$ARCHIVE_FOLDER/progress.txt"
+    break
+  fi
+
   # --- Phase issue detection (P1-5) ---
   # Warn if phase appears complete but has pending non-US-FINAL stories
   PHASE_ISSUE=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" overseer_detect_phase_issue "$STATE_FILE" \
@@ -720,6 +761,24 @@ PHASE_EOF
   TOTAL_PHASES=$(jq '(.totalPhases // .total_phases // (.phases | length))' "$MANIFEST" 2>/dev/null || echo "$PHASE_NUM")
 done
 
+# Check if we exited the loop early (break from halt) vs completed all phases.
+# After normal completion, PHASE_NUM > TOTAL_PHASES (incremented past the last).
+# After a break, PHASE_NUM <= TOTAL_PHASES.
+if [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; then
+  CLEAN_EXIT=true
+  echo ""
+  echo "=== Multi-phase run halted at phase $PHASE_NUM ==="
+  if [ "$CIRCUIT_HALT" = true ]; then
+    echo "  Reason: circuit breaker (3+ consecutive phases with zero progress)"
+  else
+    echo "  Reason: phase failure with unreadable prd.json"
+  fi
+  echo "  Check archives/ and diagnostics/ for details."
+  _log_event "WARN" "ralph" "multi_phase_halted" "{\"reason\":\"$([ "$CIRCUIT_HALT" = true ] && echo circuit_breaker || echo corrupted_state)\",\"halted_phase\":$PHASE_NUM}"
+  exit 1
+fi
+
+CLEAN_EXIT=true
 echo ""
 echo "=== All $TOTAL_PHASES phases complete ==="
 echo "Check overseer-status.json for the full monitoring log."
