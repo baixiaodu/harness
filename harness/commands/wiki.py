@@ -1,0 +1,247 @@
+"""harness wiki — wiki knowledge base operations."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from harness.wiki.index import parse_index, rebuild_index
+from harness.wiki.lint import auto_fix, run_lint
+from harness.wiki.log import append_log, last_operation_date
+from harness.wiki.sync import detect_changes, get_current_commit, pull_relevant_pages
+
+
+def register_wiki(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = subparsers.add_parser("wiki", help="Wiki knowledge base operations")
+    wiki_sub = parser.add_subparsers(dest="wiki_command")
+
+    # harness wiki lint [--fix] [--json]
+    lint = wiki_sub.add_parser("lint", help="Run structural checks")
+    lint.add_argument("--fix", action="store_true", help="Auto-fix fixable issues")
+    lint.add_argument("--json", action="store_true", help="Output as JSON")
+
+    # harness wiki sync push [--json] [--since REF]
+    sync = wiki_sub.add_parser("sync", help="Sync operations")
+    sync_sub = sync.add_subparsers(dest="sync_command")
+
+    push = sync_sub.add_parser("push", help="Detect changes since last sync")
+    push.add_argument("--json", action="store_true", help="Output as JSON")
+    push.add_argument("--since", type=str, default=None, help="Git ref to compare against")
+
+    pull = sync_sub.add_parser("pull", help="Find pages matching keywords")
+    pull.add_argument("--keywords", nargs="+", required=True, help="Search keywords")
+    pull.add_argument("--json", action="store_true", help="Output as JSON")
+    pull.add_argument("--top", type=int, default=5, help="Max results (default: 5)")
+
+    # harness wiki status [--json]
+    status = wiki_sub.add_parser("status", help="Show wiki health overview")
+    status.add_argument("--json", action="store_true", help="Output as JSON")
+
+    # harness wiki init
+    wiki_sub.add_parser("init", help="Initialize wiki directory structure")
+
+    parser.set_defaults(func=handle_wiki)
+
+
+def _wiki_dir(args: argparse.Namespace) -> Path:
+    """Resolve wiki directory from args or CWD."""
+    wiki_dir = getattr(args, "wiki_dir", None)
+    if wiki_dir:
+        return Path(wiki_dir)
+    return Path.cwd() / "wiki"
+
+
+def handle_wiki(args: argparse.Namespace) -> int:
+    cmd = getattr(args, "wiki_command", None)
+    if cmd is None:
+        print("Usage: harness wiki <lint|sync|status|init>")
+        return 1
+
+    wiki_dir = _wiki_dir(args)
+
+    handlers = {
+        "lint": _handle_lint,
+        "sync": _handle_sync,
+        "status": _handle_status,
+        "init": _handle_init,
+    }
+
+    handler = handlers.get(cmd)
+    if handler is None:
+        print(f"Unknown wiki command: {cmd}")
+        return 1
+
+    return handler(args, wiki_dir)
+
+
+# ---------------------------------------------------------------------------
+# lint
+# ---------------------------------------------------------------------------
+
+def _handle_lint(args: argparse.Namespace, wiki_dir: Path) -> int:
+    issues = run_lint(wiki_dir)
+
+    if args.fix:
+        fixable = [i for i in issues if i.fixable]
+        if fixable:
+            fixes = auto_fix(wiki_dir, fixable)
+            for fix in fixes:
+                print(f"  Fixed: {fix}")
+        else:
+            print("  No auto-fixable issues found.")
+
+    if args.json:
+        data = [
+            {
+                "check": i.check,
+                "name": i.name,
+                "severity": i.severity,
+                "detail": i.detail,
+                "fixable": i.fixable,
+                "affected": i.affected,
+            }
+            for i in issues
+        ]
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+    else:
+        _print_lint_report(issues)
+
+    has_errors = any(i.severity == "error" for i in issues)
+    return 1 if has_errors else 0
+
+
+def _print_lint_report(issues: list) -> None:
+    symbols = {"error": "X", "warn": "!", "info": "i", "pass": "+"}
+    for i in issues:
+        sym = symbols.get(i.severity, "?")
+        print(f"  [{sym}] Check {i.check}: {i.name} — {i.detail}")
+        if i.affected and len(i.affected) <= 5:
+            for a in i.affected:
+                print(f"      - {a}")
+
+
+# ---------------------------------------------------------------------------
+# sync
+# ---------------------------------------------------------------------------
+
+def _handle_sync(args: argparse.Namespace, wiki_dir: Path) -> int:
+    sync_cmd = getattr(args, "sync_command", None)
+    if sync_cmd == "push":
+        return _handle_sync_push(args, wiki_dir)
+    elif sync_cmd == "pull":
+        return _handle_sync_pull(args, wiki_dir)
+    else:
+        print("Usage: harness wiki sync <push|pull>")
+        return 1
+
+
+def _handle_sync_push(args: argparse.Namespace, wiki_dir: Path) -> int:
+    changes = detect_changes(wiki_dir, since=args.since)
+    commit = get_current_commit()
+
+    if args.json:
+        data = [
+            {
+                "path": c.path,
+                "category": c.category,
+                "status": c.status,
+                "insertions": c.insertions,
+                "deletions": c.deletions,
+            }
+            for c in changes
+        ]
+        output = {"_commit": commit, "changes": data}
+        print(json.dumps(output, indent=2, ensure_ascii=False))
+    else:
+        if not changes:
+            print("  No changes detected.")
+        else:
+            for c in changes:
+                print(f"  [{c.category}] {c.status}: {c.path} (+{c.insertions}/-{c.deletions})")
+
+    return 0
+
+
+def _handle_sync_pull(args: argparse.Namespace, wiki_dir: Path) -> int:
+    index_path = wiki_dir / "index.md"
+    results = pull_relevant_pages(index_path, args.keywords, top_n=args.top)
+
+    if args.json:
+        print(json.dumps(results, indent=2, ensure_ascii=False))
+    else:
+        if not results:
+            print("  No matching pages found.")
+        else:
+            for r in results:
+                tags = ", ".join(r["tags"]) if r["tags"] else "—"
+                print(f"  [{r['score']}] {r['title']} ({r['filename']}) tags: {tags}")
+
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# status
+# ---------------------------------------------------------------------------
+
+def _handle_status(args: argparse.Namespace, wiki_dir: Path) -> int:
+    issues = run_lint(wiki_dir)
+    entries, stats = parse_index(wiki_dir / "index.md")
+
+    if args.json:
+        status_data = {
+            "wiki_dir": str(wiki_dir),
+            "stats": stats,
+            "issues_count": len([i for i in issues if i.severity != "pass"]),
+            "issues": [
+                {"check": i.check, "name": i.name, "severity": i.severity, "detail": i.detail}
+                for i in issues if i.severity != "pass"
+            ],
+        }
+        print(json.dumps(status_data, indent=2, ensure_ascii=False))
+    else:
+        print(f"  Wiki: {wiki_dir}")
+        print(f"  Pages: {stats.get('total_pages', 0)} "
+              f"(entity: {stats.get('entity_pages', 0)}, "
+              f"concept: {stats.get('concept_pages', 0)}, "
+              f"synthesis: {stats.get('synthesis_pages', 0)})")
+        if stats.get("last_updated"):
+            print(f"  Last updated: {stats['last_updated']}")
+
+        non_pass = [i for i in issues if i.severity != "pass"]
+        if non_pass:
+            print(f"  Issues: {len(non_pass)}")
+            for i in non_pass:
+                print(f"    [{i.severity}] {i.name}: {i.detail}")
+        else:
+            print("  Health: all checks passed")
+
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# init
+# ---------------------------------------------------------------------------
+
+def _handle_init(args: argparse.Namespace, wiki_dir: Path) -> int:
+    pages_dir = wiki_dir / "pages"
+    sources_dir = wiki_dir / "sources"
+
+    wiki_dir.mkdir(parents=True, exist_ok=True)
+    pages_dir.mkdir(exist_ok=True)
+    sources_dir.mkdir(exist_ok=True)
+
+    index_path = wiki_dir / "index.md"
+    log_path = wiki_dir / "log.md"
+
+    if not index_path.exists():
+        rebuild_index(pages_dir, index_path)
+        print(f"  Created {index_path}")
+
+    if not log_path.exists():
+        append_log(log_path, "init", pages=[], sources=[], summary="Wiki initialized")
+        print(f"  Created {log_path}")
+
+    print(f"  Wiki initialized at {wiki_dir}")
+    return 0

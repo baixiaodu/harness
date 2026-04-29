@@ -17,6 +17,16 @@ argument-hint: "[push|pull] [--story <id>] [--files <paths>]"
 Synchronize harness codebase changes with `wiki/` knowledge base.
 Single scope — always targets the harness wiki at `./wiki/`.
 
+## Automation Mode
+
+This skill can be triggered automatically by project-level trigger rules
+(`.claude/rules/skill-triggers.md`):
+- **Post-commit**: After code is committed, push mode fires automatically
+- **Task start**: When beginning a task, pull mode fires to inject wiki context
+
+When auto-triggered (no explicit user request), execute without asking questions.
+Skip if only docs/comments/wiki files changed, or if user says "skip wiki".
+
 ## Decision Flow
 
 ```mermaid
@@ -48,35 +58,36 @@ flowchart TD
 
 ## Push Mode: Code → Wiki
 
-### 1. Detect Code Changes
-
-Find what changed since the last wiki sync.
+### 1. Detect Code Changes (via CLI)
 
 ```bash
-# Find last SYNC date from wiki/log.md
-LAST_SYNC=$(grep "^## \[SYNC\]" wiki/log.md | tail -1 | grep -oP '\d{4}-\d{2}-\d{2}' || echo "")
+# Detect and classify changes since last sync
+python -m harness wiki sync push --json
 
-if [ -n "$LAST_SYNC" ]; then
-    git log --since="$LAST_SYNC" --name-only --pretty=format: -- . | sort -u | grep -v '^$'
-else
-    # No prior sync — check last 10 commits
-    git diff --name-only HEAD~10 HEAD 2>/dev/null
-fi
+# Or specify a ref
+python -m harness wiki sync push --json --since HEAD~5
 ```
+
+Returns JSON with classified changes and current commit hash:
+```json
+{"_commit": "abc1234", "changes": [{"path": "src/auth.py", "category": "BEHAVIOR", "status": "modified", "insertions": 20, "deletions": 5}]}
+```
+
+Save the `_commit` value for the log entry (Step 4).
 
 If `--files <paths>` provided, filter to only those files.
 
 Guard: if `wiki/` directory doesn't exist, output `SKIP: no wiki/ directory` and stop.
 
-### 2. Classify Changes
+### 2. Review Classified Changes
 
-For each changed file:
+The CLI already classifies changes. Claude reviews the output:
 
-| Category | Criteria | Action |
-|----------|----------|--------|
-| **ARCHITECTURE** | New file, deleted file, renamed, new module directory, schema/interface change, new dependency | Create new page or major section |
-| **BEHAVIOR** | Function logic change, API change, data flow change, bug fix with root cause | Update existing page |
-| **MINOR** | Formatting, comments, test-only, docs, config tweaks, version bumps | No page change |
+| Category | Action |
+|----------|--------|
+| **ARCHITECTURE** | Create new page or major section |
+| **BEHAVIOR** | Update existing page |
+| **MINOR** | No page change |
 
 Quick classification rules:
 - `git status --short`: `??` or `D` prefix → ARCHITECTURE
@@ -88,13 +99,18 @@ Count totals: `ARCH=<n> BEH=<n> MINOR=<n>`. If ARCH+BEH = 0, go to Step 5 (log S
 
 ### 3. Create/Update Wiki Pages
 
-Read `wiki/index.md` to find existing pages related to changed modules.
+Use the Python wiki engine for matching and writing:
 
-Match strategy: extract module keywords from file paths (e.g., `harness/overseer.py` → `overseer`, `harness/data/workspace/.ralph/lib/state.py` → `state, session-state`), then match against page titles and tags.
+```python
+from harness.wiki.sync import match_pages_to_changes
+from harness.wiki.index import parse_index
+
+entries, _ = parse_index(Path("wiki/index.md"))
+matches = match_pages_to_changes(entries, changes)
+# Returns: {"page.md": ["changed/file.py", ...]}
+```
 
 **UPDATE existing page:**
-- Read the page
-- Find or add `## Recent Changes` section (keep last 10 entries):
   ```markdown
   - **YYYY-MM-DD**: <1-line summary> [Source: code-diff]
   ```
@@ -124,26 +140,26 @@ Match strategy: extract module keywords from file paths (e.g., `harness/overseer
 
 Append to `wiki/log.md`:
 
-```markdown
-## [SYNC] — YYYY-MM-DD HH:MM UTC
-- **Mode**: push
-- **Pages**: [comma-separated filenames, or "none"]
-- **Sources**: code-diff
-- **Scope**: harness
-- **Trigger**: manual
-- **Summary**: Created N pages, updated M from X changes (A arch, B behavior, C minor).
+```python
+from harness.wiki.log import append_log
+
+append_log(
+    log_path, "SYNC",
+    pages=[page_filenames], sources=["code-diff"],
+    summary="Created N pages, updated M from X changes (A arch, B behavior, C minor)",
+    commit=commit_hash,  # from the _commit field in push JSON output
+)
 ```
 
 Or if no significant changes:
 
-```markdown
-## [SYNC] — YYYY-MM-DD HH:MM UTC
-- **Mode**: push
-- **Pages**: none
-- **Sources**: code-diff
-- **Scope**: harness
-- **Trigger**: manual
-- **Summary**: SKIP — no significant changes (X minor).
+```python
+append_log(
+    log_path, "SYNC",
+    pages=[], sources=["code-diff"],
+    summary="SKIP — no significant changes (X minor)",
+    commit=commit_hash,
+)
 ```
 
 Run `/wiki-lint audit` to verify structural integrity.
@@ -154,26 +170,32 @@ Commit: `git add wiki/ && git commit -m "wiki: sync push — <summary>"`
 
 ## Pull Mode: Wiki → Code
 
-### 5. Resolve Task Context
+### 5. Find Relevant Pages (via CLI)
 
-Determine what the current task is about.
+**Keyword extraction** (when auto-triggered, derive keywords from):
+1. Task description or conversation context (primary)
+2. Current git branch name (e.g., `feat/auth-flow` → "auth", "flow")
+3. Recently modified files: `git diff --name-only HEAD~3`
+4. Project module names from the file paths
 
-**Priority:**
-1. `--story <id>`: extract title/keywords from the argument
-2. `--files <paths>`: extract module keywords from file paths
-3. Default: infer from the current conversation context (what are we working on?)
+Extract 3-5 keywords, then run:
 
-Extract 3-5 keywords. Example: "session state timeout recovery" from "fix session timeout recovery logic".
+```bash
+python -m harness wiki sync pull --keywords "state recovery" --json --top 5
+```
 
-If no context available, output `SKIP: no task context` and stop.
+Returns JSON with scored page matches:
+```json
+[{"filename": "ralph-engine.md", "title": "Ralph Engine", "score": 5.2, "tags": ["state", "recovery"]}]
+```
 
-### 6. Find Relevant Pages
+Or use the Python API for programmatic access:
 
-Read `wiki/index.md`. Match keywords against:
-- **Titles**: substring/fuzzy match (e.g., "state" matches "Ralph Engine Architecture" which discusses state)
-- **Tags**: exact or substring match
+```python
+from harness.wiki.sync import pull_relevant_pages
 
-Score: title match = 3, tag match = 2. Select top 5 pages.
+results = pull_relevant_pages(Path("wiki/index.md"), ["state", "recovery"], top_n=5)
+```
 
 If 0 matches → `No relevant wiki pages for: <keywords>`. Stop.
 

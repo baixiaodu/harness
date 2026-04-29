@@ -48,9 +48,47 @@ flowchart TD
 
 ## Instructions
 
-### 1. Parse mode
+### 1. Parse mode and run checks via CLI
 
 Arguments: `$ARGUMENTS`
+
+| Argument | Behavior |
+|----------|----------|
+| `audit` | Report only — no modifications (default) |
+| `fix` | Auto-fix where safe, report unfixable issues |
+
+Run the structural checks via the CLI:
+
+```bash
+# Audit mode (default)
+python -m harness wiki lint --json
+
+# Fix mode
+python -m harness wiki lint --fix --json
+```
+
+This runs all 9 checks and returns structured JSON. Claude only needs to:
+1. Parse the JSON output
+2. Judge which issues are worth fixing (the CLI handles mechanical fixes with `--fix`)
+3. For issues the CLI can't fix, decide on manual intervention
+
+### 1b. Alternative: run checks via Python API
+
+For programmatic access within skills:
+
+```python
+from harness.wiki.lint import run_lint, auto_fix
+from pathlib import Path
+
+issues = run_lint(Path("wiki"))
+for issue in issues:
+    if issue.severity != "pass":
+        print(f"[{issue.severity}] {issue.name}: {issue.detail}")
+
+# Auto-fix
+fixable = [i for i in issues if i.fixable]
+fixes = auto_fix(Path("wiki"), fixable)
+```
 
 | Argument | Behavior |
 |----------|----------|
@@ -165,7 +203,7 @@ LATEST=$(grep "^## \[" wiki/log.md | tail -1)
 
 ### 5. Report
 
-Output a table:
+Output a table from the JSON output:
 
 ```markdown
 ## Wiki Lint Report
@@ -187,30 +225,36 @@ Summary: N issues (E errors, W warnings, I info)
 
 ### 6. Fix mode
 
-For each fixable issue (checks 0, 1, 2, 4, 6):
-1. Apply the fix
-2. Track what was changed
+The `--fix` flag auto-fixes checks 0, 1, 2, 5. For the remaining checks, Claude decides:
 
-Commit:
-
-```bash
-git add wiki/
-git commit -m "wiki: lint auto-fix — N issues resolved"
-```
-
-Report what was fixed and what still needs manual attention (checks 3, 5, 7).
+- **Check 3 (Stale pages)**: Flag for re-ingest with `/wiki-ingest <source>`
+- **Check 4 (Broken crossrefs)**: Manually remove broken `related:` entries
+- **Check 6 (Tag consistency)**: Normalize tags manually if needed
+- **Check 7 (Unsourced pages)**: Warn only — page may be manually created
+- **Check 8 (Log staleness)**: Flag for investigation
 
 ### 7. Rotate log
 
-Check `wiki/log.md` entry count:
+Use the Python wiki engine:
 
-```bash
-grep -c "^## \[" wiki/log.md
+```python
+from harness.wiki.log import rotate_log
+rotate_log(Path("wiki/log.md"), max_entries=200)
 ```
 
-If > 200, trim to last 200 entries (keep the file header + last 200 `##` blocks).
-
 ### 8. Append to log
+
+Use the Python wiki engine:
+
+```python
+from harness.wiki.log import append_log
+
+append_log(
+    Path("wiki/log.md"), "LINT",
+    pages=[modified_pages], sources=[],
+    summary=f"{mode} — {n} issues ({e} errors, {w} warnings, {i} info). Fixed: {f}.",
+)
+```
 
 ```markdown
 ## [LINT] — YYYY-MM-DD HH:MM UTC

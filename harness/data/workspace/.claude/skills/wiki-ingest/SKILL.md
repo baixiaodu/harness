@@ -48,6 +48,14 @@ flowchart TD
 
 ## Instructions
 
+### 0. Initialize wiki (if needed)
+
+If `wiki/` directory doesn't exist:
+
+```bash
+python -m harness wiki init
+```
+
 ### 1. Parse target
 
 Arguments: `$ARGUMENTS`
@@ -104,20 +112,36 @@ Read `wiki/index.md`. For each candidate topic, check if a page already exists (
 
 ### 7. Create new pages
 
-For each CREATE candidate, write `wiki/pages/<kebab-case-title>.md`:
+For each CREATE candidate, use the Python wiki engine:
 
+```python
+from harness.wiki.page import PageFrontmatter, create_page
+from harness.wiki.index import add_entry, IndexEntry
+
+fm = PageFrontmatter(
+    title="<Entity or Concept Name>",
+    description="<One-line summary>",
+    type="entity",  # or "concept"
+    tags=["tag1", "tag2"],
+    sources=["source-filename.md"],
+    related=["other-page.md"],
+)
+page_path = create_page(pages_dir, "<kebab-case-title>", fm, body_markdown)
+
+# Add to index
+entry = IndexEntry(
+    filename=page_path.name,
+    title=fm.title,
+    type=fm.type,
+    tags=fm.tags,
+    sources=fm.sources,
+    updated=fm.updated,
+)
+add_entry(index_path, entry)
+```
+
+Body template:
 ```markdown
----
-title: "<Entity or Concept Name>"
-description: "<One-line summary>"
-type: entity | concept
-tags: [tag1, tag2]
-sources: [source-filename.md]
-created: YYYY-MM-DD
-updated: YYYY-MM-DD
-related: [other-page.md]
----
-
 # <Title>
 
 <2-3 sentence summary>
@@ -147,25 +171,60 @@ Rules:
 
 ### 8. Update existing pages
 
-For each UPDATE candidate:
-1. Read the existing page from `wiki/pages/`
+For each UPDATE candidate, use the Python wiki engine:
+
+```python
+from harness.wiki.page import parse_page, update_frontmatter
+
+# Read existing page
+fm, body = parse_page(page_path)
+
+# Update frontmatter (add source, update date)
+update_frontmatter(page_path, sources=fm.sources + ["new-source.md"])
+
+# Body updates: read, modify, write_page
+fm, body = parse_page(page_path)
+updated_body = body + "\n\n- New point [Source: new-source.md]\n"
+write_page(page_path, fm, updated_body)
+```
+
+Rules:
+1. Do NOT remove existing content — only add or refine
 2. Add new key points with source citations
 3. Add the new source to the `sources:` frontmatter array
 4. Update the `updated:` date
 5. Add new `related:` entries if the source reveals connections
-6. Do NOT remove existing content — only add or refine
 
 ### 9. Update index
 
-Read `wiki/index.md`. For each page created or updated:
-- **Created**: add a new row to the Pages table
-- **Updated**: update the `Sources` count and `Updated` column
+Use the Python wiki engine to update the index:
 
-Recalculate the Statistics section. Update the "Last updated" and "Last ingest" timestamps.
+```python
+from harness.wiki.index import update_entry, rebuild_index
+
+# For each page updated:
+update_entry(index_path, filename, updated=new_date, sources=new_sources)
+
+# Or rebuild the entire index from filesystem:
+rebuild_index(pages_dir, index_path)
+```
 
 ### 10. Append to log
 
-Append to `wiki/log.md`:
+Use the Python wiki engine:
+
+```python
+from harness.wiki.log import append_log
+
+append_log(
+    log_path, "INGEST",
+    pages=[page_filenames],
+    sources=[source_filenames],
+    summary=f"Ingested {source}, created N new pages, updated M existing pages",
+)
+```
+
+Log entry format:
 
 ```markdown
 ## [INGEST] — YYYY-MM-DD HH:MM UTC

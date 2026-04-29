@@ -78,12 +78,27 @@ Then done.
 
 ### 3. Find relevant pages
 
-Scan index table(s). Match the query against:
-- **Titles**: fuzzy match (partial, case-insensitive)
-- **Tags**: exact or substring match
-- **Type**: if query implies entity vs concept (e.g., "who is X" → entity, "how does X work" → concept)
+Use the CLI for keyword matching:
 
-Rank by relevance. Select top 10 matches. If fewer than 3 matches, also check page filenames for keyword overlap.
+```bash
+python -m harness wiki sync pull --keywords "<extracted keywords>" --json --top 10
+```
+
+Or use the Python API:
+
+```python
+from harness.wiki.sync import pull_relevant_pages
+
+results = pull_relevant_pages(index_path, keywords, top_n=10)
+```
+
+The matching algorithm scores:
+- **Title match**: +3.0 per keyword match
+- **Tag match**: +2.0 per keyword match
+- **Source match**: +1.0 per keyword match
+- **Type boost**: entity x1.1, synthesis x0.9
+
+If fewer than 3 matches, also check page filenames for keyword overlap.
 
 ### 4. Read matched pages
 
