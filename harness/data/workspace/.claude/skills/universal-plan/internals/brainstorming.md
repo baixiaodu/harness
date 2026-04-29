@@ -159,9 +159,11 @@ Open   Constrain  Measure  Boundaries
 
 ## 3. AskUserQuestion Integration
 
+**CRITICAL: You MUST call the `AskUserQuestion` tool for every confirmation step. NEVER output "→ 确认/修改/跳过" as plain text — the AI agent cannot interact with text-rendered options.**
+
 ### Confirmation Call Pattern
 
-After synthesizing each answer, show progress text, then call `AskUserQuestion`:
+After synthesizing each answer, show progress text, then **call the AskUserQuestion tool**:
 
 ```
 AskUserQuestion({
@@ -311,37 +313,62 @@ Turn 2 (Agent → Q1):
 
 Turn 3 (User): "Users miss important updates when reports finish"
 
-Turn 4 (Agent — shows progress + AskUserQuestion):
+Turn 4 (Agent — shows progress text, then CALLS AskUserQuestion TOOL):
+  Text output:
   ## 当前进度
   核心问题: Users miss timely report completion notifications
   目标用户: (pending)
   ...
 
-  AskUserQuestion: "核心问题已记录：'Users miss timely report completion notifications'。如何继续？"
-  Options: [确认，继续] [修改当前回答] [跳过此题] [够了，出结果]
+  Tool call: AskUserQuestion({
+    questions: [{
+      question: "核心问题已记录：「Users miss timely report completion notifications」。如何继续？",
+      header: "Q1 确认",
+      options: [
+        { label: "确认，继续", description: "记录当前回答，进入下一题" },
+        { label: "修改当前回答", description: "重新编辑这道题的回答" },
+        { label: "跳过此题", description: "留空此字段，进入下一题" },
+        { label: "够了，出结果", description: "结束问答，用已有内容生成需求备忘录" }
+      ],
+      multiSelect: false
+    }]
+  })
 
 Turn 5 (User selects "确认，继续")
 
 Turn 6 (Agent → Q2):
+  Text output:
   ## 当前进度
   核心问题: Users miss timely report completion notifications ✅
   目标用户: (pending)
   ...
-
   Q2: Who specifically would benefit?
 
 Turn 7 (User): "Mainly end users, sometimes admins"
 
-Turn 8 (Agent — shows progress + AskUserQuestion):
+Turn 8 (Agent — shows progress text, then CALLS AskUserQuestion TOOL):
+  Text output:
   ## 当前进度
   核心问题: Users miss timely report completion notifications ✅
   目标用户: End users + admins
   ...
 
-  AskUserQuestion: "目标用户已记录。如何继续？"
-  Options: [确认，继续] [修改当前回答] [跳过此题] [够了，出结果] [回到上题]
+  Tool call: AskUserQuestion({
+    questions: [{
+      question: "目标用户已记录：「End users + admins」。如何继续？",
+      header: "Q2 确认",
+      options: [
+        { label: "确认，继续", description: "记录当前回答，进入下一题" },
+        { label: "修改当前回答", description: "重新编辑这道题的回答" },
+        { label: "跳过此题", description: "留空此字段，进入下一题" },
+        { label: "够了，出结果", description: "结束问答，用已有内容生成需求备忘录" },
+        { label: "回到上题", description: "返回上一题重新回答" }
+      ],
+      multiSelect: false
+    }]
+  })
 
-  ...continues through Q7 with same AskUserQuestion pattern...
+  ...continues through Q7 with same AskUserQuestion TOOL CALL pattern...
 ```
 
 ### Early Exit Flow
@@ -349,11 +376,22 @@ Turn 8 (Agent — shows progress + AskUserQuestion):
 ```
 Turn N (User selects "够了，出结果")
 Agent:
-  1. Show complete Requirements Memo (all fields, confirmed or blank)
-  2. AskUserQuestion: "请确认以下需求备忘录是否正确？"
-     Options: [确认，开始规划] [修改部分内容] [重新开始]
+  1. Show complete Requirements Memo (all fields, confirmed or blank) as text
+  2. CALL AskUserQuestion TOOL:
+     AskUserQuestion({
+       questions: [{
+         question: "请确认以下需求备忘录是否正确？\n\n核心问题: ...\n目标用户: ...\n...",
+         header: "备忘录确认",
+         options: [
+           { label: "确认，开始规划", description: "需求已明确，进入 Step 1 分类阶段" },
+           { label: "修改部分内容", description: "指定要修改的字段" },
+           { label: "重新开始", description: "清空备忘录，从头开始 Q&A" }
+         ],
+         multiSelect: false
+       }]
+     })
   3. If 确认 → "Proceeding to Step 1" → enter Step 1
-  4. If 修改 → "Which field would you like to update?" → update → re-display → re-ask
+  4. If 修改 → "Which field would you like to update?" → update → re-display → re-ask with AskUserQuestion
   5. If 重新开始 → reset memo, restart Phase 0 from Q1
 ```
 

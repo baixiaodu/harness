@@ -46,31 +46,54 @@ Input → Clear ─────────────────────�
 
 ### Process (结构化交互)
 
-Each question → user answers → synthesize → show progress → **AskUserQuestion** (确认/修改/跳过/够了) → next.
+**MANDATORY: Every confirmation/disambiguation step MUST use the `AskUserQuestion` tool call — NEVER output confirmation options as plain text.**
 
-1. Initialize empty Requirements Memo, ask Q1 (as conversational text)
-2. After answer: synthesize, update memo, show progress, then present **AskUserQuestion** with options
-3. User selects: 确认 / 修改 / 跳过 / 够了
+Each question → user answers → synthesize → show progress → **`AskUserQuestion` tool call** (确认/修改/跳过/够了) → next.
+
+1. Initialize empty Requirements Memo, ask Q1 (as conversational text — no tool call for the question itself)
+2. After answer: synthesize, update memo, show progress text, then **call `AskUserQuestion` tool** with structured options
+3. User selects from the interactive widget: 确认 / 修改 / 跳过 / 够了
 4. Repeat Q2–Q7. After Q7 or "够了" → show complete memo
-5. Final: **AskUserQuestion** (确认 / 修改 / 重新开始) → confirm → Step 1
+5. Final: **`AskUserQuestion` tool call** (确认 / 修改 / 重新开始) → confirm → Step 1
 
-**Each turn:**
+**Anti-pattern — DO NOT do this:**
+```
+Q1: 核心问题是什么？
+→ 确认 / 修改 / 跳过 / 够了
+```
+This outputs options as plain text. The AI agent cannot respond to plain text choices.
+
+**Correct pattern — MUST do this:**
 ```
 ## 当前进度
 核心问题: Timely user notification after report completion ✅
 目标用户: (pending)
 ...
 
-Q3: What are the 2-3 must-have capabilities?
-
-[AskUserQuestion with options: 确认继续 / 修改当前 / 跳过此题 / 够了，出结果]
+AskUserQuestion({
+  questions: [{
+    question: "核心问题已记录。如何继续？",
+    header: "Q1 确认",
+    options: [
+      { label: "确认，继续", description: "记录当前回答，进入下一题" },
+      { label: "修改当前回答", description: "重新编辑这道题的回答" },
+      { label: "跳过此题", description: "留空此字段，进入下一题" },
+      { label: "够了，出结果", description: "结束问答，用已有内容生成需求备忘录" }
+    ],
+    multiSelect: false
+  }]
+})
 ```
 
-**AskUserQuestion usage rules:**
+**AskUserQuestion rules:**
+- **CRITICAL**: Use the actual `AskUserQuestion` tool call, NOT text rendering of options
+- Q1 itself is conversational text (no tool call) — the tool call comes AFTER the user answers
 - After synthesizing user's answer → show progress text, then call `AskUserQuestion` with 3-4 options
 - Option labels must be short (1-5 words), descriptions explain what each does
 - "修改" option: when selected, re-ask the same question allowing free-text edit
 - Final memo confirmation: `AskUserQuestion` with 确认/修改/重新开始
+
+→ **Full AskUserQuestion patterns, option definitions, edge cases:** `internals/brainstorming.md` Section 3
 
 | # | Question | Memo Field |
 |---|----------|------------|
