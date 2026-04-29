@@ -17,3 +17,7 @@
 - **Scope**: harness
 - **Trigger**: manual
 - **Summary**: Updated 2 pages from 11 changes (4 arch, 4 behavior, 3 minor). Key: AtomicModel base class, CST8 consolidation, command registry pattern, recovery hardening, overseer auto-heal.
+## [INGEST] — 2026-04-29 04:47 UTC
+- **Pages**: skill-manager.md, logger-system.md, context-monitor.md, overseer.md, recovery-system.md, bash-layer.md, wiki-engine.md, state-management.md, tool-audit.md, agent-handoff.md
+- **Sources**: codebase analysis: full harness project scan
+- **Summary**: Created 10 wiki pages covering all harness modules — skill manager, logger, context monitor, overseer, recovery, bash layer, wiki engine, state management, tool audit, agent handoff
