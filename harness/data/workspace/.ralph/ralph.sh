@@ -63,7 +63,7 @@ else
     RALPH_RUNTIME_DIR="$RALPH_TEMPLATES_DIR"
   else
     # Try to infer project name from tmux session
-    local _session_name=""
+    _session_name=""
     if [ -n "${TMUX:-}" ]; then
       _session_name=$(tmux display-message -p "#S" 2>/dev/null || echo "")
       if [[ "$_session_name" == ralph-* ]]; then
@@ -131,6 +131,8 @@ rm -f /tmp/ralph-prompt-*.md /tmp/ralph-iter-*.out "$RALPH_RUNTIME_DIR/state"/*.
 # but we must intercept manifest mode to delegate to ralph-phases.sh first).
 if [ -n "$MANIFEST_FILE" ] && [ -f "$MANIFEST_FILE" ]; then
   echo "  Multi-phase mode detected: $MANIFEST_FILE"
+  # Ensure env vars are exported so ralph-phases.sh inherits them via exec
+  export PROJECT_DIR RALPH_RUNTIME_DIR RALPH_TEMPLATES_DIR
   exec bash "$RALPH_TEMPLATES_DIR/ralph-phases.sh" --manifest "$MANIFEST_FILE" --tool "$TOOL" "$MAX_ITERATIONS"
   exit $?
 fi

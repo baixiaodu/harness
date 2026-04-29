@@ -80,9 +80,27 @@ fi
 SESSION_NAME="ralph-${PROJECT_NAME}"
 WORKSPACE_ROOT="$(pwd)"
 
+# Resolve MANIFEST_FILE to absolute path before passing to tmux.
+# tmux CWD will be projects/$PROJECT_NAME/, so workspace-root-relative
+# paths like "projects/.ralph/phases/manifest.json" will NOT resolve.
+ABS_MANIFEST=""
+if [ "$MODE" = "multi" ] && [ -n "$MANIFEST_FILE" ]; then
+  ABS_MANIFEST="$(pwd)/$MANIFEST_FILE"
+  if [ ! -f "$ABS_MANIFEST" ]; then
+    echo "FATAL: manifest not found at $ABS_MANIFEST"
+    exit 1
+  fi
+fi
+
+# Pre-create and export RALPH_RUNTIME_DIR so downstream scripts don't
+# need to derive it from MANIFEST_FILE path (which is wrong for
+# shared-phases layout at projects/.ralph/phases/).
+RALPH_RUNTIME_DIR="$(pwd)/.ralph/projects/${PROJECT_NAME}"
+mkdir -p "$RALPH_RUNTIME_DIR/state" "$RALPH_RUNTIME_DIR/diagnostics" "$RALPH_RUNTIME_DIR/logs"
+
 # Preserve PATH to ensure claude/harness commands are found in tmux
-RALPH_CMD="export PROJECT_DIR=\$(pwd); export PATH=\"${PATH}\"; .ralph/ralph.sh --tool claude"
-[ "$MODE" = "multi" ] && RALPH_CMD="$RALPH_CMD --manifest $MANIFEST_FILE"
+RALPH_CMD="export PROJECT_DIR=\$(pwd); export PATH=\"${PATH}\"; export RALPH_RUNTIME_DIR=\"${RALPH_RUNTIME_DIR}\"; .ralph/ralph.sh --tool claude"
+[ -n "$ABS_MANIFEST" ] && RALPH_CMD="$RALPH_CMD --manifest $ABS_MANIFEST"
 RALPH_CMD="$RALPH_CMD $MAX_ITER 2>&1 | tee .ralph/projects/${PROJECT_NAME}/logs/ralph-\$(date +%Y%m%d-%H%M).log"
 
 if [ -d /home/sandbox ]; then
@@ -96,7 +114,7 @@ fi
 sleep 2
 tmux has-session -t "$SESSION_NAME" 2>/dev/null || {
   echo "WARN: tmux session exited immediately — falling back to foreground run"
-  cd "$PROJECT_DIR" && .ralph/ralph.sh --tool claude $([ "$MODE" = "multi" ] && echo "--manifest $MANIFEST_FILE") $MAX_ITER
+  cd "$PROJECT_DIR" && RALPH_RUNTIME_DIR="$RALPH_RUNTIME_DIR" .ralph/ralph.sh --tool claude $([ "$MODE" = "multi" ] && echo "--manifest $ABS_MANIFEST") $MAX_ITER
   exit $?
 }
 echo "[implement] OP: Launched Ralph in tmux '$SESSION_NAME' for task #${TASK_ID} \"${ITEM_TITLE}\""

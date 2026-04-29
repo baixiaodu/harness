@@ -31,9 +31,18 @@ if [ -n "${RALPH_RUNTIME_DIR:-}" ]; then
 elif [ -n "${PROJECT_DIR:-}" ]; then
   RALPH_RUNTIME_DIR="$RALPH_TEMPLATES_DIR/projects/$(basename "$PROJECT_DIR")"
 elif [ -n "$MANIFEST_FILE" ] && [ -f "$MANIFEST_FILE" ]; then
-  # Manifest is at workspace/.ralph/projects/<name>/phases/manifest.json
-  MANIFEST_PARENT="$(dirname "$(dirname "$MANIFEST_FILE")")"
-  RALPH_RUNTIME_DIR="$MANIFEST_PARENT"
+  # Try to extract project name from manifest.json "project" field.
+  # Handles both layouts:
+  #   shared:   projects/.ralph/phases/manifest.json  (dirname twice = projects/.ralph = WRONG)
+  #   embedded: .ralph/projects/<name>/phases/manifest.json (dirname twice = .ralph/projects/<name> = OK)
+  MANIFEST_PROJECT=$(jq -r '.project // ""' "$MANIFEST_FILE" 2>/dev/null || echo "")
+  if [ -n "$MANIFEST_PROJECT" ]; then
+    RALPH_RUNTIME_DIR="$RALPH_TEMPLATES_DIR/projects/$MANIFEST_PROJECT"
+  else
+    # Fallback: walk up two dirs (works for embedded layout only)
+    MANIFEST_PARENT="$(dirname "$(dirname "$MANIFEST_FILE")")"
+    RALPH_RUNTIME_DIR="$MANIFEST_PARENT"
+  fi
 else
   # Single-project layout: runtime state lives directly in templates dir
   if [ -f "$RALPH_TEMPLATES_DIR/state/prd.json" ] || [ -f "$RALPH_TEMPLATES_DIR/state/session-state.json" ]; then
