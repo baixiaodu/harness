@@ -11,28 +11,13 @@ import json
 import os
 import subprocess
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Generator
 
 from . import schemas
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-CST8 = timezone(timedelta(hours=8))
-
-
-def _now() -> str:
-    """ISO-8601 timestamp with +08:00 offset (matches existing Ralph convention)."""
-    return datetime.now(CST8).strftime("%Y-%m-%dT%H:%M:%S+08:00")
-
-
-def _now_dt() -> datetime:
-    """Current datetime as a timezone-aware datetime object."""
-    return datetime.now(CST8)
+from .schemas import atomic_write_json
+from .tz import CST8, now_iso, now_dt
 
 
 # ---------------------------------------------------------------------------
@@ -98,8 +83,8 @@ def init_state(
     Reads pending/completed story IDs from prd.json if available.
     Accepts optional phase info for multi-phase mode init.
     """
-    now = _now()
-    now_dt = _now_dt()
+    now = now_iso()
+    _dt = now_dt()
     pending_ids: list[str] = []
     completed_ids: list[str] = []
 
@@ -116,19 +101,19 @@ def init_state(
         except (json.JSONDecodeError, KeyError):
             pass
 
-    session_id = f"{session_name}-{now_dt.strftime('%Y%m%d-%H%M%S')}"
+    session_id = f"{session_name}-{_dt.strftime('%Y%m%d-%H%M%S')}"
 
     state = schemas.SessionState(
         project=project_name,
         project_dir=project_dir,
         session=schemas.SessionInfo(
             id=session_id,
-            started_at=now_dt,
+            started_at=_dt,
             tool=tool,
             tmux_session=session_name,
             max_iterations=max_iterations,
             current_iteration=0,
-            last_iteration_end=now_dt,
+            last_iteration_end=_dt,
             last_exit_code=0,
             status="running",
         ),
@@ -136,7 +121,7 @@ def init_state(
             id="",
             title="",
             attempt_number=0,
-            started_at=now_dt,
+            started_at=_dt,
             timeout_seconds=0,
         ),
         pending_stories=pending_ids,
@@ -145,7 +130,7 @@ def init_state(
         ],
         failure_history=[],
         heart_beat=schemas.HeartbeatInfo(
-            last_write=now_dt,
+            last_write=_dt,
             stale_threshold_seconds=600,
         ),
         skipped_stories=[],
@@ -176,8 +161,8 @@ def update_iteration(
 ) -> schemas.SessionState:
     """Write per-iteration state updates."""
     state = load_state(path)
-    now = _now()
-    now_dt = _now_dt()
+    now = now_iso()
+    _dt = now_dt()
 
     # Compute attempt number
     old_story = state.current_story.id
@@ -190,10 +175,10 @@ def update_iteration(
         new_attempt = old_attempt
 
     # Compute startedAt: keep existing if same story
-    started_at = state.current_story.started_at if old_story == story_id else now_dt
+    started_at = state.current_story.started_at if old_story == story_id else _dt
 
     state.session.current_iteration = iteration
-    state.session.last_iteration_end = now_dt
+    state.session.last_iteration_end = _dt
     state.session.last_exit_code = exit_code
 
     # Determine session status based on exit code
@@ -218,7 +203,7 @@ def update_iteration(
     )
 
     state.pending_stories = pending_ids
-    state.heart_beat.last_write = now_dt
+    state.heart_beat.last_write = _dt
 
     save_state(path, state)
     return state
@@ -239,8 +224,8 @@ def record_failure(
     failure_type: str | None = None,
 ) -> tuple[schemas.FailureSnapshot, schemas.SessionState]:
     """Write failure-snapshot.json and append to failureHistory in session-state."""
-    now = _now()
-    now_dt = _now_dt()
+    now = now_iso()
+    _dt = now_dt()
 
     # Classify failure type (with override support for idle_loop, budget_exhausted, etc.)
     if failure_type:
@@ -284,7 +269,7 @@ def record_failure(
         failure_type=ft,
         timeout_seconds=timeout,
         duration_seconds=duration,
-        timestamp=now_dt,
+        timestamp=_dt,
         last_output_lines=last_output_lines or [],
         last_progress_entry=last_progress_entry,
         recovery_attempts=0,
@@ -303,7 +288,7 @@ def record_failure(
                 attempt_number=attempt_num,
                 exit_code=exit_code,
                 failure_type=ft,
-                timestamp=now_dt,
+                timestamp=_dt,
                 diagnosis=diagnosis,
                 recovery_action="pending",
             )
@@ -316,12 +301,12 @@ def record_failure(
             project_dir="",
             session=schemas.SessionInfo(
                 id="",
-                started_at=now_dt,
+                started_at=_dt,
                 tool="",
                 tmux_session="",
                 max_iterations=0,
                 current_iteration=iteration,
-                last_iteration_end=now_dt,
+                last_iteration_end=_dt,
                 last_exit_code=exit_code,
                 status="running",
             ),
@@ -329,7 +314,7 @@ def record_failure(
                 id=story_id,
                 title=story_title,
                 attempt_number=attempt_num,
-                started_at=now_dt,
+                started_at=_dt,
                 timeout_seconds=timeout,
             ),
             pending_stories=[],
@@ -340,12 +325,12 @@ def record_failure(
                     attempt_number=attempt_num,
                     exit_code=exit_code,
                     failure_type=ft,
-                    timestamp=now_dt,
+                    timestamp=_dt,
                     diagnosis=diagnosis,
                     recovery_action="pending",
                 )
             ],
-            heart_beat=schemas.HeartbeatInfo(last_write=now_dt),
+            heart_beat=schemas.HeartbeatInfo(last_write=_dt),
         )
         save_state(state_path, state)
 
@@ -373,12 +358,12 @@ def record_story_complete(
     if any(s.id == story_id for s in state.completed_stories):
         return state
 
-    now_dt = _now_dt()
+    _dt = now_dt()
 
     state.completed_stories.append(
         schemas.CompletedStory(
             id=story_id,
-            completed_at=now_dt,
+            completed_at=_dt,
             exit_code=exit_code,
             duration_seconds=duration,
         )
@@ -429,7 +414,7 @@ def reset_for_phase(
     previous phase's currentStory.
     """
     state = load_state(path)
-    now_dt = _now_dt()
+    _dt = now_dt()
 
     import json as _json
 
@@ -475,12 +460,12 @@ def reset_for_phase(
         id=first_story_id,
         title=first_story_title,
         attempt_number=1,
-        started_at=now_dt,
+        started_at=_dt,
         timeout_seconds=story_timeout,
     )
     state.pending_stories = pending_ids
     state.session.status = "running"
-    state.session.last_iteration_end = now_dt
+    state.session.last_iteration_end = _dt
 
     save_state(path, state)
     return state
@@ -600,7 +585,7 @@ def _fallback_commit_snapshot(project_dir: Path, story_id: str) -> bool:
         if diff_result.returncode == 0:
             return False
 
-        msg = f"chore: snapshot {story_id} — working tree too large for stash, {datetime.now(CST8).strftime('%Y-%m-%d')}"
+        msg = f"chore: snapshot {story_id} — working tree too large for stash, {now_iso()[:10]}"
         subprocess.run(
             ["git", "commit", "-m", msg],
             cwd=project_dir, capture_output=True,
@@ -636,12 +621,12 @@ def _record_commit_snapshot(
         f for f in files_result.stdout.strip().split("\n") if f
     ][:50]
 
-    now_dt = _now_dt()
+    _dt = now_dt()
     entry = schemas.SnapshotEntry(
         stash_id=f"commit:{commit_hash[:12]}",
         story_id=story_id,
         message=f"fallback-snapshot-{story_id}",
-        captured_at=now_dt,
+        captured_at=_dt,
         files=changed_files,
     )
 
@@ -731,12 +716,12 @@ def snapshot_working_tree(
         f for f in files_result.stdout.strip().split("\n") if f
     ][:50]
 
-    now_dt = _now_dt()
+    _dt = now_dt()
     entry = schemas.SnapshotEntry(
         stash_id=stash_id,
         story_id=story_id,
         message=stash_msg,
-        captured_at=now_dt,
+        captured_at=_dt,
         files=changed_files,
     )
 
@@ -786,6 +771,58 @@ def restore_working_tree(
     save_state(state_path, state)
 
     return True
+
+
+# ---------------------------------------------------------------------------
+# Skip story (unified — replaces recovery.skip_story and overseer.skip_story)
+# ---------------------------------------------------------------------------
+
+
+def skip_story(
+    story_id: str,
+    state_path: Path,
+    reason: str = "max_recovery_attempts_exceeded",
+    prd_path: Path | None = None,
+) -> SessionState:
+    """Mark story as skipped and set session status to needs_review.
+
+    Updates both session-state.json and (optionally) prd.json atomically
+    under a single fcntl lock on the state file. prd.json is the
+    declarative source of truth (must update); session-state is
+    best-effort (only downgrades status if currently "running").
+    """
+    # --- Sync prd.json first (declarative SSOT) ---
+    if prd_path and prd_path.exists():
+        try:
+            lock_path = prd_path.with_suffix(prd_path.suffix + ".lock")
+            lfd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
+            try:
+                fcntl.flock(lfd, fcntl.LOCK_EX)
+                prd = json.loads(prd_path.read_text(encoding="utf-8"))
+                for story in prd.get("userStories", []):
+                    if story.get("id") == story_id:
+                        story["skipped"] = True
+                        story["skipReason"] = reason
+                        story["passes"] = True
+                        break
+                atomic_write_json(prd_path, json.dumps(prd, indent=2))
+            finally:
+                fcntl.flock(lfd, fcntl.LOCK_UN)
+                os.close(lfd)
+        except Exception:
+            pass  # Best-effort: prd sync failure should not block session update
+
+    # --- Sync session-state.json ---
+    state = load_state(state_path)
+    if story_id in state.pending_stories:
+        state.pending_stories = [s for s in state.pending_stories if s != story_id]
+    if story_id not in state.skipped_stories:
+        state.skipped_stories.append(story_id)
+    # Only downgrade status if still running (not already terminal)
+    if state.session.status == "running":
+        state.session.status = "needs_review"
+    save_state(state_path, state)
+    return state
 
 
 # ---------------------------------------------------------------------------

@@ -3,9 +3,9 @@ title: "Ralph Engine Architecture"
 description: "Stateless-iteration autonomous coding agent with file-based persistence and Lost-in-the-Middle prompt assembly"
 type: concept
 tags: [ralph, architecture, prompt, state, agent]
-sources: []
+sources: [code-diff]
 created: 2026-04-28
-updated: 2026-04-28
+updated: 2026-04-29
 related: [wiki-skills-boundary.md, harness-cli.md]
 ---
 
@@ -43,6 +43,42 @@ Assembly: `ralph-runner.sh` → `cli.py assemble_prompt` → `prompt_assembly.py
 - **Iteration**: ralph.sh → session-state → assemble_prompt → claude --print → parse output → update state → loop
 - **Recovery**: tmux dies → ralph-resume.sh → read recovery-config → exponential backoff → relaunch
 - **Multi-phase**: ralph-phases.sh → manifest.json → copy phase PRD → run ralph.sh → archive → next phase
+
+## Shared Infrastructure
+
+### CST8 / Timezone Module
+
+Centralized at two levels:
+- `lib/tz.py` — Ralph runtime (imports available within `.ralph/lib/`)
+- `harness/_tz.py` — Harness package level (logger, context_monitor)
+
+Provides `CST8` (timezone), `now_iso()`, `now_dt()`. All modules must import from these instead of defining local timezone constants.
+
+### AtomicModel Base Class
+
+`AtomicModel(BaseModel)` in `schemas.py` — Pydantic v2 base with atomic file I/O:
+- `from_file(path)` / `to_file(path)` — read/write JSON with `.tmp` suffix atomic rename
+- `atomic_write_json(path, data)` — standalone utility for non-model data
+
+Inherited by: `SessionState`, `FailureSnapshot`, `RecoveryConfig`, `OverseerStatus`, `ConstraintsConfig` (YAML override).
+
+### State Operations
+
+`state.py` provides unified state management:
+- `skip_story()` — delegates to `state.skip_story` with PRD-only fallback
+- Variable naming: `now_dt()` calls assigned to `_dt` to avoid name clash with import
+
+### Recovery Hardening
+
+- `_fix_permissions()` — whitelist-based permission repair (replaces `chmod -R u+rw`)
+- `_discover_cache_dirs()`, `_discover_pkg_dirs()`, `_discover_dev_ports()` — dynamic resource discovery
+- Atomic writes via `atomic_write_json()` throughout
+
+### Overseer Enhancements
+
+- `prev_pending_count: int | None` with `is not None` sentinel (replaces magic number `999`)
+- `run_auto_heal()` — proactive cleanup: stale screenshots, orphan processes, memory
+- `clean_stale_screenshots()`, `kill_orphan_processes()`, `aggressive_memory_cleanup()`
 
 ## Agents
 

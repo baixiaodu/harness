@@ -17,19 +17,13 @@ import os
 import sys
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Generator
 
-
-CST8 = timezone(timedelta(hours=8))
+from harness._tz import CST8, now_iso
 
 _LOG_LEVELS = {"DEBUG": 10, "INFO": 20, "WARN": 30, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
-
-
-def _now() -> str:
-    """ISO-8601 timestamp with +08:00 offset."""
-    return datetime.now(CST8).strftime("%Y-%m-%dT%H:%M:%S+08:00")
 
 
 def _level_value(level: str) -> int:
@@ -128,7 +122,7 @@ class HarnessLogger:
         if not _should_log(level):
             return
         record: dict[str, Any] = {
-            "ts": _now(),
+            "ts": now_iso(),
             "level": level.upper(),
             "scope": scope,
             "event": event,

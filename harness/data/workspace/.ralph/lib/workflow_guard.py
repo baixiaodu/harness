@@ -7,13 +7,11 @@ callers can decide whether to raise, log, or halt.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 
 from lib import schemas
 from lib.state import load_state
-
-CST8 = timezone(timedelta(hours=8))
 
 
 # ---------------------------------------------------------------------------

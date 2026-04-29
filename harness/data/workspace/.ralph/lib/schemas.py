@@ -15,6 +15,39 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 # ---------------------------------------------------------------------------
+# Atomic I/O helpers
+# ---------------------------------------------------------------------------
+
+
+def atomic_write_json(path: Path, data: dict[str, Any] | str, *, indent: int = 2) -> None:
+    """Atomic JSON write: write to .tmp, then rename. Cleans up .tmp on failure."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    try:
+        text = data if isinstance(data, str) else json.dumps(data, indent=indent, ensure_ascii=False)
+        tmp.write_text(text + "\n", encoding="utf-8")
+        tmp.rename(path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+class AtomicModel(BaseModel):
+    """Base model with atomic file I/O for JSON state files."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    @classmethod
+    def from_file(cls, path: Path) -> "AtomicModel":
+        """Load and validate from a JSON file. Raises ValidationError on corruption."""
+        text = path.read_text(encoding="utf-8")
+        return cls.model_validate_json(text)
+
+    def to_file(self, path: Path) -> None:
+        """Atomic write: write to .tmp, then rename. Cleans up .tmp on failure."""
+        atomic_write_json(path, self.model_dump_json(indent=2, by_alias=True))
+
+
+# ---------------------------------------------------------------------------
 # Shared nested models
 # ---------------------------------------------------------------------------
 
@@ -225,10 +258,8 @@ class HandoffEntry(BaseModel):
     timestamp: datetime = Field(default=None)  # type: ignore[assignment]
 
 
-class SessionState(BaseModel):
+class SessionState(AtomicModel):
     """Central state file — session-state.json."""
-
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     version: Literal[1] = 1
     project: str = ""
@@ -245,31 +276,13 @@ class SessionState(BaseModel):
     current_agent: str = Field(validation_alias="currentAgent", serialization_alias="currentAgent", default="coding")
     handoff_history: list[HandoffEntry] = Field(validation_alias="handoffHistory", serialization_alias="handoffHistory", default_factory=list)
 
-    @classmethod
-    def from_file(cls, path: Path) -> "SessionState":
-        """Load and validate from a file path. Raises ValidationError on corruption."""
-        text = path.read_text(encoding="utf-8")
-        return cls.model_validate_json(text)
-
-    def to_file(self, path: Path) -> None:
-        """Atomic write: write to .tmp, then rename. Cleans up .tmp on failure."""
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        try:
-            tmp.write_text(self.model_dump_json(indent=2, by_alias=True) + "\n", encoding="utf-8")
-            tmp.rename(path)
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
-
 
 # ---------------------------------------------------------------------------
 # failure-snapshot.json
 # ---------------------------------------------------------------------------
 
 
-class FailureSnapshot(BaseModel):
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
-
+class FailureSnapshot(AtomicModel):
     version: Literal[1] = 1
     story_id: str = Field(validation_alias="storyId", serialization_alias="storyId", default="")
     story_title: str = Field(validation_alias="storyTitle", serialization_alias="storyTitle", default="")
@@ -297,20 +310,6 @@ class FailureSnapshot(BaseModel):
     skipped: bool = False
     diagnosis: DiagnosisEntry
 
-    @classmethod
-    def from_file(cls, path: Path) -> "FailureSnapshot":
-        text = path.read_text(encoding="utf-8")
-        return cls.model_validate_json(text)
-
-    def to_file(self, path: Path) -> None:
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        try:
-            tmp.write_text(self.model_dump_json(indent=2, by_alias=True) + "\n", encoding="utf-8")
-            tmp.rename(path)
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
-
 
 # ---------------------------------------------------------------------------
 # recovery-config.json
@@ -336,9 +335,7 @@ class ResumeBackoff(BaseModel):
     max_consecutive_resumes: int = Field(validation_alias="maxConsecutiveResumes", serialization_alias="maxConsecutiveResumes", default=5)
 
 
-class RecoveryConfig(BaseModel):
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
-
+class RecoveryConfig(AtomicModel):
     version: Literal[1] = 1
     project: str = ""
     story_timeout_overrides: dict[str, int] = Field(validation_alias="storyTimeoutOverrides", serialization_alias="storyTimeoutOverrides", default_factory=dict)
@@ -346,20 +343,7 @@ class RecoveryConfig(BaseModel):
     total_recovery_count: int = Field(validation_alias="totalRecoveryCount", serialization_alias="totalRecoveryCount", default=0)
     last_recovery: RecoveryRecord | None = Field(validation_alias="lastRecovery", serialization_alias="lastRecovery", default=None)
     resume_backoff: ResumeBackoff | None = Field(validation_alias="resumeBackoff", serialization_alias="resumeBackoff", default=None)
-
-    @classmethod
-    def from_file(cls, path: Path) -> "RecoveryConfig":
-        text = path.read_text(encoding="utf-8")
-        return cls.model_validate_json(text)
-
-    def to_file(self, path: Path) -> None:
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        try:
-            tmp.write_text(self.model_dump_json(indent=2, by_alias=True) + "\n", encoding="utf-8")
-            tmp.rename(path)
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
+    timeout_override_counts: dict[str, int] = Field(validation_alias="timeoutOverrideCounts", serialization_alias="timeoutOverrideCounts", default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -395,10 +379,8 @@ class AuditRule(BaseModel):
     target: Literal["tool", "output"] = "tool"
 
 
-class ConstraintsConfig(BaseModel):
-    """Root model for constraints.yaml."""
-
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+class ConstraintsConfig(AtomicModel):
+    """Root model for constraints.yaml — YAML format, overrides JSON I/O."""
 
     version: Literal[1] = 1
     constraints: list[ConstraintEntry] = Field(default_factory=list)
@@ -459,9 +441,7 @@ class ActionRecord(BaseModel):
     at: datetime = Field(default=None)  # type: ignore[assignment]
 
 
-class OverseerStatus(BaseModel):
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
-
+class OverseerStatus(AtomicModel):
     version: Literal[1] = 1
     project: str = ""
     started_at: datetime = Field(validation_alias="startedAt", serialization_alias="startedAt", default=None)  # type: ignore[assignment]
@@ -473,17 +453,3 @@ class OverseerStatus(BaseModel):
     last_check: datetime | None = Field(validation_alias="lastCheck", serialization_alias="lastCheck", default=None)
     memory_free_mb: int | None = Field(validation_alias="memoryFreeMB", serialization_alias="memoryFreeMB", default=None)
     tiny_output_count: int = Field(validation_alias="tinyOutputCount", serialization_alias="tinyOutputCount", default=0)
-
-    @classmethod
-    def from_file(cls, path: Path) -> "OverseerStatus":
-        text = path.read_text(encoding="utf-8")
-        return cls.model_validate_json(text)
-
-    def to_file(self, path: Path) -> None:
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        try:
-            tmp.write_text(self.model_dump_json(indent=2, by_alias=True) + "\n", encoding="utf-8")
-            tmp.rename(path)
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise

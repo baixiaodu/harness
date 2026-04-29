@@ -15,11 +15,35 @@ next action in the chain is tried automatically before giving up and skipping.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
 
 from . import schemas
+from .schemas import atomic_write_json
+
+_PERMISSION_SAFE_DIRS = ["src", "backend/src", "frontend/src", "config", "scripts", "dist", "build"]
+_PERMISSION_SAFE_GLOBS = ["*.json", "*.yaml", "*.yml", "*.env", "*.toml"]
+
+
+def _fix_permissions(project_dir: Path) -> None:
+    """Fix permissions on specific known problem directories only.
+
+    Whitelist approach: never touches .git/, node_modules/, or other
+    sensitive directories.
+    """
+    for subdir in _PERMISSION_SAFE_DIRS:
+        target = project_dir / subdir
+        if target.exists():
+            subprocess.run(
+                ["chmod", "-R", "u+rw", str(target)],
+                capture_output=True,
+            )
+    for pattern in _PERMISSION_SAFE_GLOBS:
+        for f in project_dir.glob(pattern):
+            subprocess.run(["chmod", "u+rw", str(f)], capture_output=True)
+
 
 RECOVERY_MAX_ATTEMPTS = 3
 TIMEOUT_CAP = 3600  # 1 hour
@@ -134,7 +158,7 @@ def _count_timeout_overrides(story_id: str, recovery_path: Path) -> int:
     if not recovery_path.exists():
         return 0
     config = schemas.RecoveryConfig.from_file(recovery_path)
-    return getattr(config, "_timeout_override_counts", {}).get(story_id, 0)
+    return config.timeout_override_counts.get(story_id, 0)
 
 
 def recover_timeout(story_id: str, current_timeout: int,
@@ -157,56 +181,105 @@ def recover_timeout(story_id: str, current_timeout: int,
     from .state import set_timeout_override
     set_timeout_override(recovery_path, story_id, new_timeout)
 
-    # Track override count
+    # Track override count (persisted as proper schema field)
     if recovery_path.exists():
         config = schemas.RecoveryConfig.from_file(recovery_path)
     else:
         config = schemas.RecoveryConfig(project=recovery_path.parent.name)
-    counts = getattr(config, "_timeout_override_counts", {})
-    if not isinstance(counts, dict):
-        counts = {}
-    counts[story_id] = counts.get(story_id, 0) + 1
-    config._timeout_override_counts = counts  # type: ignore[attr-defined]
+    config.timeout_override_counts[story_id] = config.timeout_override_counts.get(story_id, 0) + 1
     config.to_file(recovery_path)
 
     return ("increased_timeout", new_timeout)
 
 
+def _discover_cache_dirs(project_dir: Path) -> list[Path]:
+    """Dynamically discover cache/artifact directories under the project."""
+    cache_dir_names = {".cache", ".vite", ".turbo", ".next", ".expo", "dist", "build", ".output", "target"}
+    found: list[Path] = []
+    for subdir in project_dir.iterdir():
+        if not subdir.is_dir() or subdir.name.startswith("."):
+            continue
+        for d in subdir.iterdir():
+            if d.is_dir() and d.name in cache_dir_names:
+                found.append(d)
+    # Also check project root level
+    for d in project_dir.iterdir():
+        if d.is_dir() and d.name in cache_dir_names:
+            found.append(d)
+    return found
+
+
+def _discover_pkg_dirs(project_dir: Path) -> list[tuple[Path, str]]:
+    """Dynamically discover package directories and their package manager.
+
+    Returns list of (directory, manager) tuples where manager is
+    'npm', 'yarn', or 'pnpm'.
+    """
+    found: list[tuple[Path, str]] = []
+    for subdir in project_dir.iterdir():
+        if not subdir.is_dir():
+            continue
+        pkg_json = subdir / "package.json"
+        if not pkg_json.exists():
+            continue
+        # Detect package manager from lock files
+        if (subdir / "pnpm-lock.yaml").exists():
+            found.append((subdir, "pnpm"))
+        elif (subdir / "yarn.lock").exists():
+            found.append((subdir, "yarn"))
+        else:
+            found.append((subdir, "npm"))
+    # Check project root too
+    root_pkg = project_dir / "package.json"
+    if root_pkg.exists():
+        if (project_dir / "pnpm-lock.yaml").exists():
+            found.append((project_dir, "pnpm"))
+        elif (project_dir / "yarn.lock").exists():
+            found.append((project_dir, "yarn"))
+        else:
+            found.append((project_dir, "npm"))
+    return found
+
+
+def _discover_dev_ports() -> list[int]:
+    """Discover dev server ports from env or defaults.
+
+    Checks HARNESS_DEV_PORTS env var first (comma-separated),
+    then falls back to common defaults.
+    """
+    env_ports = os.environ.get("HARNESS_DEV_PORTS", "")
+    if env_ports:
+        try:
+            return [int(p.strip()) for p in env_ports.split(",") if p.strip()]
+        except ValueError:
+            pass
+    return [3000, 5173]
+
+
 def recover_oom_kill(project_dir: Path) -> str:
-    """Clear build caches."""
-    for p in [
-        project_dir / "backend" / ".cache",
-        project_dir / "backend" / "dist",
-        project_dir / "frontend" / ".vite",
-        project_dir / "frontend" / "dist",
-        project_dir / "frontend" / "node_modules" / ".cache",
-    ]:
+    """Clear build caches (dynamically discovered)."""
+    for p in _discover_cache_dirs(project_dir):
         if p.exists():
             shutil.rmtree(p, ignore_errors=True)
     return "clear_build_cache"
 
 
 def recover_missing_dep(project_dir: Path) -> str:
-    """Reinstall dependencies."""
-    for subdir in ["backend", "frontend"]:
-        pkg_json = project_dir / subdir / "package.json"
-        if pkg_json.exists():
-            subprocess.run(
-                ["npm", "install"], cwd=project_dir / subdir,
-                capture_output=True,
-            )
+    """Reinstall dependencies using auto-detected package manager."""
+    for pkg_dir, manager in _discover_pkg_dirs(project_dir):
+        cmd = {"npm": ["npm", "install"], "yarn": ["yarn", "install"], "pnpm": ["pnpm", "install"]}[manager]
+        subprocess.run(cmd, cwd=pkg_dir, capture_output=True)
     return "reinstall_deps"
 
 
 def recover_disk_full(project_dir: Path, ralph_dir: Path) -> str:
-    """Clean build artifacts and logs."""
-    for p in [
-        project_dir / "backend" / "dist",
-        project_dir / "frontend" / "dist",
-        project_dir / "screenshots",
-    ]:
+    """Clean build artifacts and logs (dynamically discovered)."""
+    for p in _discover_cache_dirs(project_dir):
         if p.exists():
             shutil.rmtree(p, ignore_errors=True)
+    screenshots = project_dir / "screenshots"
+    if screenshots.exists():
+        shutil.rmtree(screenshots, ignore_errors=True)
     # Clean old logs (> 1 day)
     import time
     now = time.time()
@@ -218,8 +291,8 @@ def recover_disk_full(project_dir: Path, ralph_dir: Path) -> str:
 
 
 def recover_port_in_use() -> str:
-    """Kill processes on common dev ports."""
-    for port in [3000, 5173]:
+    """Kill processes on dev server ports (from env or defaults)."""
+    for port in _discover_dev_ports():
         subprocess.run(
             ["sh", "-c", f"lsof -ti:{port} 2>/dev/null | xargs kill -9 2>/dev/null || true"],
             capture_output=True,
@@ -245,8 +318,7 @@ def check_max_attempts(attempt_number: int, max_attempts: int = RECOVERY_MAX_ATT
 def record_recovery(recovery_path: Path, story_id: str, action: str,
                     output: str, attempt: int) -> schemas.RecoveryConfig:
     """Record recovery action in recovery-config.json."""
-    from datetime import datetime, timedelta, timezone
-    CST8 = timezone(timedelta(hours=8))
+    from .tz import now_dt
 
     if recovery_path.exists():
         config = schemas.RecoveryConfig.from_file(recovery_path)
@@ -257,7 +329,7 @@ def record_recovery(recovery_path: Path, story_id: str, action: str,
         story_id=story_id,
         action=action,
         output=output,
-        timestamp=datetime.now(CST8),
+        timestamp=now_dt(),
         attempt_number=attempt,
     )
     config.total_recovery_count = (config.total_recovery_count or 0) + 1
@@ -268,53 +340,9 @@ def record_recovery(recovery_path: Path, story_id: str, action: str,
 def skip_story(story_id: str, state_path: Path,
                reason: str = "max_recovery_attempts_exceeded",
                prd_path: Path | None = None) -> schemas.SessionState:
-    """Mark story as skipped and set session status to needs_review.
-
-    Updates both session-state.json and (optionally) prd.json to maintain
-    consistency between the actual state and the declarative story list.
-    """
-    from . import state as st
-
-    # --- Sync prd.json first (declarative source of truth) ---
-    if prd_path and prd_path.exists():
-        try:
-            import fcntl
-            import json
-            import os
-
-            lock_path = prd_path.with_suffix(prd_path.suffix + ".lock")
-            lfd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
-            try:
-                fcntl.flock(lfd, fcntl.LOCK_EX)
-                prd = json.loads(prd_path.read_text(encoding="utf-8"))
-                for story in prd.get("userStories", []):
-                    if story.get("id") == story_id:
-                        story["skipped"] = True
-                        story["skipReason"] = reason
-                        story["passes"] = True
-                        break
-                tmp = prd_path.with_suffix(".tmp")
-                try:
-                    tmp.write_text(json.dumps(prd, indent=2), encoding="utf-8")
-                    tmp.rename(prd_path)
-                except Exception:
-                    tmp.unlink(missing_ok=True)
-                    raise
-            finally:
-                fcntl.flock(lfd, fcntl.LOCK_UN)
-                os.close(lfd)
-        except Exception:
-            pass  # Best-effort: prd sync failure should not block session update
-
-    # --- Sync session-state.json ---
-    state = st.load_state(state_path)
-    if story_id in state.pending_stories:
-        state.pending_stories = [s for s in state.pending_stories if s != story_id]
-    if story_id not in state.skipped_stories:
-        state.skipped_stories.append(story_id)
-    state.session.status = "needs_review"
-    st.save_state(state_path, state)
-    return state
+    """Mark story as skipped. Delegates to state.skip_story (unified impl)."""
+    from .state import skip_story as _skip_story
+    return _skip_story(story_id, state_path, reason, prd_path)
 
 
 def handle_failure(failure_path: Path, state_path: Path,
@@ -384,14 +412,11 @@ def handle_failure(failure_path: Path, state_path: Path,
 
     elif action == "kill_port_holder":
         recover_port_in_use()
-        output = "Killed processes on ports 3000/5173"
+        output = f"Killed processes on ports {','.join(str(p) for p in _discover_dev_ports())}"
 
     elif action == "fix_permissions":
-        subprocess.run(
-            ["chmod", "-R", "u+rw", str(project_dir)],
-            capture_output=True,
-        )
-        output = "Fixed file permissions"
+        _fix_permissions(project_dir)
+        output = "Fixed file permissions on project directories"
 
     elif action == "simplify_and_commit":
         recover_idle_loop(

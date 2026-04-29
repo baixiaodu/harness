@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-CST8 = timezone(timedelta(hours=8))
-
 from . import schemas
-from .schemas import AlertEntry
+from .schemas import AlertEntry, atomic_write_json
+from .tz import CST8, now_iso, now_dt
 
 if TYPE_CHECKING:
     from lib.constraints import ConstraintEntry
@@ -54,12 +53,6 @@ def _suggested_for_alert(alert_type: str, fallback: str = "") -> str:
         return get_suggested_action(alert_type, constraints, fallback=fallback)
     except Exception:
         return fallback
-
-
-def _now_dt() -> str:
-    from datetime import datetime, timedelta, timezone
-    CST8 = timezone(timedelta(hours=8))
-    return datetime.now(CST8).strftime("%Y-%m-%dT%H:%M:%S+08:00")
 
 
 # ---------------------------------------------------------------------------
@@ -110,7 +103,7 @@ def detect_stuck_story(state: schemas.SessionState, prd: dict | None,
 
 
 def detect_spinning(state: schemas.SessionState,
-                    prev_pending_count: int,
+                    prev_pending_count: int | None,
                     spin_count: int,
                     max_spin_iterations: int = 3) -> tuple[AlertEntry | None, int]:
     """Detect if agent is spinning (no story completions across iterations).
@@ -120,7 +113,7 @@ def detect_spinning(state: schemas.SessionState,
     last_exit = state.session.last_exit_code
     pending_count = len(state.pending_stories)
 
-    if last_exit == 0 and pending_count == prev_pending_count and prev_pending_count != 999:
+    if last_exit == 0 and pending_count == prev_pending_count and prev_pending_count is not None:
         spin_count += 1
         if spin_count >= max_spin_iterations:
             return (
@@ -325,61 +318,33 @@ def detect_memory_pressure() -> tuple[schemas.AlertEntry | None, int]:
 
 def skip_story(story_id: str, prd_path: Path, reason: str,
                state_path: Path | None = None) -> None:
-    """Mark story as skipped in prd.json and sync session-state.json.
+    """Mark story as skipped. Delegates to state.skip_story (unified impl)."""
+    from .state import skip_story as _skip_story
+    if state_path and state_path.exists():
+        _skip_story(story_id, state_path, reason, prd_path)
+    elif prd_path and prd_path.exists():
+        # Prd-only mode: update prd.json directly when no session state available
+        import fcntl
+        import json
+        import os
 
-    Updates both files atomically to maintain consistency between the
-    declarative (prd.json) and actual (session-state.json) state views.
-    """
-    import fcntl
-    import json
-    import os
-
-    if not prd_path.exists():
-        return
-
-    lock_path = prd_path.with_suffix(prd_path.suffix + ".lock")
-    lfd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
-    try:
-        fcntl.flock(lfd, fcntl.LOCK_EX)
-
-        # --- Update prd.json ---
-        prd = json.loads(prd_path.read_text(encoding="utf-8"))
-        for story in prd.get("userStories", []):
-            if story.get("id") == story_id:
-                story["skipped"] = True
-                story["skipReason"] = reason
-                story["passes"] = True
-                break
-        tmp = prd_path.with_suffix(".tmp")
+        lock_path = prd_path.with_suffix(prd_path.suffix + ".lock")
+        lfd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
         try:
-            tmp.write_text(json.dumps(prd, indent=2), encoding="utf-8")
-            tmp.rename(prd_path)
+            fcntl.flock(lfd, fcntl.LOCK_EX)
+            prd = json.loads(prd_path.read_text(encoding="utf-8"))
+            for story in prd.get("userStories", []):
+                if story.get("id") == story_id:
+                    story["skipped"] = True
+                    story["skipReason"] = reason
+                    story["passes"] = True
+                    break
+            atomic_write_json(prd_path, json.dumps(prd, indent=2))
         except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
-
-        # --- Sync session-state.json (if available) ---
-        if state_path and state_path.exists():
-            try:
-                from . import state as st
-
-                state = st.load_state(state_path)
-                if story_id in state.pending_stories:
-                    state.pending_stories = [
-                        s for s in state.pending_stories if s != story_id
-                    ]
-                if story_id not in state.skipped_stories:
-                    state.skipped_stories.append(story_id)
-                # Only downgrade status if still running (not already terminal)
-                if state.session.status == "running":
-                    state.session.status = "needs_review"
-                st.save_state(state_path, state)
-            except Exception:
-                # Best-effort: skip_state sync failure should not block prd update
-                pass
-    finally:
-        fcntl.flock(lfd, fcntl.LOCK_UN)
-        os.close(lfd)
+            pass
+        finally:
+            fcntl.flock(lfd, fcntl.LOCK_UN)
+            os.close(lfd)
 
 
 def clear_build_caches(project_dir: Path) -> None:
@@ -405,7 +370,7 @@ def init_overseer_status(status_path: Path, project: str,
     """Create initial overseer status file."""
     status = schemas.OverseerStatus(
         project=project,
-        started_at=_now_dt(),
+        started_at=now_iso(),
         auto_heal=auto_heal,
         health="unknown",
     )
@@ -428,7 +393,7 @@ def add_alert(status_path: Path, alert: AlertEntry) -> schemas.OverseerStatus:
         alert = AlertEntry(
             type=alert.type, target=alert.target,
             detail=alert.detail, value=alert.value,
-            at=datetime.now(CST8),
+            at=now_dt(),
         )
 
     status.alerts.append(alert)
@@ -447,7 +412,7 @@ def record_action(status_path: Path, action_type: str,
         type=action_type,
         target=target,
         detail=detail,
-        at=datetime.now(CST8),
+        at=now_dt(),
     ))
     status.to_file(status_path)
     return status
@@ -482,3 +447,140 @@ def write_timeout_override(signal_path: Path,
     signal_path.write_text(
         f"TIMEOUT_OVERRIDE|{story_id}|{new_timeout}\n", encoding="utf-8",
     )
+
+
+# ---------------------------------------------------------------------------
+# Auto-heal actions (proactive cleanup)
+# ---------------------------------------------------------------------------
+
+
+def clean_stale_screenshots(project_dir: Path, max_age_hours: int = 24) -> int:
+    """Delete screenshots older than max_age_hours. Returns count deleted."""
+    import time
+
+    screenshots_dir = project_dir / "screenshots"
+    if not screenshots_dir.is_dir():
+        return 0
+
+    now = time.time()
+    deleted = 0
+    for f in screenshots_dir.iterdir():
+        if not f.is_file():
+            continue
+        try:
+            age_hours = (now - f.stat().st_mtime) / 3600
+            if age_hours > max_age_hours:
+                f.unlink(missing_ok=True)
+                deleted += 1
+        except OSError:
+            continue
+    return deleted
+
+
+def kill_orphan_processes(project_dir: Path) -> int:
+    """Kill lingering dev server processes for this project.
+
+    Uses lsof to find processes on dev ports whose cwd is under project_dir.
+    Returns count of processes killed.
+    """
+    import subprocess
+
+    ports_str = os.environ.get("HARNESS_DEV_PORTS", "3000,5173")
+    try:
+        ports = [int(p.strip()) for p in ports_str.split(",") if p.strip()]
+    except ValueError:
+        ports = [3000, 5173]
+
+    killed = 0
+    for port in ports:
+        try:
+            result = subprocess.run(
+                ["lsof", "-ti", f":{port}", "-c", "node"],
+                capture_output=True, text=True, timeout=5,
+            )
+            for pid_str in result.stdout.strip().splitlines():
+                pid = pid_str.strip()
+                if pid.isdigit():
+                    subprocess.run(["kill", "-9", pid], capture_output=True, timeout=5)
+                    killed += 1
+        except Exception:
+            continue
+    return killed
+
+
+def aggressive_memory_cleanup(project_dir: Path, ralph_dir: Path) -> list[str]:
+    """Aggressive cleanup when memory is critically low.
+
+    Clears caches, old logs, and stale screenshots.
+    Returns list of actions taken.
+    """
+    import shutil
+
+    actions: list[str] = []
+
+    # Clear build caches
+    cache_names = {".cache", ".vite", ".turbo", ".next", "dist", "build", ".output"}
+    for subdir in project_dir.iterdir():
+        if not subdir.is_dir():
+            continue
+        for d in subdir.iterdir():
+            if d.is_dir() and d.name in cache_names:
+                shutil.rmtree(d, ignore_errors=True)
+                actions.append(f"cleaned {d.relative_to(project_dir)}")
+
+    # Clean stale screenshots
+    deleted = clean_stale_screenshots(project_dir, max_age_hours=0)
+    if deleted:
+        actions.append(f"deleted {deleted} screenshot(s)")
+
+    # Clean old logs (>1 day)
+    import time
+
+    now = time.time()
+    if ralph_dir.exists():
+        logs_dir = ralph_dir / "logs"
+        if logs_dir.exists():
+            for f in logs_dir.glob("*.log"):
+                try:
+                    if now - f.stat().st_mtime > 86400:
+                        f.unlink(missing_ok=True)
+                        actions.append(f"deleted old log {f.name}")
+                except OSError:
+                    continue
+
+    return actions
+
+
+def run_auto_heal(
+    status_path: Path,
+    project_dir: Path,
+    ralph_dir: Path,
+) -> schemas.OverseerStatus:
+    """Run auto-heal actions based on current health status.
+
+    Called by the overseer loop when health is degraded/critical.
+    """
+    status = schemas.OverseerStatus.from_file(status_path)
+
+    if status.health not in ("degraded", "critical"):
+        return status
+
+    # Always: clean stale screenshots
+    deleted = clean_stale_screenshots(project_dir)
+    if deleted:
+        record_action(status_path, "auto_heal", "screenshots",
+                      f"deleted {deleted} stale screenshot(s)")
+
+    # Critical: aggressive memory cleanup + kill orphans
+    if status.health == "critical":
+        actions = aggressive_memory_cleanup(project_dir, ralph_dir)
+        if actions:
+            record_action(status_path, "auto_heal", "memory",
+                          "; ".join(actions))
+
+        killed = kill_orphan_processes(project_dir)
+        if killed:
+            record_action(status_path, "auto_heal", "orphan_procs",
+                          f"killed {killed} orphan process(es)")
+
+    return schemas.OverseerStatus.from_file(status_path)

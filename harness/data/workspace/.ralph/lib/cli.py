@@ -61,6 +61,7 @@ CMD_MAP = {
     "overseer_init_status",
     "overseer_add_alert",
     "overseer_record_action",
+    "overseer_auto_heal",
     "resolve_templates_dir",
     "resolve_runtime_dir",
     "detect_project_dir",
@@ -109,6 +110,24 @@ CMD_MAP = {
     "git_has_changes",
 }
 
+# ---------------------------------------------------------------------------
+# Command registry (incremental migration from if-chain)
+# ---------------------------------------------------------------------------
+
+_HANDLERS: dict[str, object] = {}
+
+_COMPAT_ALIASES: dict[str, str] = {
+    "load_model": "load_state",
+}
+
+
+def register(name: str):
+    """Decorator to register a command handler in the dispatch table."""
+    def decorator(fn):
+        _HANDLERS[name] = fn
+        return fn
+    return decorator
+
 
 def _read_input(args: argparse.Namespace) -> dict:
     """Read input JSON from --input argument or stdin."""
@@ -155,76 +174,142 @@ def main() -> None:
         sys.exit(3)
 
 
-def _dispatch(command: str, path: Path | None, data: dict) -> object:
-    """Route command to the appropriate function."""
+# ---------------------------------------------------------------------------
+# Registered command handlers (incremental migration from if-chain)
+# ---------------------------------------------------------------------------
 
-    # State commands
-    if command == "load_state":
-        s = SessionState.from_file(path)
-        return json.loads(s.model_dump_json())
 
-    if command == "save_state":
-        s = SessionState.model_validate(data)
-        s.to_file(path)
-        return {"ok": True}
+@register("load_state")
+def _cmd_load_state(path: Path | None, data: dict) -> object:
+    s = SessionState.from_file(path)
+    return json.loads(s.model_dump_json())
 
-    if command == "init_state":
-        return json.loads(
-            st.init_state(
-                path,
-                data.get("project_name", ""),
-                data.get("project_dir", ""),
-                data.get("session_name", ""),
-                data.get("tool", "claude"),
-                data.get("max_iterations", 10),
-                Path(data["prd_path"]) if data.get("prd_path") else None,
-            ).model_dump_json()
-        )
 
-    if command == "update_iteration":
-        return json.loads(
-            st.update_iteration(
-                path,
-                data["iteration"],
-                data["exit_code"],
-                data["duration"],
-                data["story_id"],
-                data["story_title"],
-                data.get("pending_ids", []),
-                data.get("session_name", ""),
-                data.get("timeout", 900),
-            ).model_dump_json()
-        )
+@register("save_state")
+def _cmd_save_state(path: Path | None, data: dict) -> object:
+    s = SessionState.model_validate(data)
+    s.to_file(path)
+    return {"ok": True}
 
-    if command == "record_failure":
-        snap, state = st.record_failure(
-            path,  # failure_path
-            Path(data["state_path"]),
+
+@register("init_state")
+def _cmd_init_state(path: Path | None, data: dict) -> object:
+    return json.loads(
+        st.init_state(
+            path,
+            data.get("project_name", ""),
+            data.get("project_dir", ""),
+            data.get("session_name", ""),
+            data.get("tool", "claude"),
+            data.get("max_iterations", 10),
+            Path(data["prd_path"]) if data.get("prd_path") else None,
+        ).model_dump_json()
+    )
+
+
+@register("update_iteration")
+def _cmd_update_iteration(path: Path | None, data: dict) -> object:
+    return json.loads(
+        st.update_iteration(
+            path,
+            data["iteration"],
+            data["exit_code"],
+            data["duration"],
             data["story_id"],
-            data.get("story_title", ""),
-            data.get("iteration", 0),
-            data.get("exit_code", 0),
+            data["story_title"],
+            data.get("pending_ids", []),
+            data.get("session_name", ""),
             data.get("timeout", 900),
-            data.get("duration", 0),
-            data.get("last_output_lines", []),
-            data.get("last_progress_entry", "N/A"),
-            Path(data["progress_path"]) if data.get("progress_path") else None,
-            failure_type=data.get("failure_type") or None,
-        )
-        return {"snapshot": json.loads(snap.model_dump_json()), "state": json.loads(state.model_dump_json())}
+        ).model_dump_json()
+    )
 
-    if command == "record_story_complete":
-        return json.loads(
-            st.record_story_complete(
-                path, data.get("story_id", ""), data.get("exit_code", 0), data.get("duration", 0)
-            ).model_dump_json()
-        )
 
-    if command == "mark_session_status":
-        return json.loads(
-            st.mark_session_status(path, data.get("status", "stopped")).model_dump_json()
-        )
+@register("record_failure")
+def _cmd_record_failure(path: Path | None, data: dict) -> object:
+    snap, state = st.record_failure(
+        path,
+        Path(data["state_path"]),
+        data["story_id"],
+        data.get("story_title", ""),
+        data.get("iteration", 0),
+        data.get("exit_code", 0),
+        data.get("timeout", 900),
+        data.get("duration", 0),
+        data.get("last_output_lines", []),
+        data.get("last_progress_entry", "N/A"),
+        Path(data["progress_path"]) if data.get("progress_path") else None,
+        failure_type=data.get("failure_type") or None,
+    )
+    return {"snapshot": json.loads(snap.model_dump_json()), "state": json.loads(state.model_dump_json())}
 
+
+@register("record_story_complete")
+def _cmd_record_story_complete(path: Path | None, data: dict) -> object:
+    return json.loads(
+        st.record_story_complete(
+            path, data.get("story_id", ""), data.get("exit_code", 0), data.get("duration", 0)
+        ).model_dump_json()
+    )
+
+
+@register("mark_session_status")
+def _cmd_mark_session_status(path: Path | None, data: dict) -> object:
+    return json.loads(
+        st.mark_session_status(path, data.get("status", "stopped")).model_dump_json()
+    )
+
+
+@register("load_failure")
+def _cmd_load_failure(path: Path | None, data: dict) -> object:
+    return json.loads(FailureSnapshot.from_file(path).model_dump_json())
+
+
+@register("load_recovery_config")
+def _cmd_load_recovery_config(path: Path | None, data: dict) -> object:
+    return json.loads(RecoveryConfig.from_file(path).model_dump_json())
+
+
+@register("load_overseer_status")
+def _cmd_load_overseer_status(path: Path | None, data: dict) -> object:
+    return json.loads(OverseerStatus.from_file(path).model_dump_json())
+
+
+@register("get_timeout_override")
+def _cmd_get_timeout_override(path: Path | None, data: dict) -> object:
+    return st.get_timeout_override(path, data.get("story_id", ""))
+
+
+@register("set_timeout_override")
+def _cmd_set_timeout_override(path: Path | None, data: dict) -> object:
+    return json.loads(
+        st.set_timeout_override(path, data["story_id"], data["timeout"]).model_dump_json()
+    )
+
+
+@register("overseer_auto_heal")
+def _cmd_overseer_auto_heal(path: Path | None, data: dict) -> object:
+    from lib.overseer import run_auto_heal
+    project_dir = Path(data.get("project_dir", str(path.parent)))
+    ralph_dir = Path(data.get("ralph_dir", str(path.parent / ".ralph")))
+    return json.loads(run_auto_heal(path, project_dir, ralph_dir).model_dump_json())
+
+
+def _dispatch(command: str, path: Path | None, data: dict) -> object:
+    """Route command to the appropriate function.
+
+    Tries registered handlers first, then compat aliases, then if-chain fallback.
+    """
+
+    # Registry lookup (migrated commands)
+    if command in _HANDLERS:
+        return _HANDLERS[command](path, data)
+
+    # Compat aliases
+    aliased = _COMPAT_ALIASES.get(command)
+    if aliased and aliased in _HANDLERS:
+        return _HANDLERS[aliased](path, data)
+
+    # State commands (remaining — not yet migrated to registry)
     if command == "set_phase":
         return json.loads(
             st.set_phase(
@@ -257,24 +342,6 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
     if command == "restore_working_tree":
         ok = st.restore_working_tree(path, Path(data["project_dir"]))
         return {"restored": ok}
-
-    if command == "get_timeout_override":
-        return st.get_timeout_override(path, data.get("story_id", ""))
-
-    if command == "set_timeout_override":
-        return json.loads(
-            st.set_timeout_override(path, data["story_id"], data["timeout"]).model_dump_json()
-        )
-
-    # Load helpers
-    if command == "load_failure":
-        return json.loads(FailureSnapshot.from_file(path).model_dump_json())
-
-    if command == "load_recovery_config":
-        return json.loads(RecoveryConfig.from_file(path).model_dump_json())
-
-    if command == "load_overseer_status":
-        return json.loads(OverseerStatus.from_file(path).model_dump_json())
 
     # Recovery
     from lib.recovery import (
@@ -331,7 +398,7 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
         state = SessionState.from_file(path)
         alert, spin_count = detect_spinning(
             state,
-            data.get("prev_pending_count", 999),
+            data.get("prev_pending_count", None),
             data.get("spin_count", 0),
             data.get("max_spin_iterations", 3),
         )
@@ -611,17 +678,16 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
     if command == "log_event":
         import fcntl
         import os
-        from datetime import datetime, timedelta, timezone
+        from .tz import now_iso
 
-        CST8 = timezone(timedelta(hours=8))
         runtime_dir = Path(data.get("runtime_dir", os.environ.get("RALPH_RUNTIME_DIR", ".")))
         log_dir = runtime_dir / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
-        today = datetime.now(CST8).strftime("%Y-%m-%d")
+        today = now_iso()[:10]
         log_file = log_dir / f"harness-{today}.jsonl"
 
         record = {
-            "ts": datetime.now(CST8).strftime("%Y-%m-%dT%H:%M:%S+08:00"),
+            "ts": now_iso(),
             "level": data.get("level", "INFO").upper(),
             "scope": data.get("scope", "ralph"),
             "event": data.get("event", ""),

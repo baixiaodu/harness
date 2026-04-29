@@ -3,9 +3,9 @@ title: "Harness CLI Commands & Workspace"
 description: "harness CLI commands (init/new/sync/run) and workspace directory structure"
 type: concept
 tags: [harness, cli, init, new, workspace, structure]
-sources: []
+sources: [code-diff]
 created: 2026-04-28
-updated: 2026-04-28
+updated: 2026-04-29
 related: [ralph-engine.md]
 ---
 
@@ -39,6 +39,26 @@ Check workspace dependencies and configuration.
 ## Implement Skill Pipeline
 
 12-step pipeline: bootstrap → resolve project → auto-repair → ready-state → sync → guards → pick item → PRD → critic → launch → pre-flight wiki-lint → monitoring.
+
+## Command Registry Pattern
+
+`cli.py` uses `@register(cmd)` decorator for incremental migration from if-chain dispatch:
+
+```python
+_HANDLERS: dict[str, Callable] = {}
+_COMPAT_ALIASES: dict[str, str] = { ... }
+
+def register(name: str):
+    def decorator(fn):
+        _HANDLERS[name] = fn
+        return fn
+    return decorator
+
+@register("overseer_check")
+def _cmd_overseer_check(args): ...
+```
+
+12 commands migrated to handler pattern: `overseer_check`, `overseer_auto_heal`, `assemble_prompt`, `next_story`, `skip_story`, `mark_complete`, `update_progress`, `log_context`, `snapshot_failure`, `config`, `validate`, `list_commands`. Remaining commands still use if-chain fallback.
 
 ## See Also
 

@@ -16,14 +16,14 @@ import os
 import re
 import subprocess
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from harness._tz import CST8, now_dt, now_iso
 from harness.logger import get_logger
 
 
-CST8 = timezone(timedelta(hours=8))
 MEMORY_DIR = Path.home() / ".claude" / "memory"
 TODAY_PATH = MEMORY_DIR / "today.md"
 PROJECTS_PATH = MEMORY_DIR / "projects.md"
@@ -31,7 +31,7 @@ RALPH_STATE_DIR = MEMORY_DIR / "ralph-state"
 
 
 def _today() -> str:
-    return datetime.now(CST8).strftime("%Y-%m-%d")
+    return now_iso()[:10]
 
 
 def _parse_date(date_str: str) -> datetime | None:
@@ -47,7 +47,7 @@ def _parse_date(date_str: str) -> datetime | None:
 def _days_since(dt: datetime | None) -> int:
     if dt is None:
         return 999
-    now = datetime.now(CST8)
+    now = now_dt()
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=CST8)
     return (now - dt).days
@@ -280,7 +280,7 @@ def scan_ralph() -> dict[str, Any]:
         "total_sessions": 0,
     }
 
-    cutoff = datetime.now(CST8) - timedelta(days=7)
+    cutoff = now_dt() - timedelta(days=7)
 
     # Scan ralph-state/ for health/ready state
     if RALPH_STATE_DIR.exists():
@@ -453,7 +453,7 @@ def scan_all(workspace_root: Path | None = None) -> dict[str, Any]:
     health = compute_health(today, projects, wiki, ralph)
 
     result = {
-        "scanned_at": datetime.now(CST8).isoformat(),
+        "scanned_at": now_dt().isoformat(),
         "score": health["score"],
         "status": health["status"],
         "warnings": health["warnings"],
@@ -515,7 +515,7 @@ def write_alert_to_today(health: dict[str, Any]) -> None:
     if not TODAY_PATH.exists():
         return
 
-    now = datetime.now(CST8)
+    now = now_dt()
     lines = [
         "",
         f"### ALERT (~{now.strftime('%H:%M')}) [context-monitor] Score dropped to {health['score']}",

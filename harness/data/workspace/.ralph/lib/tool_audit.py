@@ -19,11 +19,11 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-CST8 = timezone(timedelta(hours=8))
+from .tz import CST8
 
 
 class ToolCall:

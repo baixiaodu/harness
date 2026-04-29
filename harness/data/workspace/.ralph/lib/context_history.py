@@ -14,17 +14,13 @@ from __future__ import annotations
 
 import json
 import subprocess
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from .tz import now_iso
 
 HISTORY_FILE = "diagnostics/context-history.jsonl"
 MAX_ENTRIES_DEFAULT = 3
-
-
-def _now_iso() -> str:
-    return datetime.now(CST8).strftime("%Y-%m-%dT%H:%M:%S+08:00")
 
 
 def _git_diff_summary(project_dir: Path) -> dict[str, Any]:
@@ -137,7 +133,7 @@ def append_context_entry(
         "story_title": story_title,
         "exit_code": exit_code,
         "duration_seconds": duration_seconds,
-        "timestamp": _now_iso(),
+        "timestamp": now_iso(),
         "git_diff": _git_diff_summary(project_dir),
         "key_decisions": _extract_key_decisions(output),
     }
@@ -196,6 +192,3 @@ def build_context_injection(runtime_dir: Path, max_entries: int = MAX_ENTRIES_DE
         parts.append("")
 
     return "\n".join(parts)
-
-
-CST8 = timezone(timedelta(hours=8))
