@@ -91,16 +91,17 @@ for i in $(seq 1 "$(jq '.totalPhases' "$MANIFEST_FILE")"); do
   PLAN=$(jq -r ".phases[$((i-1))].planFile" "$MANIFEST_FILE")
   [ -f "projects/.ralph/phases/$PLAN" ] || { echo "FATAL: missing $PLAN"; exit 1; }
 done
-# Convert manifest → prd.json (Python path uses workspace .ralph/lib, not project copy)
+# Convert manifest → prd.json — ONLY Phase 1 (subsequent phases handled by ralph-phases.sh)
 python3 -c "
 import sys, json; sys.path.insert(0, '.ralph/lib')
 from project import convert_plan_to_prd; from pathlib import Path
 manifest = json.loads(Path('$MANIFEST_FILE').read_text())
-plan_text = ''.join(Path('projects/.ralph/phases') / p['planFile'] for p in manifest['phases'])
+phase1_plan = manifest['phases'][0]['planFile']
+plan_text = (Path('projects/.ralph/phases') / phase1_plan).read_text()
 prd = convert_plan_to_prd(plan_text)
 Path('$PRD_FILE').parent.mkdir(parents=True, exist_ok=True)
 Path('$PRD_FILE').write_text(json.dumps(prd, indent=2, ensure_ascii=False))
-print(f'Converted {len(prd[\"userStories\"])} stories')
+print(f'Converted Phase 1 ({phase1_plan}): {len(prd[\"userStories\"])} stories')
 " || { echo "FATAL: conversion failed"; exit 1; }
 ```
 Do NOT create task card — already approved.
