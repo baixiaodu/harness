@@ -77,7 +77,8 @@ Input → Clear ─────────────────────�
 |------|------|-----------|
 | **0: Project Detection** | FIRST: Check if running inside an existing project directory. If cwd has `.git/` and is under `projects/`, use that project name as `$PROJECT_NAME`. If no existing project, derive name from requirement (kebab-case) or ask user. | — |
 | **1: Classification** | Phase 0 gate. Memo → classify, else raw input. Types: Feature/Bug/Refactor/Perf/Docs/Infra. "fix+refactor" → Bug. Default Feature. | — |
-| **2: Context Discovery** | Detect tech stack via package.json, tsconfig, existing source patterns | — |
+| **1.5: Wiki Context** | If `wiki/pages/` exists and has pages for $PROJECT_NAME: run `/wiki-query "$PROJECT_NAME architecture tech-stack data-model"` → use wiki findings as **primary** project context. If wiki covers tech stack and architecture, skip mechanical file detection. If no wiki pages: fall through to Step 2. | — |
+| **2: Context Discovery** | If wiki context available (Step 1.5), use it directly. **Fallback**: detect tech stack via package.json, tsconfig, existing source patterns. | — |
 | **3: Decomposition** | Break into `US-NNN` tasks. 1 endpoint/entity/screen = 1 task. **"and" in description → split.** Scaffold → separate tasks: project setup, toolchain, DB, migration, lint. | `output-format.md` |
 | **4: Dependency** | Directed graph. Rules: DB schema → hard dep for API; API contracts → hard for frontend; UI parallel if no shared state; E2E depends on all integration points. | — |
 | **5: Routing** | ≤5 tasks → 2 phases; 6-10 → 3; 11-15 → 4-5; >15 → split feature. Templates: feature/bug/refactor/perf/docs/infra. | `phase-templates.md` |
