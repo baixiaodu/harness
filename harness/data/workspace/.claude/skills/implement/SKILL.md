@@ -22,7 +22,7 @@ Detect input source and execute a full Ralph implementation loop in a tmux sessi
 ```mermaid
 flowchart TD
     A["Step 0: Bootstrap + PROJECT_NAME + Ready-State"] --> B
-    B["Step 1: Sync .ralph/"] --> C
+    B["Step 1: Verify .ralph/"] --> C
     C["Step 2-3: Guards<br>tmux? unmerged?"] -->|SKIP| S1["HEARTBEAT_OK"]
     C -->|PASS| D["Step 4: Detect Source"]
     D -->|manifest.json| MANI["Adapter A: Manifest"]
@@ -47,7 +47,7 @@ flowchart TD
 | Step | What | Fail |
 |------|------|------|
 | 0 | Bootstrap + PROJECT_NAME + auto-repair + ready-state | Abort |
-| 1 | Sync `.ralph/` from workspace to project | Abort |
+| 1 | Verify workspace `.ralph/` integrity | Abort |
 | 2-3 | Guards: tmux alive? unmerged branches? | SKIP / merge-completed |
 | 4 | Detect manifest (multi) vs ROADMAP (single) | — |
 | **4.5** | **Interactive requirements questionnaire (AskUserQuestion)** | **—** |
@@ -64,7 +64,7 @@ flowchart TD
 ## Step 0–3: Shared Pipeline (always runs)
 
 - **0**: Bootstrap, resolve `$PROJECT_NAME`, auto-repair, ready-state
-- **1**: Sync `.ralph/` scripts from workspace
+- **1**: Verify workspace `.ralph/` scripts exist and are executable
 - **2**: tmux session alive and fresh? → SKIP
 - **3**: unmerged `feat/*` branches? → `/merge-completed`
 
@@ -83,20 +83,22 @@ MODE="single"; [ -f "$MANIFEST_FILE" ] && MODE="multi"
 ```bash
 MANIFEST_FILE="projects/.ralph/phases/manifest.json"
 PROJECT_DIR="projects/$PROJECT_NAME"
-PRD_FILE="$PROJECT_DIR/.ralph/prd.json"
+RALPH_RUNTIME_DIR=".ralph/projects/${PROJECT_NAME}"
+PRD_FILE="$RALPH_RUNTIME_DIR/state/prd.json"
 
 # Validate phase plan files
 for i in $(seq 1 "$(jq '.totalPhases' "$MANIFEST_FILE")"); do
   PLAN=$(jq -r ".phases[$((i-1))].planFile" "$MANIFEST_FILE")
   [ -f "projects/.ralph/phases/$PLAN" ] || { echo "FATAL: missing $PLAN"; exit 1; }
 done
-# Convert manifest → prd.json
+# Convert manifest → prd.json (Python path uses workspace .ralph/lib, not project copy)
 python3 -c "
-import sys, json; sys.path.insert(0, '$PROJECT_DIR/.ralph/lib')
+import sys, json; sys.path.insert(0, '.ralph/lib')
 from project import convert_plan_to_prd; from pathlib import Path
 manifest = json.loads(Path('$MANIFEST_FILE').read_text())
 plan_text = ''.join(Path('projects/.ralph/phases') / p['planFile'] for p in manifest['phases'])
 prd = convert_plan_to_prd(plan_text)
+Path('$PRD_FILE').parent.mkdir(parents=True, exist_ok=True)
 Path('$PRD_FILE').write_text(json.dumps(prd, indent=2, ensure_ascii=False))
 print(f'Converted {len(prd[\"userStories\"])} stories')
 " || { echo "FATAL: conversion failed"; exit 1; }
@@ -131,14 +133,15 @@ Present an interactive questionnaire using `AskUserQuestion` to confirm and refi
 ## Step 5: Validate prd.json
 
 ```bash
-jq empty "projects/$PROJECT_NAME/.ralph/prd.json" || exit 1
-[ "$(jq '.userStories|length' "projects/$PROJECT_NAME/.ralph/prd.json")" -gt 0 ] || exit 1
+PRD_FILE=".ralph/projects/${PROJECT_NAME}/state/prd.json"
+jq empty "$PRD_FILE" || exit 1
+[ "$(jq '.userStories|length' "$PRD_FILE")" -gt 0 ] || exit 1
 ```
 
 ## Step 6: Inject US-FINAL (Idempotent)
 
 ```bash
-PRD="projects/$PROJECT_NAME/.ralph/prd.json"
+PRD=".ralph/projects/${PROJECT_NAME}/state/prd.json"
 HAS_FINAL=$(jq '[.userStories[].id] | contains(["US-FINAL"])' "$PRD")
 if [ "$HAS_FINAL" = "true" ]; then
   echo "US-FINAL already present — skip"
@@ -162,7 +165,7 @@ Run critic (max 2 rounds). Blocking FAIL → FATAL.
 - **10**: Launch Ralph in tmux. Iterations: multi=20, single=10-20 based on story count
 - **11**: Memory Protocol → report → HEARTBEAT_OK
 
-Launch: `tmux new-session -d -s "ralph-${PROJECT_NAME}" -c "projects/$PROJECT_NAME" "mkdir -p .ralph/projects/$PROJECT_NAME/logs && export RALPH_RUNTIME_DIR=<abs-path>/.ralph/projects/$PROJECT_NAME; .ralph/ralph.sh --manifest <abs-manifest-path> $MAX_ITER 2>&1 | tee .ralph/projects/$PROJECT_NAME/logs/ralph-\$(date +%Y%m%d-%H%M).log"`
+Launch: `tmux new-session -d -s "ralph-${PROJECT_NAME}" -c "projects/$PROJECT_NAME" "export RALPH_RUNTIME_DIR=<abs-path>/.ralph/projects/$PROJECT_NAME; <abs-path>/.ralph/ralph.sh --manifest <abs-manifest-path> $MAX_ITER 2>&1 | tee <abs-path>/.ralph/projects/$PROJECT_NAME/logs/ralph-\$(date +%Y%m%d-%H%M).log"`
 
 → **Full details**: `steps/07-launch.md`
 
@@ -181,7 +184,7 @@ Launch: `tmux new-session -d -s "ralph-${PROJECT_NAME}" -c "projects/$PROJECT_NA
 |----------|------|
 | Manifest | `projects/.ralph/phases/manifest.json` |
 | Ralph (source) | `.ralph/ralph.sh` |
-| Ralph (project) | `projects/$PROJECT_NAME/.ralph/ralph.sh` |
-| Archives | `projects/$PROJECT_NAME/.ralph/archives/` |
+| Runtime state | `.ralph/projects/$PROJECT_NAME/state/` |
+| Archives | `.ralph/projects/$PROJECT_NAME/archives/` |
 | Health | `~/.claude/memory/ralph-state/health-report.json` |
 | Daily logs | `projects/$PROJECT_NAME/memory/YYYY-MM-DD.md` |

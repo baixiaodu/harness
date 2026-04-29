@@ -1,6 +1,6 @@
-# Step 1: Sync Ralph Scripts to Project
+# Step 1: Verify Workspace .ralph/ Integrity
 
-Copy workspace root `.ralph/` templates to `projects/$PROJECT_NAME/.ralph/` so Ralph runs with the latest scripts.
+Ralph scripts run from the workspace `.ralph/` directory (not copied into the project). Verify all required files exist and are executable.
 
 First, sync workspace `.ralph/` from the built-in template (ensures latest scripts):
 
@@ -8,62 +8,53 @@ First, sync workspace `.ralph/` from the built-in template (ensures latest scrip
 # Auto-sync workspace .ralph/ from built-in template if available
 if command -v harness &>/dev/null; then
   echo "[implement] Running harness sync $PROJECT_NAME..."
-  harness sync "$PROJECT_NAME" 2>&1 || echo "[implement] WARNING: harness sync failed, falling back to direct copy"
+  harness sync "$PROJECT_NAME" 2>&1 || echo "[implement] WARNING: harness sync failed, continuing with existing files"
 fi
 ```
 
-Then perform the direct file sync as a fallback:
+Then verify workspace `.ralph/` has all required files:
 
 ```bash
 RALPH_SRC="$(pwd)/.ralph"
-RALPH_DST="$(pwd)/projects/$PROJECT_NAME/.ralph"
-mkdir -p "$RALPH_DST"
 
-# Sync core script files
-CORE_FILES="ralph.sh ralph-phases.sh ralph-state.sh ralph-runner.sh ralph-loop-handlers.sh ralph-watchdog.sh ralph-recovery.sh ralph-overseer.sh ralph-resume.sh wiki-lint.sh CLAUDE.md AGENTS.md prompt.md"
+# Verify core script files exist and are executable
+CORE_FILES="ralph.sh ralph-phases.sh ralph-state.sh ralph-runner.sh ralph-loop-handlers.sh ralph-watchdog.sh ralph-recovery.sh ralph-overseer.sh ralph-resume.sh wiki-lint.sh"
 for f in $CORE_FILES; do
-  [ -f "$RALPH_SRC/$f" ] && cp "$RALPH_SRC/$f" "$RALPH_DST/$f" && echo "[implement] Synced .ralph/$f"
+  [ -f "$RALPH_SRC/$f" ] || { echo "FATAL: workspace .ralph/$f missing"; exit 1; }
+  [ -x "$RALPH_SRC/$f" ] || { echo "FATAL: workspace .ralph/$f not executable"; exit 1; }
 done
 
-# Sync lib/ directory (CRITICAL — contains resolve.sh, cli.py, state.py, etc.)
-if [ -d "$RALPH_SRC/lib" ]; then
-  # Safely remove old lib: unlink if symlink (don't follow it), rm -rf if real dir
-  if [ -L "$RALPH_DST/lib" ]; then
-    rm "$RALPH_DST/lib"
-  elif [ -d "$RALPH_DST/lib" ]; then
-    rm -rf "$RALPH_DST/lib"
-  fi
-  cp -r "$RALPH_SRC/lib" "$RALPH_DST/lib"
-  echo "[implement] Synced .ralph/lib/ (critical runtime files)"
-fi
+# Verify lib/ directory exists (contains cli.py, state.py, etc.)
+[ -d "$RALPH_SRC/lib" ] || { echo "FATAL: workspace .ralph/lib/ missing"; exit 1; }
+[ -f "$RALPH_SRC/lib/cli.py" ] || { echo "FATAL: workspace .ralph/lib/cli.py missing"; exit 1; }
 
-# Make all shell scripts executable
-chmod +x "$RALPH_DST/ralph.sh" "$RALPH_DST/ralph-phases.sh" \
-  "$RALPH_DST/ralph-state.sh" "$RALPH_DST/ralph-runner.sh" "$RALPH_DST/ralph-loop-handlers.sh" \
-  "$RALPH_DST/ralph-watchdog.sh" "$RALPH_DST/ralph-recovery.sh" "$RALPH_DST/ralph-overseer.sh" \
-  "$RALPH_DST/ralph-resume.sh" "$RALPH_DST/wiki-lint.sh" \
-  "$RALPH_DST/lib/resolve.sh" 2>/dev/null
-```
-
-**Verify executability after sync — FATAL if any core script is not executable:**
-
-```bash
-for f in ralph.sh ralph-phases.sh ralph-state.sh ralph-runner.sh ralph-loop-handlers.sh ralph-watchdog.sh ralph-recovery.sh ralph-overseer.sh ralph-resume.sh wiki-lint.sh; do
-  [ -x "$RALPH_DST/$f" ] || { echo "FATAL: $f not executable after sync"; exit 1; }
+# Verify content files exist
+for f in CLAUDE.md prompt.md; do
+  [ -f "$RALPH_SRC/$f" ] || { echo "FATAL: workspace .ralph/$f missing"; exit 1; }
 done
+
+echo "[implement] Workspace .ralph/ verified — all core files present and executable"
 ```
 
-**Shared phases directory (symlink):**
+**Shared phases directory:**
 
 ```bash
 mkdir -p "$(pwd)/projects/.ralph/phases"
-if [ ! -L "$RALPH_DST/phases" ] && [ ! -d "$RALPH_DST/phases" ]; then
-  ln -s "$(pwd)/projects/.ralph/phases" "$RALPH_DST/phases"
-  echo "[implement] Linked .ralph/phases → projects/.ralph/phases"
+echo "[implement] Shared phases directory ready: projects/.ralph/phases/"
+```
+
+**Clean up any stale project-level .ralph/ (legacy migration):**
+
+```bash
+RALPH_DST="$(pwd)/projects/$PROJECT_NAME/.ralph"
+if [ -d "$RALPH_DST" ]; then
+  echo "[implement] Removing stale project-level .ralph/ (scripts now run from workspace .ralph/)"
+  rm -rf "$RALPH_DST"
 fi
 ```
 
 **Key rules**:
-- Workspace root `.ralph/` is the source of truth — always sync before launch
+- Workspace root `.ralph/` is the source of truth — Ralph scripts run from here directly
 - `phases/` is shared across all projects at `projects/.ralph/phases/`
-- Sync failure is FATAL — do not proceed with unexecutable scripts
+- Do NOT copy `.ralph/` into project directories — it creates copy-then-delete churn
+- Missing files or non-executable scripts are FATAL — do not proceed

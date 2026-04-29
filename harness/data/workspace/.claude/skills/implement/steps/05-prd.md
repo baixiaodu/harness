@@ -5,12 +5,12 @@
 **6a. Archive previous run** (if prd.json + progress.txt both exist and non-empty):
 
 ```bash
-PRD_FILE="projects/$PROJECT_NAME/.ralph/state/prd.json"
-PROGRESS_FILE="projects/$PROJECT_NAME/.ralph/state/progress.txt"
+PRD_FILE=".ralph/projects/$PROJECT_NAME/state/prd.json"
+PROGRESS_FILE=".ralph/projects/$PROJECT_NAME/state/progress.txt"
 
 if [ -f "$PRD_FILE" ] && [ -s "$PRD_FILE" ] && [ -f "$PROGRESS_FILE" ] && [ -s "$PROGRESS_FILE" ]; then
   PREV_BRANCH=$(jq -r '.branchName // "unknown"' "$PRD_FILE")
-  ARCHIVE_DIR="projects/$PROJECT_NAME/.ralph/archives/$(date +%Y-%m-%d)/${PREV_BRANCH}"
+  ARCHIVE_DIR=".ralph/projects/$PROJECT_NAME/archives/$(date +%Y-%m-%d)/${PREV_BRANCH}"
   mkdir -p "$ARCHIVE_DIR"
   mv "$PRD_FILE" "$ARCHIVE_DIR/"
   mv "$PROGRESS_FILE" "$ARCHIVE_DIR/"
@@ -20,7 +20,7 @@ fi
 
 **5b.** Run `/prd` skill with full context. If Step 4.5 questionnaire was completed, include the requirements summary as structured input. Save to `projects/$PROJECT_NAME/prd-<slug>.md`.
 
-**5c.** Run `/ralph` skill with PRD content → produces `projects/$PROJECT_NAME/.ralph/state/prd.json`.
+**5c.** Run `/ralph` skill with PRD content → produces `.ralph/projects/$PROJECT_NAME/state/prd.json`.
 
 **5d. Validate:**
 
@@ -51,7 +51,7 @@ TASK_ID_PADDED=$(printf '%03d' $TASK_ID)
   "id": "US-FINAL",
   "title": "Archive Ralph run, create feature branch, and verify local CI green",
   "acceptanceCriteria": [
-    "Archive prd.json + progress.txt to projects/.ralph/archives/YYYY-MM-DD/<feature>/",
+    "Archive prd.json + progress.txt to .ralph/projects/$PROJECT_NAME/archives/YYYY-MM-DD/<feature>/",
     "Create feat/<TASK_ID_PADDED>-<shortdesc> from agent/$PROJECT_NAME",
     "Create MERGE_REQUEST.md with Closes task reference and Roadmap Context",
     "Run $WORKSPACE_ROOT/.claude/skills/ci-status/ci-local.sh — must exit 0",

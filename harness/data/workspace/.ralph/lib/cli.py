@@ -204,6 +204,8 @@ def _cmd_save_state(path: Path | None, data: dict) -> object:
 
 @register("init_state")
 def _cmd_init_state(path: Path | None, data: dict) -> object:
+    phase_num = data.get("phase_num")
+    total_phases = data.get("total_phases")
     return json.loads(
         st.init_state(
             path,
@@ -213,6 +215,9 @@ def _cmd_init_state(path: Path | None, data: dict) -> object:
             data.get("tool", "claude"),
             data.get("max_iterations", 10),
             Path(data["prd_path"]) if data.get("prd_path") else None,
+            phase_num=int(phase_num) if phase_num is not None else None,
+            total_phases=int(total_phases) if total_phases is not None else None,
+            phase_title=data.get("phase_title", ""),
         ).model_dump_json()
     )
 

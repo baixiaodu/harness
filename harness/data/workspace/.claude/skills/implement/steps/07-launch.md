@@ -2,13 +2,14 @@
 
 ## Step 9: Verify CLAUDE.md Rules
 
-Verify `projects/$PROJECT_NAME/.ralph/CLAUDE.md` contains required `##` headings.
+Verify workspace `.ralph/CLAUDE.md` contains required `##` headings.
+(CLAUDE.md lives in workspace `.ralph/`, not in the project directory.)
 
 **Use a bash array** — a space-separated string would word-split phrases like
 `Browser QA Procedure` into three useless tokens.
 
 ```bash
-CLAUDE_MD="projects/$PROJECT_NAME/.ralph/CLAUDE.md"
+CLAUDE_MD=".ralph/CLAUDE.md"
 REQUIRED_SECTIONS=(
   "Design Reference Workflow"
   "Browser QA Procedure"
@@ -31,8 +32,8 @@ if [ ${#MISSING[@]} -gt 0 ]; then
 fi
 ```
 
-Do NOT append content — only verify. Missing sections mean Step 1 sync was incomplete
-or the workspace template (`.ralph/CLAUDE.md`) is out of sync with this required list.
+Do NOT append content — only verify. Missing sections mean the workspace template
+(`.ralph/CLAUDE.md`) is out of sync with this required list.
 If a second sync still fails, log `FATAL: CLAUDE.md template missing sections` and
 stop — do not launch Ralph against an incomplete rule set.
 
@@ -98,10 +99,16 @@ fi
 RALPH_RUNTIME_DIR="$(pwd)/.ralph/projects/${PROJECT_NAME}"
 mkdir -p "$RALPH_RUNTIME_DIR/state" "$RALPH_RUNTIME_DIR/diagnostics" "$RALPH_RUNTIME_DIR/logs"
 
+# Use workspace .ralph/ absolute path — do NOT copy scripts into project dir.
+# This eliminates the copy-then-delete churn where Step 1 copies .ralph/ to
+# the project and ralph-runner.sh immediately deletes it as "legacy cleanup".
+RALPH_SCRIPT="$(pwd)/.ralph/ralph.sh"
+[ -x "$RALPH_SCRIPT" ] || { echo "FATAL: $RALPH_SCRIPT not found or not executable"; exit 1; }
+
 # Preserve PATH to ensure claude/harness commands are found in tmux
-RALPH_CMD="export PROJECT_DIR=\$(pwd); export PATH=\"${PATH}\"; export RALPH_RUNTIME_DIR=\"${RALPH_RUNTIME_DIR}\"; .ralph/ralph.sh --tool claude"
+RALPH_CMD="export PROJECT_DIR=\$(pwd); export PATH=\"${PATH}\"; export RALPH_RUNTIME_DIR=\"${RALPH_RUNTIME_DIR}\"; \"$RALPH_SCRIPT\" --tool claude"
 [ -n "$ABS_MANIFEST" ] && RALPH_CMD="$RALPH_CMD --manifest $ABS_MANIFEST"
-RALPH_CMD="$RALPH_CMD $MAX_ITER 2>&1 | tee .ralph/projects/${PROJECT_NAME}/logs/ralph-\$(date +%Y%m%d-%H%M).log"
+RALPH_CMD="$RALPH_CMD $MAX_ITER 2>&1 | tee \"$RALPH_RUNTIME_DIR/logs/ralph-\$(date +%Y%m%d-%H%M).log\""
 
 if [ -d /home/sandbox ]; then
   tmux new-session -d -s "$SESSION_NAME" -c "$PROJECT_DIR" \
@@ -114,7 +121,7 @@ fi
 sleep 2
 tmux has-session -t "$SESSION_NAME" 2>/dev/null || {
   echo "WARN: tmux session exited immediately — falling back to foreground run"
-  cd "$PROJECT_DIR" && RALPH_RUNTIME_DIR="$RALPH_RUNTIME_DIR" .ralph/ralph.sh --tool claude $([ "$MODE" = "multi" ] && echo "--manifest $ABS_MANIFEST") $MAX_ITER
+  cd "$PROJECT_DIR" && RALPH_RUNTIME_DIR="$RALPH_RUNTIME_DIR" "$RALPH_SCRIPT" --tool claude $([ "$MODE" = "multi" ] && echo "--manifest $ABS_MANIFEST") $MAX_ITER
   exit $?
 }
 echo "[implement] OP: Launched Ralph in tmux '$SESSION_NAME' for task #${TASK_ID} \"${ITEM_TITLE}\""

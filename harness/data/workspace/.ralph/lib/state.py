@@ -144,7 +144,8 @@ def init_state(
             title=phase_title,
         )
 
-    state.to_file(path)
+    with _state_lock(path, exclusive=True):
+        state.to_file(path)
     return state
 
 

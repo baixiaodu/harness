@@ -38,22 +38,6 @@ run_tool_iteration() {
   # Runtime state (prd.json, progress.txt, session-state.json) lives in
   # RALPH_RUNTIME_DIR/state/ (workspace/.ralph/projects/<name>/state/).  Create symlinks
   # in PROJECT_DIR so Claude can access them with relative paths.
-  # Remove any project-level .ralph/ directory first (legacy migration).
-  if [ -d "$PROJECT_DIR/.ralph" ]; then
-    # Only remove if it contains copied templates (not user code)
-    # Keep the directory if it has ONLY runtime state files
-    _has_template_files=false
-    for _f in lib ralph.sh ralph-state.sh ralph-phases.sh ralph-runner.sh \
-              ralph-loop-handlers.sh ralph-overseer.sh ralph-resume.sh \
-              ralph-watchdog.sh ralph-recovery.sh wiki-lint.sh AGENTS.md \
-              CLAUDE.md prompt.md constraints.yaml; do
-      [ -e "$PROJECT_DIR/.ralph/$_f" ] && { _has_template_files=true; break; }
-    done
-    if [[ "$_has_template_files" == "true" ]]; then
-      echo "  [ralph] Removing stale project-level .ralph/ (templates should be in workspace .ralph/)"
-      rm -rf "$PROJECT_DIR/.ralph"
-    fi
-  fi
   # Create/update symlinks for runtime state files
   for _rt_file in prd.json progress.txt session-state.json; do
     if [ -f "$RALPH_RUNTIME_DIR/state/$_rt_file" ]; then
