@@ -28,9 +28,11 @@ flowchart TD
     D -->|manifest.json| MANI["Adapter A: Manifest"]
     D -->|no manifest| ROAD["Adapter B: Roadmap"]
     MANI --> MANI2["Validate → convert to prd.json"]
-    ROAD --> ROAD2["Pick item → /prd → /ralph → prd.json"]
+    ROAD --> ROAD2["Pick item"]
+    ROAD2 --> Q["Step 4.5: Interactive Questionnaire"]
+    Q --> PRD["/prd → /ralph → prd.json"]
     MANI2 --> E["Step 5: Validate prd.json"]
-    ROAD2 --> E
+    PRD --> E
     E -->|FAIL| ERR1["FATAL"]
     E -->|OK| F["Step 6: Inject US-FINAL"]
     F --> G["Step 7: Critic Review"]
@@ -48,6 +50,7 @@ flowchart TD
 | 1 | Sync `.ralph/` from workspace to project | Abort |
 | 2-3 | Guards: tmux alive? unmerged branches? | SKIP / merge-completed |
 | 4 | Detect manifest (multi) vs ROADMAP (single) | — |
+| **4.5** | **Interactive requirements questionnaire (AskUserQuestion)** | **—** |
 | 5 | Validate prd.json has stories | FATAL |
 | 6 | Inject US-FINAL (idempotent) | — |
 | 7 | Critic (max 2 rounds) | FATAL |
@@ -56,7 +59,7 @@ flowchart TD
 | 10 | Launch Ralph tmux | FATAL |
 | 11 | Memory Protocol → HEARTBEAT_OK | — |
 
-→ **Step details:** `steps/00-bootstrap.md` (0), `steps/01-sync.md` (1), `steps/02-guards.md` (2-3), `steps/05-critic.md` (7), `steps/06-launch.md` (8-12). Steps 4-6 are defined below.
+→ **Step details:** `steps/00-bootstrap.md` (0), `steps/01-sync.md` (1), `steps/02-guards.md` (2-3), `steps/04-questionnaire.md` (4.5), `steps/06-critic.md` (7), `steps/07-launch.md` (8-12). Steps 4, 5-6 are defined below.
 
 ## Step 0–3: Shared Pipeline (always runs)
 
@@ -100,8 +103,27 @@ Do NOT create task card — already approved.
 ### Adapter B: Roadmap Mode (single)
 
 1. Pick top item from ROADMAP.md
-2. Archive previous run if prd.json exists
-3. Run `/prd` skill → `/ralph` skill → prd.json
+2. **Interactive questionnaire** (Step 4.5)
+3. Run `/prd` skill with confirmed requirements → `/ralph` skill → prd.json
+
+## Step 4.5: Interactive Requirements Questionnaire
+
+Present an interactive questionnaire using `AskUserQuestion` to confirm and refine requirements before PRD generation.
+
+→ **Full details**: `steps/04-questionnaire.md`
+
+**Summary:**
+1. Analyze picked item → infer relevant capabilities
+2. Present up to 4 questions via `AskUserQuestion`:
+   - **Q1**: Core capabilities (multiSelect, checkboxes)
+   - **Q2**: Scope level (singleSelect: MVP/Standard/Full)
+   - **Q3**: Technical approach (conditional, singleSelect)
+   - **Q4**: Non-goals confirmation (conditional, multiSelect)
+3. Generate requirements summary → pass to `/prd` as structured context
+
+**When to skip:**
+- Manifest mode with detailed phase plan (capabilities already defined)
+- User says "直接搞" / "just do it" / "skip questions"
 
 ## Step 5: Validate prd.json
 
@@ -128,7 +150,7 @@ fi
 
 Run critic (max 2 rounds). Blocking FAIL → FATAL.
 
-→ **Full details**: `steps/05-critic.md`
+→ **Full details**: `steps/06-critic.md`
 
 ## Step 8–10: Shared Pipeline
 
@@ -139,7 +161,7 @@ Run critic (max 2 rounds). Blocking FAIL → FATAL.
 
 Launch: `tmux new-session -d -s "ralph-${PROJECT_NAME}" -c "projects/$PROJECT_NAME" "mkdir -p .ralph/projects/$PROJECT_NAME/logs && .ralph/ralph.sh [--manifest] $MAX_ITER 2>&1 | tee .ralph/projects/$PROJECT_NAME/logs/ralph-\$(date +%Y%m%d-%H%M).log"`
 
-→ **Full details**: `steps/06-launch.md`
+→ **Full details**: `steps/07-launch.md`
 
 ## After Completion
 

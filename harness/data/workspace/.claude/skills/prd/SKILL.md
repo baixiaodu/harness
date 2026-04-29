@@ -29,7 +29,9 @@ Create detailed Product Requirements Documents that are clear, actionable, and s
 - At least one acceptance criterion or functional requirement
 - Project stack context (or the skill was invoked from `/implement` with a task card)
 
-When invoked from `/implement` with a task card, **ALWAYS skip questions and proceed to Step 2** — the task card provides sufficient context. The `/implement` skill guarantees: title, description, acceptance criteria, and stack context.
+**Questionnaire results from `/implement`** — when `/implement` Step 4.5 (interactive questionnaire) has been completed, the requirements summary serves as confirmed context. Use the confirmed capabilities as the basis for user stories, scope level for depth, and exclusions as Non-Goals. **Skip Step 1 questions** — the questionnaire has already confirmed requirements.
+
+When invoked from `/implement` with a task card (no questionnaire), **ALWAYS skip questions and proceed to Step 2** — the task card provides sufficient context.
 
 Only ask when critical details are genuinely missing AND the user has NOT pre-filled context:
 

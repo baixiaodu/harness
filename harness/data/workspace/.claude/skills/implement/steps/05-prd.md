@@ -18,7 +18,7 @@ if [ -f "$PRD_FILE" ] && [ -s "$PRD_FILE" ] && [ -f "$PROGRESS_FILE" ] && [ -s "
 fi
 ```
 
-**5b.** Run `/prd` skill with full context (skip clarifying questions). Save to `projects/$PROJECT_NAME/prd-<slug>.md`.
+**5b.** Run `/prd` skill with full context. If Step 4.5 questionnaire was completed, include the requirements summary as structured input. Save to `projects/$PROJECT_NAME/prd-<slug>.md`.
 
 **5c.** Run `/ralph` skill with PRD content → produces `projects/$PROJECT_NAME/.ralph/state/prd.json`.
 
