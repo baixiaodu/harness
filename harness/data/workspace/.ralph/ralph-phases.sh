@@ -351,59 +351,126 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
   if [ ! -f "$PHASE_PRD" ]; then
     echo "WARNING: phase-${PHASE_NUM}-prd.json not found"
 
-    # Recovery: If previous phase completed but next phase has no PRD,
-    # generate a minimal skeleton from manifest so the loop doesn't
-    # silently skip. The skeleton has 0 stories, so Ralph will COMPLETE
-    # immediately — the implement skill must regenerate a proper PRD.
-    if [ -f "$MANIFEST" ]; then
-      # Support: .number (canonical), .phase (legacy), .id="phase-N" (new)
+    # --- 3-level fallback (fault-tolerant phase switch) ---
+
+    # Level 1: Try on-demand conversion from plan.md
+    if [ -f "$PHASE_PLAN" ]; then
+      echo "  [recovery-L1] Converting plan.md → prd.json for phase $PHASE_NUM"
+      python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" convert_plan_to_prd "$PHASE_PLAN" \
+        --input "{\"phase_num\":$PHASE_NUM,\"total_phases\":$TOTAL_PHASES,\"project_name\":\"$PROJECT_NAME\"}" \
+        > "$PHASE_PRD" 2>/dev/null
+
+      if [ -f "$PHASE_PRD" ] && jq -e '.userStories | length > 0' "$PHASE_PRD" >/dev/null 2>&1; then
+        STORY_COUNT=$(jq '.userStories | length' "$PHASE_PRD")
+        echo "  [recovery-L1] Success: $STORY_COUNT stories generated"
+        cp "$PHASE_PRD" "$PRD_FILE"
+        # Fall through to execution
+      else
+        rm -f "$PHASE_PRD"
+        echo "  [recovery-L1] Conversion produced no stories — trying Level 2"
+      fi
+    fi
+
+    # Level 2: Generate minimal prd.json from manifest tasks
+    if [ ! -f "$PHASE_PRD" ] && [ -f "$MANIFEST" ]; then
       M_PHASE=$(jq --arg n "$PHASE_NUM" '.phases[] | select((.number // .phase // ((.id // "") | capture("phase-(?<n>[0-9]+)" ; "") | .n // "0" | tonumber)) == ($n|tonumber))' "$MANIFEST" 2>/dev/null || echo "")
       if [ -n "$M_PHASE" ]; then
         M_TITLE=$(echo "$M_PHASE" | jq -r '(.title // .name) // "Phase '"$PHASE_NUM"'"')
         M_BRANCH=$(echo "$M_PHASE" | jq -r '.branchName // .branch_name // "agent/'"$PROJECT_NAME"'"')
         M_DESC=$(echo "$M_PHASE" | jq -r '.description // .goal // ""')
 
-        echo "  [recovery] Generating skeleton prd.json from manifest for phase $PHASE_NUM"
-        jq -n --arg title "$M_TITLE" \
-               --arg branch "$M_BRANCH" \
-               --arg desc "$M_DESC" \
-               --argjson num "$PHASE_NUM" \
-               --argjson total "$TOTAL_PHASES" \
-          '{
-            title: $title,
-            branchName: $branch,
-            description: $desc,
-            userStories: [
-              {
-                "id": "US-GEN-001",
-                "title": "Generate user stories for this phase",
-                "description": ("Phase: " + $title + "\nDescription: " + $desc + "\n\nAction: Read the project context, understand the phase scope, and update this prd.json with concrete user stories. Then mark this story as passes:true so the next iteration picks up real work.\n\nCRITICAL: Keep stories SMALL and FOCUSED. Each story must be completable within ~15 minutes (one timeout window). Rules:\n- Maximum 5 acceptance criteria per story\n- One story = one endpoint, one page, one component, or one config file\n- If a feature spans multiple subsystems, split it: e.g., 'Create user model + migration' is one story, 'Create user REST API' is another, 'Create user management page' is a third\n- Avoid stories like 'Implement all CRUD operations' or 'Build the entire admin panel' — these WILL timeout"),
-                "acceptanceCriteria": [
-                  "Update prd.json with concrete user stories (aim for 3-7 stories per phase)",
-                  "Each story has: id, title, description, acceptanceCriteria (≤5), priority, passes:false",
-                  "Each story is small enough to complete in one iteration (~15 min)",
-                  "Mark this US-GEN story as passes:true after adding stories"
-                ],
-                "priority": 0,
-                "passes": false
-              }
-            ],
-            phase: $num,
-            totalPhases: $total
-          }' > "$PHASE_PRD" 2>/dev/null
+        # Check if manifest has task IDs — convert to concrete stories
+        M_TASKS=$(echo "$M_PHASE" | jq -r '.tasks // [] | if type == "array" then . else [] end')
 
-        echo "  [recovery] Skeleton created with self-generating story: $PHASE_PRD"
-        cp "$PHASE_PRD" "$PRD_FILE"
-        PHASE_TITLE="$M_TITLE"
-        PHASE_BRANCH="$M_BRANCH"
+        echo "  [recovery-L2] Generating prd.json from manifest for phase $PHASE_NUM"
 
-        # Fall through to the phase execution block below
-      else
-        echo "  [recovery] No manifest entry for phase $PHASE_NUM — skipping"
-        PHASE_NUM=$((PHASE_NUM + 1))
-        continue
+        if [ "$M_TASKS" != "[]" ] && [ "$M_TASKS" != "" ]; then
+          # Convert task IDs into individual stories
+          echo "$M_TASKS" | jq --arg title "$M_TITLE" \
+                                 --arg branch "$M_BRANCH" \
+                                 --arg desc "$M_DESC" \
+                                 --argjson num "$PHASE_NUM" \
+                                 --argjson total "$TOTAL_PHASES" \
+            '{
+              title: $title,
+              branchName: $branch,
+              userStories: [
+                . as $tasks | range(0; ($tasks | length)) | {
+                  id: $tasks[.],
+                  title: ("Implement " + $tasks[.] + " for " + $title),
+                  description: ("Phase: " + $title + " — " + $desc),
+                  acceptanceCriteria: [
+                    "Read the phase plan and understand the scope for " + $tasks[.],
+                    "Implement the required functionality",
+                    "Verify with typecheck and lint"
+                  ],
+                  priority: (. + 1),
+                  passes: false
+                },
+                # Append a self-generating story if no tasks cover the full scope
+                {
+                  "id": "US-GEN-001",
+                  "title": "Review and refine phase stories",
+                  "description": "Review auto-generated stories and update prd.json with any missing work items.",
+                  "acceptanceCriteria": [
+                    "Verify all auto-generated stories cover the phase scope",
+                    "Split any story that is too large (>5 acceptance criteria)",
+                    "Mark this story as passes:true when review is complete"
+                  ],
+                  "priority": (($tasks | length) + 1),
+                  "passes": false
+                }
+              ],
+              phase: $num,
+              totalPhases: $total
+            }' > "$PHASE_PRD" 2>/dev/null
+        else
+          # No task IDs in manifest — generate self-generating story
+          jq -n --arg title "$M_TITLE" \
+                 --arg branch "$M_BRANCH" \
+                 --arg desc "$M_DESC" \
+                 --argjson num "$PHASE_NUM" \
+                 --argjson total "$TOTAL_PHASES" \
+            '{
+              title: $title,
+              branchName: $branch,
+              userStories: [
+                {
+                  "id": "US-GEN-001",
+                  "title": "Generate user stories for this phase",
+                  "description": ("Phase: " + $title + "\nDescription: " + $desc + "\n\nAction: Read the project context, understand the phase scope, and update this prd.json with concrete user stories. Then mark this story as passes:true so the next iteration picks up real work.\n\nCRITICAL: Keep stories SMALL and FOCUSED. Each story must be completable within ~15 minutes (one timeout window). Rules:\n- Maximum 5 acceptance criteria per story\n- One story = one endpoint, one page, one component, or one config file\n- If a feature spans multiple subsystems, split it\n- Avoid stories like 'Implement all CRUD operations' — these WILL timeout"),
+                  "acceptanceCriteria": [
+                    "Update prd.json with concrete user stories (aim for 3-7 stories per phase)",
+                    "Each story has: id, title, description, acceptanceCriteria (≤5), priority, passes:false",
+                    "Each story is small enough to complete in one iteration (~15 min)",
+                    "Mark this US-GEN story as passes:true after adding stories"
+                  ],
+                  "priority": 0,
+                  "passes": false
+                }
+              ],
+              phase: $num,
+              totalPhases: $total
+            }' > "$PHASE_PRD" 2>/dev/null
+        fi
+
+        if [ -f "$PHASE_PRD" ] && jq -e '.userStories | length > 0' "$PHASE_PRD" >/dev/null 2>&1; then
+          echo "  [recovery-L2] Skeleton created: $PHASE_PRD"
+          cp "$PHASE_PRD" "$PRD_FILE"
+          PHASE_TITLE="$M_TITLE"
+          PHASE_BRANCH="$M_BRANCH"
+        else
+          rm -f "$PHASE_PRD"
+          echo "  [recovery-L2] Failed — trying Level 3"
+        fi
       fi
-    else
+    fi
+
+    # Level 3: Skip phase gracefully (don't crash the entire session)
+    if [ ! -f "$PHASE_PRD" ]; then
+      echo "  [recovery-L3] Cannot generate prd.json for phase $PHASE_NUM — skipping"
+      echo "  [recovery-L3] This phase will need manual intervention"
+      _log_event "WARN" "ralph" "phase_skipped" "{\"phase\":$PHASE_NUM,\"total_phases\":$TOTAL_PHASES,\"reason\":\"prd_generation_failed_all_levels\"}"
       PHASE_NUM=$((PHASE_NUM + 1))
       continue
     fi

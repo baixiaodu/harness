@@ -33,6 +33,30 @@ Critic Review Round N/2:
 [ ] US-FINAL roadmap context: rank/category/signal or phase title/branch
 ```
 
+## Story Granularity Rules (Blocking)
+
+Apply these checks to EACH story in prd.json. Any failure is blocking.
+
+| Check | Rule | Split Trigger |
+|-------|------|---------------|
+| Criteria count | ≤ 5 per story | > 5 → split into sub-stories (US-NNNa, US-NNNb) |
+| Estimated time | ≤ 600s (~10min) per story | If a single criterion would take >5min → split |
+| Conjunction words | No "及" "和" "以及" "包含" "and" in criteria | These indicate merged tasks → split |
+| Prisma schema | ≤ 3 models per story | > 3 → split by domain (e.g., user models vs course models) |
+| Frontend page | ≤ 1 page/view per story | Multiple pages → split (page + its components = 1 story) |
+| API endpoints | ≤ 2 related endpoints per story | CRUD for 1 resource = 1 story; 2+ resources → split |
+| Migration + seed | Separate migration story from seed story | Never combine schema creation with seed data |
+
+### Split Examples
+
+**Bad**: "Create User, Role, Student, Teacher, Course, Grade, Class, Semester models and migrations and seed data"
+→ Too many models (8), contains "and", estimated >30min
+
+**Good**: Split into 3 stories:
+- US-002a: Core User Schema (User + Role enum + Student + Teacher) — `npx prisma generate` succeeds
+- US-002b: Course & Grade Schema (Course + Grade + Class + Semester + relations) — `npx prisma migrate dev` succeeds
+- US-002c: Seed Data (admin account + sample class/course/student data) — `npx prisma db seed` succeeds
+
 ## Decision Logic
 
 ```

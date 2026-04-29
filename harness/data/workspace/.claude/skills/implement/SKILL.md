@@ -85,24 +85,36 @@ MANIFEST_FILE="projects/.ralph/phases/manifest.json"
 PROJECT_DIR="projects/$PROJECT_NAME"
 RALPH_RUNTIME_DIR=".ralph/projects/${PROJECT_NAME}"
 PRD_FILE="$RALPH_RUNTIME_DIR/state/prd.json"
+PHASES_DIR="$RALPH_RUNTIME_DIR/phases"
 
 # Validate phase plan files
 for i in $(seq 1 "$(jq '.totalPhases' "$MANIFEST_FILE")"); do
   PLAN=$(jq -r ".phases[$((i-1))].planFile" "$MANIFEST_FILE")
   [ -f "projects/.ralph/phases/$PLAN" ] || { echo "FATAL: missing $PLAN"; exit 1; }
 done
-# Convert manifest → prd.json — ONLY Phase 1 (subsequent phases handled by ralph-phases.sh)
+
+# Pre-generate ALL phase prd.json (fail-fast: catch format issues before launch)
 python3 -c "
 import sys, json; sys.path.insert(0, '.ralph/lib')
 from project import convert_plan_to_prd; from pathlib import Path
 manifest = json.loads(Path('$MANIFEST_FILE').read_text())
-phase1_plan = manifest['phases'][0]['planFile']
-plan_text = (Path('projects/.ralph/phases') / phase1_plan).read_text()
-prd = convert_plan_to_prd(plan_text)
-Path('$PRD_FILE').parent.mkdir(parents=True, exist_ok=True)
-Path('$PRD_FILE').write_text(json.dumps(prd, indent=2, ensure_ascii=False))
-print(f'Converted Phase 1 ({phase1_plan}): {len(prd[\"userStories\"])} stories')
-" || { echo "FATAL: conversion failed"; exit 1; }
+total = manifest['totalPhases']
+phases_dir = Path('$PHASES_DIR')
+phases_dir.mkdir(parents=True, exist_ok=True)
+
+for phase in manifest['phases']:
+    pnum = phase.get('number', phase.get('phase', 1))
+    plan_file = phase['planFile']
+    plan_path = Path('projects/.ralph/phases') / plan_file
+    prd = convert_plan_to_prd(plan_path, int(pnum), int(total), '$PROJECT_NAME')
+    out_path = phases_dir / f'phase-{pnum}-prd.json'
+    out_path.write_text(json.dumps(prd, indent=2, ensure_ascii=False))
+    print(f'Phase {pnum} ({plan_file}): {len(prd[\"userStories\"])} stories')
+
+# Copy Phase 1 to active state
+import shutil; shutil.copy2(phases_dir / 'phase-1-prd.json', Path('$PRD_FILE'))
+print(f'Phase 1 copied to active prd.json. All {total} phases pre-generated.')
+" || { echo "FATAL: pre-generation failed"; exit 1; }
 ```
 Do NOT create task card — already approved.
 

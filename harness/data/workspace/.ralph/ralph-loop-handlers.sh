@@ -78,13 +78,15 @@ handle_timeout() {
 
   local should_halt
   should_halt=$(echo "$timeout_result" | jq -r '.should_halt // false')
+  # Use MAX_STORY_ATTEMPTS (per-story) if set, otherwise fall back to MAX_CONSECUTIVE_TIMEOUTS
+  local max_attempts="${MAX_STORY_ATTEMPTS:-$MAX_CONSECUTIVE_TIMEOUTS}"
   if [ "$should_halt" = "true" ]; then
     # SKIP the stuck story instead of killing the entire process.
     # The story is clearly too large or broken — retrying wastes time.
     # Other stories in this phase may still be completable.
-    echo "WARNING: $MAX_CONSECUTIVE_TIMEOUTS consecutive timeouts on story $CURRENT_STORY_ID"
+    echo "WARNING: $max_attempts consecutive timeouts on story $CURRENT_STORY_ID"
     echo "  → Skipping stuck story and advancing to next one"
-    _log_event "WARN" "ralph" "story_skipped_timeout" "{\"consecutive_timeouts\":$CONSECUTIVE_TIMEOUTS,\"max_allowed\":$MAX_CONSECUTIVE_TIMEOUTS,\"story_id\":\"$CURRENT_STORY_ID\"}"
+    _log_event "WARN" "ralph" "story_skipped_timeout" "{\"consecutive_timeouts\":$CONSECUTIVE_TIMEOUTS,\"max_allowed\":$max_attempts,\"story_id\":\"$CURRENT_STORY_ID\"}"
 
     # Mark story as skipped in prd.json (delegated to Python)
     python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" signal_skip_story "$STATE_FILE" \
@@ -312,7 +314,10 @@ handle_no_changes() {
 }
 
 # ---------------------------------------------------------------------------
-# handle_story_budget — skip story if it consumed too many iterations
+# handle_story_budget — skip story if it consumed its per-story iteration budget
+# Uses STORY_ITER_BUDGET (computed per-story from MAX_ITERATIONS / total_stories)
+# instead of sharing the global iteration pool. This prevents early stories from
+# starving later ones.
 # Args: $1=ITERATION_NUM
 # Mutates: CURRENT_STORY_ID, CURRENT_STORY_TITLE, CONSECUTIVE_*
 # Exits 0 if no more stories remain after skip
@@ -321,7 +326,8 @@ handle_story_budget() {
   local iter="$1"
   [ -z "$CURRENT_STORY_ID" ] && return 0
 
-  local story_max_iter=$(( (MAX_ITERATIONS * 4 + 9) / 10 ))
+  # Use per-story budget (set in ralph.sh) instead of shared pool
+  local story_max_iter="${STORY_ITER_BUDGET:-$(( (MAX_ITERATIONS * 4 + 9) / 10 ))}"
   local story_iter_count
   story_iter_count=$(jq --arg sid "$CURRENT_STORY_ID" \
     '[.failureHistory[] | select(.storyId == $sid)] | length' "$STATE_FILE" 2>/dev/null || echo "0")
@@ -329,9 +335,9 @@ handle_story_budget() {
   [ "$story_iter_count" -lt "$story_max_iter" ] && return 0
 
   echo ""
-  echo "WARNING: Story $CURRENT_STORY_ID consumed $story_iter_count iterations (limit: $story_max_iter)"
+  echo "WARNING: Story $CURRENT_STORY_ID consumed $story_iter_count iterations (budget: $story_max_iter)"
   echo "  → Marking as skipped and moving to next story"
-  _log_event "WARN" "ralph" "story_budget_exhausted" "{\"story_id\":\"$CURRENT_STORY_ID\",\"iterations\":$story_iter_count,\"limit\":$story_max_iter}"
+  _log_event "WARN" "ralph" "story_budget_exhausted" "{\"story_id\":\"$CURRENT_STORY_ID\",\"iterations\":$story_iter_count,\"budget\":$story_max_iter}"
 
   state_record_failure "$RALPH_RUNTIME_DIR/diagnostics/failure-snapshot.json" "$STATE_FILE" \
     "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$iter" 1 0 0 "" "$PROGRESS_FILE" "budget_exhausted"

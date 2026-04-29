@@ -76,3 +76,24 @@ Assign atomic tasks to phases following these rules:
 4. **Parallel maximization**: Identify tasks with no inter-dependencies and assign to same phase
 5. **Integration immediately after Core**: Phase 4 follows Phase 3 directly — no gap between UI and integration
 6. **Polish at end**: Docs, cleanup, performance tweaks, edge cases → Phase 5 only
+
+## Story Granularity Hard Constraints
+
+Every story MUST satisfy ALL of these constraints:
+
+- **≤ 5 acceptance criteria** per story
+- **≤ 3 Prisma/data models** per story (split by domain boundary)
+- **≤ 1 page/view** per frontend story
+- **≤ 2 related API endpoints** per story (1 resource CRUD = 1 story)
+- **Migration ≠ Seed**: separate schema creation from seed data into different stories
+- **No conjunction merging**: if a criterion contains "及/和/以及/包含/and" → split into separate stories
+- **Estimated time ≤ 600s**: if any single criterion would take >5min, the story is too large
+
+### Story Splitting Patterns
+
+| Too Large | Split Into |
+|-----------|------------|
+| "Create all 8 Prisma models + migration + seed" | US-a: Core schema (3-4 models) → US-b: Remaining schema → US-c: Seed data |
+| "Build user management page with list, create, edit forms" | US-a: List page → US-b: Create form → US-c: Edit form |
+| "Implement CRUD API for users and roles" | US-a: User CRUD → US-b: Role CRUD |
+| "Setup CI pipeline and deploy config and monitoring" | US-a: CI pipeline → US-b: Deploy config → US-c: Monitoring |

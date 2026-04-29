@@ -338,6 +338,18 @@ if [ "$PENDING_CHECK" -eq 0 ]; then
   exit 0
 fi
 
+# --- Story-level iteration budget ---
+# Instead of sharing MAX_ITERATIONS across all stories, allocate a per-story budget.
+# This prevents early stories from starving later ones.
+TOTAL_STORIES=$(jq '[.userStories[] | select(.passes == false)] | length' "$PRD_FILE" 2>/dev/null || echo "1")
+if [ "$TOTAL_STORIES" -eq 0 ]; then TOTAL_STORIES=1; fi
+STORY_ITER_BUDGET=$(( (MAX_ITERATIONS + TOTAL_STORIES - 1) / TOTAL_STORIES ))
+# Ensure minimum 3 iterations per story
+[ "$STORY_ITER_BUDGET" -lt 3 ] && STORY_ITER_BUDGET=3
+MAX_STORY_ATTEMPTS=3  # Max consecutive timeouts before auto-skip
+echo "  Story budget: $STORY_ITER_BUDGET iterations per story ($TOTAL_STORIES pending stories, $MAX_ITERATIONS total)"
+_log_event "INFO" "ralph" "story_budget" "{\"total_stories\":$TOTAL_STORIES,\"budget_per_story\":$STORY_ITER_BUDGET,\"max_iterations\":$MAX_ITERATIONS}"
+
 # Timeout compatibility (macOS lacks GNU timeout)
 CUSTOM_TIMEOUT="/tmp/my-timeout.sh"
 if command -v gtimeout &>/dev/null; then
