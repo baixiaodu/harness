@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from harness.commands.init import register_init
+from harness.commands.import_cmd import register_import
 from harness.commands.new import register_new
 from harness.commands.plan import register_plan
 from harness.commands.run import register_run
@@ -20,6 +21,7 @@ from harness.commands.wiki import register_wiki
 
 __all__ = [
     "register_init",
+    "register_import",
     "register_new",
     "register_plan",
     "register_run",

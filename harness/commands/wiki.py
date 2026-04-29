@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from harness.wiki.extract import ProjectScanner, generate_analysis_json, generate_analysis_markdown
 from harness.wiki.index import parse_index, rebuild_index
 from harness.wiki.lint import auto_fix, run_lint
 from harness.wiki.log import append_log, last_operation_date
@@ -42,6 +43,14 @@ def register_wiki(subparsers: "argparse._SubParsersAction[argparse.ArgumentParse
     # harness wiki init
     wiki_sub.add_parser("init", help="Initialize wiki directory structure")
 
+    # harness wiki extract <project-path>
+    extract = wiki_sub.add_parser("extract", help="Scan codebase and generate analysis source")
+    extract.add_argument("project_path", help="Path to the project to analyze")
+    extract.add_argument("--output", "-o", type=str, default=None,
+                         help="Output file path (default: wiki/sources/<name>-analysis.md)")
+    extract.add_argument("--depth", type=int, default=4, help="Directory scan depth (default: 4)")
+    extract.add_argument("--json", action="store_true", help="Output as JSON instead of markdown")
+
     parser.set_defaults(func=handle_wiki)
 
 
@@ -56,7 +65,7 @@ def _wiki_dir(args: argparse.Namespace) -> Path:
 def handle_wiki(args: argparse.Namespace) -> int:
     cmd = getattr(args, "wiki_command", None)
     if cmd is None:
-        print("Usage: harness wiki <lint|sync|status|init>")
+        print("Usage: harness wiki <lint|sync|status|init|extract>")
         return 1
 
     wiki_dir = _wiki_dir(args)
@@ -66,6 +75,7 @@ def handle_wiki(args: argparse.Namespace) -> int:
         "sync": _handle_sync,
         "status": _handle_status,
         "init": _handle_init,
+        "extract": _handle_extract,
     }
 
     handler = handlers.get(cmd)
@@ -216,6 +226,47 @@ def _handle_status(args: argparse.Namespace, wiki_dir: Path) -> int:
                 print(f"    [{i.severity}] {i.name}: {i.detail}")
         else:
             print("  Health: all checks passed")
+
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# extract
+# ---------------------------------------------------------------------------
+
+def _handle_extract(args: argparse.Namespace, wiki_dir: Path) -> int:
+    project_path = Path(args.project_path).resolve()
+    if not project_path.is_dir():
+        print(f"Error: {project_path} is not a directory", file=sys.stderr)
+        return 1
+
+    scanner = ProjectScanner(project_path, max_depth=args.depth)
+    analysis = scanner.scan()
+
+    if args.json:
+        data = generate_analysis_json(analysis)
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+    else:
+        md = generate_analysis_markdown(analysis)
+        output_path = args.output
+        if output_path is None:
+            # Default: write to wiki/sources/<name>-analysis.md
+            sources_dir = wiki_dir / "sources"
+            sources_dir.mkdir(parents=True, exist_ok=True)
+            output_path = sources_dir / f"{analysis.name}-analysis.md"
+        else:
+            output_path = Path(output_path)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        output_path.write_text(md, encoding="utf-8")
+        print(f"  Analysis written to {output_path}")
+        print(f"  Type: {analysis.project_type}")
+        print(f"  Frameworks: {', '.join(analysis.frameworks) or 'none detected'}")
+        print(f"  Dependencies: {len(analysis.dependencies)}")
+        print(f"  API routes: {len(analysis.api_routes)}")
+        print(f"  Data models: {len(analysis.data_models)}")
+        print()
+        print("Next step: run `/wiki-ingest {}` to generate wiki pages".format(output_path.name))
 
     return 0
 

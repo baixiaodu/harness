@@ -13,6 +13,7 @@ from harness.commands import (
     register_context,
     register_doctor,
     register_implement,
+    register_import,
     register_init,
     register_logs,
     register_new,
@@ -59,6 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
     register_init(subparsers)
+    register_import(subparsers)
     register_new(subparsers)
     register_plan(subparsers)
     register_run(subparsers)
