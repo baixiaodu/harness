@@ -86,12 +86,10 @@ handle_timeout() {
     echo "  → Skipping stuck story and advancing to next one"
     _log_event "WARN" "ralph" "story_skipped_timeout" "{\"consecutive_timeouts\":$CONSECUTIVE_TIMEOUTS,\"max_allowed\":$MAX_CONSECUTIVE_TIMEOUTS,\"story_id\":\"$CURRENT_STORY_ID\"}"
 
-    # Mark story as skipped in prd.json
-    local skip_id="$CURRENT_STORY_ID"
-    local TMP_SKIP="${PRD_FILE}.tmp"
-    jq --arg sid "$skip_id" \
-      '.userStories |= map(if .id == $sid then . + {skipped: true, skipReason: "Timed out \($CONSECUTIVE_TIMEOUTS) consecutive times", passes: true} else . end)' \
-      "$PRD_FILE" > "$TMP_SKIP" 2>/dev/null && mv "$TMP_SKIP" "$PRD_FILE"
+    # Mark story as skipped in prd.json (delegated to Python)
+    python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" signal_skip_story "$STATE_FILE" \
+      --input "{\"story_id\":\"$CURRENT_STORY_ID\",\"reason\":\"Timed out $CONSECUTIVE_TIMEOUTS consecutive times\",\"prd_path\":\"$PRD_FILE\"}" \
+      > /dev/null 2>&1 || echo "  [warn] signal_skip_story failed for $CURRENT_STORY_ID"
 
     # Reset counters so the next story starts fresh
     COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_timeouts = 0 | .consecutive_idle = 0 | .consecutive_no_changes = 0 | .consecutive_identical_error = 0')

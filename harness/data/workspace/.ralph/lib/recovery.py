@@ -443,3 +443,65 @@ def handle_failure(failure_path: Path, state_path: Path,
     st.mark_session_status(state_path, "recovering")
 
     return "recover_and_retry"
+
+
+# ---------------------------------------------------------------------------
+# Resume backoff management
+# ---------------------------------------------------------------------------
+
+_BACKOFF_DELAYS = [0, 300, 900, 1800, 3600]
+
+
+def check_resume_backoff(recovery_path: Path) -> dict[str, Any]:
+    """Check current backoff state from recovery-config.json.
+
+    Returns {"consecutive": int, "delay_seconds": int, "next_attempt": str}.
+    """
+    if not recovery_path or not recovery_path.exists():
+        return {"consecutive": 0, "delay_seconds": 0, "next_attempt": "now"}
+
+    try:
+        data = json.loads(recovery_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, FileNotFoundError):
+        return {"consecutive": 0, "delay_seconds": 0, "next_attempt": "now"}
+
+    consecutive = data.get("resume_backoff_consecutive", 0)
+    idx = min(consecutive, len(_BACKOFF_DELAYS) - 1)
+    delay = _BACKOFF_DELAYS[idx]
+
+    return {
+        "consecutive": consecutive,
+        "delay_seconds": delay,
+        "next_attempt": f"in {delay}s" if delay > 0 else "now",
+    }
+
+
+def update_resume_backoff(recovery_path: Path, consecutive: int) -> dict[str, Any]:
+    """Update backoff counter in recovery-config.json.
+
+    Returns {"consecutive": int, "delay_seconds": int}.
+    """
+    if not recovery_path:
+        return {"consecutive": 0, "delay_seconds": 0}
+
+    data = {}
+    if recovery_path.exists():
+        try:
+            data = json.loads(recovery_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, FileNotFoundError):
+            data = {}
+
+    data["resume_backoff_consecutive"] = consecutive
+    idx = min(consecutive, len(_BACKOFF_DELAYS) - 1)
+    delay = _BACKOFF_DELAYS[idx]
+
+    # Atomic write
+    tmp = recovery_path.with_suffix(recovery_path.suffix + ".tmp")
+    try:
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.rename(recovery_path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+    return {"consecutive": consecutive, "delay_seconds": delay}

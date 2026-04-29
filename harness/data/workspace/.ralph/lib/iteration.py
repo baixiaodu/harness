@@ -330,3 +330,180 @@ def check_post_recovery(
         "story_id": story_id,
         "failure_count": failure_count,
     }
+
+
+# ---------------------------------------------------------------------------
+# US-FINAL appending
+# ---------------------------------------------------------------------------
+
+
+def ensure_us_final(prd_path: Path, project_name: str, branch_name: str) -> bool:
+    """Append US-FINAL story to PRD if not already present.
+
+    Returns True if appended, False if already present.
+    """
+    if not prd_path or not prd_path.exists():
+        return False
+
+    try:
+        prd = json.loads(prd_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, FileNotFoundError):
+        return False
+
+    stories = prd.get("userStories", [])
+    for story in stories:
+        if story.get("id") == "US-FINAL":
+            return False
+
+    us_final = {
+        "id": "US-FINAL",
+        "title": "Final: create feature branch, archive, and verify CI",
+        "description": (
+            "Create feature branch from current work, write MERGE_REQUEST.md, "
+            "archive the Ralph run, and verify CI is green."
+        ),
+        "acceptanceCriteria": [
+            "Feature branch exists",
+            "MERGE_REQUEST.md written",
+            "Ralph run archived",
+            "CI check passes",
+        ],
+        "passes": False,
+        "timeout": 1200,
+    }
+    stories.append(us_final)
+    prd["userStories"] = stories
+
+    # Atomic write
+    tmp = prd_path.with_suffix(prd_path.suffix + ".tmp")
+    try:
+        tmp.write_text(json.dumps(prd, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.rename(prd_path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Overseer signal processing
+# ---------------------------------------------------------------------------
+
+
+def process_overseer_signal(
+    state_path: Path,
+    signal_str: str,
+    prd_path: Path | None,
+    counters: dict,
+) -> dict[str, Any]:
+    """Parse and act on overseer signal string (TYPE|STORY|DETAIL).
+
+    Returns {"action": str, "story_id": str, "detail": str, "updated_counters": dict}.
+    """
+    parts = signal_str.split("|", 2)
+    signal_type = parts[0] if len(parts) > 0 else ""
+    story_id = parts[1] if len(parts) > 1 else ""
+    detail = parts[2] if len(parts) > 2 else ""
+
+    action = "unknown"
+
+    if signal_type == "SKIP_STORY" and story_id:
+        from lib import state as st
+        st.skip_story(story_id, state_path, reason=detail or "overseer_signal", prd_path=prd_path)
+        # Reset consecutive counters for the skipped story
+        updated = CounterState.model_validate(counters)
+        updated.consecutive_timeouts = 0
+        updated.consecutive_idle = 0
+        action = "skip"
+
+    elif signal_type == "TIMEOUT_OVERRIDE" and story_id:
+        from lib import state as st
+        current = st.get_timeout_override(state_path, story_id)
+        new_timeout = int(current * 1.5) if current and current > 0 else 1350
+        new_timeout = min(new_timeout, 3600)
+        st.set_timeout_override(state_path, story_id, new_timeout)
+        action = "timeout_override"
+
+    return {
+        "action": action,
+        "story_id": story_id,
+        "detail": detail,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Session init/resume decision
+# ---------------------------------------------------------------------------
+
+
+def resolve_session_init(
+    state_path: Path,
+    project_name: str,
+    project_dir: str,
+    session_name: str,
+    tool: str,
+    max_iterations: int,
+) -> dict[str, Any]:
+    """Decide whether to init a fresh session or resume an existing one.
+
+    Returns {"action": "init"|"resume"|"re_init", "phase_context": dict|None}.
+    """
+    from lib.schemas import SessionState
+
+    if not state_path.exists():
+        return {"action": "init", "phase_context": None}
+
+    try:
+        state = SessionState.from_file(state_path)
+    except Exception:
+        return {"action": "init", "phase_context": None}
+
+    status = state.session.status
+
+    # Resume if currently active
+    if status in ("running", "recovering"):
+        phase_ctx = None
+        if state.phase and state.phase.get("phase_num", 0) > 0:
+            phase_ctx = state.phase
+        return {"action": "resume", "phase_context": phase_ctx}
+
+    # Terminal states — re-init
+    return {"action": "re_init", "phase_context": None}
+
+
+# ---------------------------------------------------------------------------
+# Resume status decision
+# ---------------------------------------------------------------------------
+
+
+def resolve_resume_status(
+    state_path: Path,
+    manifest_path: Path | None = None,
+) -> dict[str, Any]:
+    """Determine whether a session should be resumed.
+
+    Returns {"action": "resume"|"skip"|"complete"|"stopped", "detail": str}.
+    """
+    from lib.schemas import SessionState
+
+    if not state_path.exists():
+        return {"action": "skip", "detail": "no state file"}
+
+    try:
+        state = SessionState.from_file(state_path)
+    except Exception:
+        return {"action": "skip", "detail": "state file corrupt"}
+
+    status = state.session.status
+
+    if status in ("running", "recovering"):
+        return {"action": "resume", "detail": status}
+
+    if status == "complete":
+        return {"action": "complete", "detail": status}
+
+    if status.startswith("stopped_") or status == "unrecoverable":
+        return {"action": "stopped", "detail": status}
+
+    return {"action": "resume", "detail": f"unknown status: {status}"}

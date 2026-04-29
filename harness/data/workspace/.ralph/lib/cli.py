@@ -108,6 +108,16 @@ CMD_MAP = {
     "git_check_no_changes",
     "git_head_hash",
     "git_has_changes",
+    # Phase management commands
+    "signal_skip_story",
+    "phase_ensure_us_final",
+    "process_overseer_signal",
+    "resolve_session_init",
+    "phase_auto_split",
+    "check_circuit_breaker",
+    "check_resume_backoff",
+    "update_resume_backoff",
+    "resolve_resume_status",
 }
 
 # ---------------------------------------------------------------------------
@@ -860,6 +870,70 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
         from lib import git_ops as go
         has = go.has_uncommitted_changes(Path(data["project_dir"]) if data.get("project_dir") else path)
         return {"has_changes": has}
+
+    # Phase management / signal commands
+    if command == "signal_skip_story":
+        prd_path = Path(data["prd_path"]) if data.get("prd_path") else None
+        st.skip_story(
+            data["story_id"], path,
+            reason=data.get("reason", "overseer_signal"),
+            prd_path=prd_path,
+        )
+        return {"skipped": True, "story_id": data["story_id"]}
+
+    if command == "phase_ensure_us_final":
+        from lib.iteration import ensure_us_final
+        prd_path = Path(data["prd_path"]) if data.get("prd_path") else path
+        appended = ensure_us_final(
+            prd_path,
+            data.get("project_name", ""),
+            data.get("branch_name", ""),
+        )
+        return {"appended": appended}
+
+    if command == "process_overseer_signal":
+        from lib.iteration import process_overseer_signal
+        return process_overseer_signal(
+            path, data.get("signal", ""),
+            Path(data["prd_path"]) if data.get("prd_path") else None,
+            data.get("counters", {}),
+        )
+
+    if command == "resolve_session_init":
+        from lib.iteration import resolve_session_init
+        return resolve_session_init(
+            path, data.get("project_name", ""), data.get("project_dir", ""),
+            data.get("session_name", ""), data.get("tool", "claude"),
+            data.get("max_iterations", 10),
+        )
+
+    if command == "phase_auto_split":
+        from lib.phase import auto_split_phase
+        return auto_split_phase(
+            Path(data["prd_path"]) if data.get("prd_path") else path,
+            Path(data["manifest_path"]) if data.get("manifest_path") else None,
+            Path(data["phases_dir"]) if data.get("phases_dir") else None,
+            data.get("phase_num", 1), data.get("phase_branch", ""),
+        )
+
+    if command == "check_circuit_breaker":
+        from lib.phase import check_circuit_breaker
+        return check_circuit_breaker(data.get("consecutive_failures", 0), data.get("threshold", 3))
+
+    if command == "check_resume_backoff":
+        from lib.recovery import check_resume_backoff
+        return check_resume_backoff(path)
+
+    if command == "update_resume_backoff":
+        from lib.recovery import update_resume_backoff
+        return update_resume_backoff(path, data.get("consecutive", 0))
+
+    if command == "resolve_resume_status":
+        from lib.iteration import resolve_resume_status
+        return resolve_resume_status(
+            path,
+            Path(data["manifest_path"]) if data.get("manifest_path") else None,
+        )
 
     raise ValueError(f"Unknown command: {command}")
 

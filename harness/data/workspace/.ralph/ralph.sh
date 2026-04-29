@@ -259,13 +259,9 @@ if [ -f "$STATE_FILE" ]; then
     RECOVERY_STORY=$(echo "$POST_RECOVERY" | jq -r '.story_id // ""')
     RECOVERY_FAILURES=$(echo "$POST_RECOVERY" | jq -r '.failure_count // 0')
     echo "[post-recovery] Story $RECOVERY_STORY has $RECOVERY_FAILURES failures — forcing skip"
-    (
-      _flock_x 200
-      TMP_SKIP="${PRD_FILE}.tmp"
-      jq --arg sid "$RECOVERY_STORY" '
-        .userStories |= map(if .id == $sid then . + {skipped: true, skipReason: "Post-recovery: too many failures", passes: true} else . end)
-      ' "$PRD_FILE" > "$TMP_SKIP" 2>/dev/null && mv "$TMP_SKIP" "$PRD_FILE"
-    ) 200>"${PRD_FILE}.lock"
+    python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" signal_skip_story "$STATE_FILE" \
+      --input "{\"story_id\":\"$RECOVERY_STORY\",\"reason\":\"Post-recovery: too many failures\",\"prd_path\":\"$PRD_FILE\"}" \
+      > /dev/null 2>&1 || echo "  [warn] post-recovery skip failed for $RECOVERY_STORY"
     echo "[post-recovery] Story $RECOVERY_STORY marked as skipped in prd.json"
   fi
   # Reset state to running so we don't re-enter recovery checks next restart
@@ -583,12 +579,11 @@ for i in $(seq 1 $MAX_ITERATIONS); do
         ;;
       SKIP_STORY)
         echo "  [overseer] Story $SIGNAL_STORY auto-skipped: $SIGNAL_DETAIL"
-        # Actually mark the story as skipped in prd.json
+        # Delegate prd.json + session-state mutation to Python
         if [ -n "$SIGNAL_STORY" ]; then
-          TMP_SKIP="${PRD_FILE}.tmp"
-          jq --arg sid "$SIGNAL_STORY" --arg reason "$SIGNAL_DETAIL" \
-            '.userStories |= map(if .id == $sid then . + {skipped: true, skipReason: $reason, passes: true} else . end)' \
-            "$PRD_FILE" > "$TMP_SKIP" 2>/dev/null && mv "$TMP_SKIP" "$PRD_FILE"
+          python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" signal_skip_story "$STATE_FILE" \
+            --input "{\"story_id\":\"$SIGNAL_STORY\",\"reason\":\"$SIGNAL_DETAIL\",\"prd_path\":\"$PRD_FILE\"}" \
+            > /dev/null 2>&1 || echo "  [warn] signal_skip_story failed for $SIGNAL_STORY"
           # Reset counters so next story starts fresh
           COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_timeouts = 0 | .consecutive_idle = 0 | .consecutive_no_changes = 0 | .consecutive_identical_error = 0')
           rm -f "$LAST_ERROR_HASH_FILE"

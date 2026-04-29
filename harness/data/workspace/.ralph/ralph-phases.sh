@@ -399,25 +399,15 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
 
   # --- Append US-FINAL (phase completion ritual) ---
   # US-FINAL handles archive, feature branch creation, and CI verification.
-  # It is automatically appended to every phase's prd.json if not already present.
-  if [ -f "$PHASE_PRD" ] && ! jq -e '.userStories[] | select(.id | startswith("US-FINAL"))' "$PHASE_PRD" >/dev/null 2>&1; then
-    STORY_COUNT=$(jq '.userStories | length' "$PHASE_PRD" 2>/dev/null || echo "0")
-    NEXT_PRIO=$((STORY_COUNT + 1))
-    jq '.userStories += [{
-      "id": "US-FINAL",
-      "title": "Archive run, create feature branch, and verify CI",
-      "description": "Archive Ralph artifacts, create feature branch with MERGE_REQUEST.md, verify local CI passes.",
-      "acceptanceCriteria": [
-        "Create archive directory and move prd.json + progress.txt",
-        "Create feature branch (git checkout -b feat/<id>-<desc>)",
-        "Write MERGE_REQUEST.md with task reference",
-        "Run local CI and verify exit code 0",
-        "If $WORKSPACE_ROOT/wiki/ exists: run wiki-lint check (bash $WORKSPACE_ROOT/.ralph/wiki-lint.sh $WORKSPACE_ROOT), report any issues"
-      ],
-      "priority": '"$NEXT_PRIO"',
-      "passes": false
-    }]' "$PHASE_PRD" > "${PHASE_PRD}.tmp" && mv "${PHASE_PRD}.tmp" "$PHASE_PRD"
-    echo "  [phase-$PHASE_NUM] Appended US-FINAL (priority $NEXT_PRIO)"
+  # Delegated to Python for atomic write and idempotency.
+  if [ -f "$PHASE_PRD" ]; then
+    US_FINAL_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" phase_ensure_us_final "$PHASE_PRD" \
+      --input "{\"prd_path\":\"$PHASE_PRD\",\"project_name\":\"$PROJECT_NAME\",\"branch_name\":\"$BRANCH_NAME\"}" \
+      2>/dev/null || echo '{"appended": false}')
+    US_FINAL_APPENDED=$(echo "$US_FINAL_RESULT" | jq -r '.appended // false')
+    if [ "$US_FINAL_APPENDED" = "true" ]; then
+      echo "  [phase-$PHASE_NUM] Appended US-FINAL"
+    fi
   fi
 
   # Copy phase PRD to active prd.json

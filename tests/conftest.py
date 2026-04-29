@@ -90,3 +90,66 @@ def project_dir(tmp_path: Path) -> Path:
     p = tmp_path / "project"
     p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+# ---------------------------------------------------------------------------
+# Fixtures: workspace and skill directory factories
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def fake_workspace(tmp_path: Path) -> Path:
+    """Create a synthetic harness workspace with .ralph/ markers.
+
+    Creates:
+        tmp_path/workspace/IDENTITY.md
+        tmp_path/workspace/.ralph/ralph-state.sh
+        tmp_path/workspace/.ralph/lib/cli.py
+        tmp_path/workspace/projects/
+    """
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    (ws / "IDENTITY.md").write_text("# Test Workspace\n", encoding="utf-8")
+
+    ralph = ws / ".ralph"
+    ralph.mkdir()
+    (ralph / "ralph-state.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+    lib = ralph / "lib"
+    lib.mkdir()
+    (lib / "cli.py").write_text("", encoding="utf-8")
+
+    (ws / "projects").mkdir()
+    return ws
+
+
+@pytest.fixture
+def skill_dir_factory(tmp_path: Path):
+    """Factory fixture that creates a skill directory with a SKILL.md.
+
+    Usage:
+        skill_dir = skill_dir_factory(parent_dir, "my-skill", name="My Skill", description="Does things")
+    """
+
+    def _create(
+        parent: Path,
+        name: str,
+        *,
+        skill_name: str | None = None,
+        description: str | None = None,
+        extra_lines: str = "",
+    ) -> Path:
+        skill_dir = parent / name
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        parts = ["---"]
+        if skill_name is not None:
+            parts.append(f"name: {skill_name}")
+        if description is not None:
+            parts.append(f"description: {description}")
+        if extra_lines:
+            parts.append(extra_lines)
+        parts.append("---")
+        parts.append("# Skill content")
+        (skill_dir / "SKILL.md").write_text("\n".join(parts) + "\n", encoding="utf-8")
+        return skill_dir
+
+    return _create
