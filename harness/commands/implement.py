@@ -83,12 +83,16 @@ def handle_implement(args: argparse.Namespace) -> int:
             return 1
 
     # --- Guard 3: manifest or ROADMAP ---
+    manifest_path = None
     if not args.skip_guards:
         manifest_shared = workspace / "projects" / ".ralph" / "phases" / "manifest.json"
         manifest_local = project / ".ralph" / "phases" / "manifest.json"
-        has_manifest = manifest_shared.is_file() or manifest_local.is_file()
+        if manifest_shared.is_file():
+            manifest_path = manifest_shared
+        elif manifest_local.is_file():
+            manifest_path = manifest_local
         has_roadmap = (project / "ROADMAP.md").is_file()
-        if not has_manifest and not has_roadmap:
+        if manifest_path is None and not has_roadmap:
             print(warn("No manifest.json or ROADMAP.md found."))
             print(info("  Create a plan with: harness plan <feature>"))
             print(info("  Or add a ROADMAP.md to the project directory"))
@@ -104,4 +108,5 @@ def handle_implement(args: argparse.Namespace) -> int:
         project_dir=project,
         tool=args.tool,
         max_iter=args.max_iter,
+        manifest=manifest_path,
     )

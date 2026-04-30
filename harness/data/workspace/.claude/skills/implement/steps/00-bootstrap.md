@@ -27,6 +27,16 @@ Run `/bootstrap` skill to verify Ralph infrastructure integrity.
 
 **If bootstrap reports 0 runnable projects**: log `FATAL: no runnable projects found` → Memory Protocol (Result: FATAL) → exit.
 
+## 0a-1. Initialize Core Variables
+
+Set `WORKSPACE_ROOT` immediately — it is used by Steps 2-3 (guards), US-FINAL acceptance criteria, and the launch command:
+
+```bash
+WORKSPACE_ROOT="$(pwd)"
+```
+
+`RALPH_RUNTIME_DIR` will be set after Step 0b resolves `$PROJECT_NAME`.
+
 ## 0b. Resolve PROJECT_NAME
 
 Determine which project to work on. **Must complete before any other step uses `$PROJECT_NAME`.**
@@ -70,6 +80,12 @@ that produced surprise directories like `projects/unify-auth/` next to a user-cr
 `projects/my-app/`.
 
 **PROJECT_NAME is now set and MUST NOT change** for the remainder of this run.
+
+```bash
+PROJECT_DIR="projects/$PROJECT_NAME"
+RALPH_RUNTIME_DIR=".ralph/projects/${PROJECT_NAME}"
+PRD_FILE="$RALPH_RUNTIME_DIR/state/prd.json"
+```
 
 ## 0c. Auto-Repair Project Structure (CRITICAL)
 

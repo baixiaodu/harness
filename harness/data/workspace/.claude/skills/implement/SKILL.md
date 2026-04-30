@@ -71,20 +71,20 @@ flowchart TD
 ## Step 4: Detect Input Source
 
 ```bash
-MANIFEST_FILE="projects/.ralph/phases/manifest.json"
-MODE="single"; [ -f "$MANIFEST_FILE" ] && MODE="multi"
-# NOTE: MANIFEST_FILE is workspace-root-relative. Before passing to tmux
-# (where CWD = projects/$PROJECT_NAME/), resolve to absolute:
-# ABS_MANIFEST="$(pwd)/$MANIFEST_FILE"
+# Use resolve_manifest_file() from steps/03-pick-item.md — checks both
+# shared (projects/.ralph/phases/) and project-local locations.
+# $MANIFEST_FILE and $MODE are set by Step 4a there.
+MODE="single"; [ -n "$MANIFEST_FILE" ] && MODE="multi"
 ```
 
 ### Adapter A: Manifest Mode (multi, from `/universal-plan`)
 
 ```bash
-MANIFEST_FILE="projects/.ralph/phases/manifest.json"
+# $MANIFEST_FILE already resolved by Step 4a (steps/03-pick-item.md)
 PROJECT_DIR="projects/$PROJECT_NAME"
 RALPH_RUNTIME_DIR=".ralph/projects/${PROJECT_NAME}"
 PRD_FILE="$RALPH_RUNTIME_DIR/state/prd.json"
+PROGRESS_FILE="$RALPH_RUNTIME_DIR/state/progress.txt"
 PHASES_DIR="$RALPH_RUNTIME_DIR/phases"
 
 # Validate phase plan files
@@ -92,6 +92,16 @@ for i in $(seq 1 "$(jq '.totalPhases' "$MANIFEST_FILE")"); do
   PLAN=$(jq -r ".phases[$((i-1))].planFile" "$MANIFEST_FILE")
   [ -f "projects/.ralph/phases/$PLAN" ] || { echo "FATAL: missing $PLAN"; exit 1; }
 done
+
+# Archive previous run BEFORE overwriting (same logic as Step 5a in 05-prd.md)
+if [ -f "$PRD_FILE" ] && [ -s "$PRD_FILE" ] && [ -f "$PROGRESS_FILE" ] && [ -s "$PROGRESS_FILE" ]; then
+  PREV_BRANCH=$(jq -r '.branchName // "unknown"' "$PRD_FILE")
+  ARCHIVE_DIR="$RALPH_RUNTIME_DIR/archives/$(date +%Y-%m-%d)/${PREV_BRANCH}"
+  mkdir -p "$ARCHIVE_DIR"
+  mv "$PRD_FILE" "$ARCHIVE_DIR/"
+  mv "$PROGRESS_FILE" "$ARCHIVE_DIR/"
+  echo "[implement] Archived previous run to $ARCHIVE_DIR"
+fi
 
 # Pre-generate ALL phase prd.json (fail-fast: catch format issues before launch)
 python3 -c "

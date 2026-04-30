@@ -7,6 +7,8 @@ set -eo pipefail
 # Parse arguments
 TOOL="claude"  # Default to claude (amp is deprecated)
 MAX_ITERATIONS=10
+PHASE_NUM=""
+NO_OVERSEER=false
 
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -24,6 +26,18 @@ while [[ $# -gt 0 ]]; do
       ;;
     --manifest=*)
       MANIFEST_FILE="${1#*=}"
+      shift
+      ;;
+    --phase)
+      PHASE_NUM="$2"
+      shift 2
+      ;;
+    --phase=*)
+      PHASE_NUM="${1#*=}"
+      shift
+      ;;
+    --no-overseer)
+      NO_OVERSEER=true
       shift
       ;;
     *)
@@ -133,7 +147,8 @@ if [ -n "$MANIFEST_FILE" ] && [ -f "$MANIFEST_FILE" ]; then
   echo "  Multi-phase mode detected: $MANIFEST_FILE"
   # Ensure env vars are exported so ralph-phases.sh inherits them via exec
   export PROJECT_DIR RALPH_RUNTIME_DIR RALPH_TEMPLATES_DIR
-  exec bash "$RALPH_TEMPLATES_DIR/ralph-phases.sh" --manifest "$MANIFEST_FILE" --tool "$TOOL" "$MAX_ITERATIONS"
+  exec bash "$RALPH_TEMPLATES_DIR/ralph-phases.sh" --manifest "$MANIFEST_FILE" --tool "$TOOL" \
+    ${PHASE_NUM:+--phase "$PHASE_NUM"} ${NO_OVERSEER:+--no-overseer} "$MAX_ITERATIONS"
   exit $?
 fi
 

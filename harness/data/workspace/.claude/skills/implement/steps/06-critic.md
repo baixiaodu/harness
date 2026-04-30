@@ -1,6 +1,10 @@
 # Step 8: Critic Review
 
-Inline review of `projects/$PROJECT_NAME/.ralph/state/prd.json`. Max 2 rounds.
+Inline review of `$PRD_FILE` (resolved to `.ralph/projects/$PROJECT_NAME/state/prd.json`). Max 2 rounds.
+
+```bash
+PRD_FILE=".ralph/projects/${PROJECT_NAME}/state/prd.json"
+```
 
 ## Severity Classification
 

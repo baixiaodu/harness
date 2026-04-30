@@ -62,8 +62,29 @@ fi
 ```bash
 if [ "$MODE" = "single" ]; then
   [ -f "ROADMAP.md" ] || { echo "FATAL: ROADMAP.md not found"; exit 1; }
-  # Agent reads ROADMAP.md "Building Now" table, extracts first valid item
-  # Sets: TASK_ID (integer), ITEM_TITLE (string)
+
+  # Extract first "Building Now" item from ROADMAP.md
+  # ROADMAP format: | # | Title | Priority | Status | ...
+  # Status column contains "Building Now" or "🔄"
+  FIRST_ITEM=$(grep -E '^\|.*Building Now\|' ROADMAP.md | head -1)
+  if [ -z "$FIRST_ITEM" ]; then
+    FIRST_ITEM=$(grep -E '^\|.*🔄\|' ROADMAP.md | head -1)
+  fi
+  if [ -z "$FIRST_ITEM" ]; then
+    echo "[implement] NO-OP: No items in 'Building Now' status"
+    # → Memory Protocol → HEARTBEAT_OK → exit
+  fi
+
+  # Extract task ID (first numeric field in the row)
+  TASK_ID=$(echo "$FIRST_ITEM" | grep -oE '[0-9]+' | head -1)
+  if [ -z "$TASK_ID" ]; then
+    TASK_ID=1  # Fallback if no numeric ID found
+  fi
+
+  # Extract title (second pipe-delimited field after the ID)
+  ITEM_TITLE=$(echo "$FIRST_ITEM" | awk -F'|' '{gsub(/^[ \t]+|[ \t]+$/, "", $4); print $4}')
+  [ -z "$ITEM_TITLE" ] && ITEM_TITLE=$(echo "$FIRST_ITEM" | awk -F'|' '{gsub(/^[ \t]+|[ \t]+$/, "", $3); print $3}')
+  echo "[implement] Single mode: #${TASK_ID} — ${ITEM_TITLE}"
 fi
 ```
 

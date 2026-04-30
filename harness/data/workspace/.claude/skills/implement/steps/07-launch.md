@@ -68,7 +68,7 @@ PROJECT_DIR="projects/$PROJECT_NAME"
 if [ "$MODE" = "multi" ]; then
   MAX_ITER=20
 else
-  STORY_COUNT=$(jq '.userStories | length' "$PROJECT_DIR/.ralph/state/prd.json" 2>/dev/null || jq '.userStories | length' "$PROJECT_DIR/.ralph/prd.json" 2>/dev/null || echo "0")
+  STORY_COUNT=$(jq '.userStories | length' "$PRD_FILE" 2>/dev/null || echo "0")
   if [ "$STORY_COUNT" -le 4 ]; then MAX_ITER=10
   elif [ "$STORY_COUNT" -le 7 ]; then MAX_ITER=15
   else MAX_ITER=20; fi
