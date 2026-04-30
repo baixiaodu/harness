@@ -1,6 +1,6 @@
-# Step 9, 10, 11: Verify + Wiki-lint + Launch + Memory
+# Step 8–11: Verify + PRD→Wiki + Wiki-lint + Launch + Memory
 
-## Step 9: Verify CLAUDE.md Rules
+## Step 8: Verify CLAUDE.md Rules
 
 Verify workspace `.ralph/CLAUDE.md` contains required `##` headings.
 (CLAUDE.md lives in workspace `.ralph/`, not in the project directory.)
@@ -37,9 +37,32 @@ Do NOT append content — only verify. Missing sections mean the workspace templ
 If a second sync still fails, log `FATAL: CLAUDE.md template missing sections` and
 stop — do not launch Ralph against an incomplete rule set.
 
-## Step 10: Pre-flight Wiki-lint
+## Step 8.5: PRD Summary → Wiki
 
-If `wiki/` exists in the workspace (check `$WORKSPACE_ROOT/wiki/` or `../wiki/` relative to project dir), run `wiki-lint audit` to verify structural health before Ralph starts modifying code:
+Record the finalized PRD summary into wiki before launch. See `steps/08-wiki-record.md` for full details.
+
+**Summary:**
+1. Check `wiki/` directory exists — skip if absent
+2. Determine current phase number from manifest or default to 1
+3. Read prd.json, extract structured summary → `wiki/sources/<name>-phase-N-prd-summary.md`
+4. Invoke `/wiki-ingest <filename>` to create/update wiki pages
+5. Log result — non-blocking, never delay launch
+
+**Quick check:**
+
+```bash
+WIKI_DIR="$WORKSPACE_ROOT/wiki"
+if [ -d "$WIKI_DIR" ]; then
+  echo "[implement] Wiki found — proceeding to PRD→wiki record (Step 8.5)"
+  # → Claude executes steps/08-wiki-record.md
+else
+  echo "[implement] No wiki/ — skip PRD→wiki (Step 8.5)"
+fi
+```
+
+## Step 9: Wiki-lint
+
+If `wiki/` exists in the workspace (check `$WORKSPACE_ROOT/wiki/` or `../wiki/` relative to project dir), run `wiki-lint audit` to verify structural health including any newly ingested PRD content:
 
 ```bash
 if [ -d "../wiki" ]; then
@@ -53,7 +76,7 @@ fi
 - If lint finds issues: report them but do NOT block launch (wiki issues shouldn't block implementation)
 - Include lint results in the memory protocol summary
 
-## Step 11: Launch Ralph in tmux
+## Step 10: Launch Ralph in tmux
 
 **Runtime CWD guard** — verify PROJECT_DIR is a git repo before launch:
 
@@ -127,7 +150,7 @@ tmux has-session -t "$SESSION_NAME" 2>/dev/null || {
 echo "[implement] OP: Launched Ralph in tmux '$SESSION_NAME' for task #${TASK_ID} \"${ITEM_TITLE}\""
 ```
 
-## Step 12: Memory Protocol
+## Step 11: Memory Protocol
 
 Append to `projects/$PROJECT_NAME/memory/$(date +%Y-%m-%d).md`:
 

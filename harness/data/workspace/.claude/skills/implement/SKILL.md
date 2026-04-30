@@ -37,7 +37,7 @@ flowchart TD
     E -->|OK| F["Step 6: Inject US-FINAL"]
     F --> G["Step 7: Critic Review"]
     G -->|FAIL 2x| ERR2["FATAL"]
-    G -->|OK| H["Step 8-9: Verify CLAUDE.md → Launch Ralph"]
+    G -->|OK| H["Step 8-9: Verify CLAUDE.md → PRD→Wiki → Wiki-lint → Launch Ralph"]
     H -->|FAIL| ERR3["FATAL"]
     H -->|OK| J["Step 10: Memory → HEARTBEAT_OK"]
 ```
@@ -55,11 +55,12 @@ flowchart TD
 | 6 | Inject US-FINAL (idempotent) | — |
 | 7 | Critic (max 2 rounds) | FATAL |
 | 8 | Verify CLAUDE.md rules | FATAL |
-| 9 | Pre-flight wiki-lint (run `/wiki-lint audit` if wiki exists) | — |
+| **8.5** | **PRD summary → wiki (record + ingest)** | **—** |
+| 9 | Wiki-lint (verify wiki health incl. new content) | — |
 | 10 | Launch Ralph tmux | FATAL |
 | 11 | Memory Protocol → HEARTBEAT_OK | — |
 
-→ **Step details:** `steps/00-bootstrap.md` (0), `steps/01-sync.md` (1), `steps/02-guards.md` (2-3), `steps/04-questionnaire.md` (4.5), `steps/06-critic.md` (7), `steps/07-launch.md` (8-12). Steps 4, 5-6 are defined below.
+→ **Step details:** `steps/00-bootstrap.md` (0), `steps/01-sync.md` (1), `steps/02-guards.md` (2-3), `steps/04-questionnaire.md` (4.5), `steps/06-critic.md` (7), `steps/08-wiki-record.md` (8.5), `steps/07-launch.md` (8-12). Steps 4, 5-6 are defined below.
 
 ## Step 0–3: Shared Pipeline (always runs)
 
@@ -184,7 +185,8 @@ Run critic (max 2 rounds). Blocking FAIL → FATAL.
 ## Step 8–10: Shared Pipeline
 
 - **8**: Verify CLAUDE.md has required sections
-- **9**: **Pre-flight wiki-lint** — if `wiki/` exists in workspace root (`../wiki/` relative to project dir), run `/wiki-lint audit`. Report results in the launch summary. This catches wiki issues before Ralph starts modifying code.
+- **8.5**: **PRD summary → wiki** — Read finalized prd.json, extract structured summary to `wiki/sources/<name>-phase-N-prd-summary.md`, invoke `/wiki-ingest`. Closes knowledge feedback loop: PRD → wiki → universal-plan Step 1.5. Non-blocking — failures log warnings but never block launch.
+- **9**: **Wiki-lint** — verify wiki health including newly ingested PRD content. Non-blocking.
 - **10**: Launch Ralph in tmux. Iterations: multi=20, single=10-20 based on story count
 - **11**: Memory Protocol → report → HEARTBEAT_OK
 
