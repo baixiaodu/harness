@@ -1,0 +1,3 @@
+platform: darwin-arm64
+python: 3.14
+modules: 20
