@@ -18,12 +18,17 @@ from harness.skill_manager import (
 
 def _copy_compiled_lib(src: Path, dst: Path, force: bool) -> None:
     """Copy .ralph/lib/ with compiled .so preference — no .py source files deployed."""
-    from harness.compile import get_compiled_lib_dir
+    from harness.compile import (
+        get_compiled_lib_dir,
+        get_platform_key,
+        get_python_tag,
+        iter_compiled_artifacts,
+    )
 
     compiled_dir = get_compiled_lib_dir()
 
     if compiled_dir is None:
-        # No compiled artifacts — copy .py as-is (fallback)
+        # No compiled artifacts for this platform+Python — copy .py as-is (fallback)
         if not dst.exists():
             shutil.copytree(src, dst, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
         elif force:
@@ -34,16 +39,17 @@ def _copy_compiled_lib(src: Path, dst: Path, force: bool) -> None:
                 if item.name == '__pycache__':
                     continue
                 _copy_template(item, dst / item.name, force=force)
-        print(warn("No pre-compiled .so found — deploying .py sources"))
+        print(warn(
+            f"No pre-compiled .so for {get_python_tag()} on {get_platform_key()}"
+            " — deploying .py sources"
+        ))
         return
 
     dst.mkdir(parents=True, exist_ok=True)
 
-    # Copy compiled .so files
-    for so_file in compiled_dir.glob("*.so"):
-        shutil.copy2(so_file, dst / so_file.name)
-    for pyd_file in compiled_dir.glob("*.pyd"):
-        shutil.copy2(pyd_file, dst / pyd_file.name)
+    # Copy compiled artifacts matching the current Python ABI tag only
+    for artifact in iter_compiled_artifacts(compiled_dir):
+        shutil.copy2(artifact, dst / artifact.name)
 
     # Copy __init__.py only (no other .py source files)
     init_py = src / "__init__.py"

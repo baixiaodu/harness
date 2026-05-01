@@ -3,7 +3,30 @@
 from __future__ import annotations
 
 import platform
+import sys
+from collections.abc import Iterator
 from pathlib import Path
+
+
+def get_python_tag() -> str:
+    """Return the CPython ABI tag for the current interpreter, e.g. 'cpython-313'.
+
+    Compiled extension modules embed this tag in their filename
+    (`<module>.cpython-313-darwin.so`). Python 3.13 cannot load a
+    `cpython-314` module and vice versa — minor versions are not ABI-compatible.
+    """
+    return f"cpython-{sys.version_info.major}{sys.version_info.minor}"
+
+
+def iter_compiled_artifacts(compiled_dir: Path) -> Iterator[Path]:
+    """Yield .so/.pyd artifacts in `compiled_dir` matching the current Python ABI tag.
+
+    Filters out files compiled for other Python minor versions, which the
+    current interpreter cannot load.
+    """
+    py_tag = get_python_tag()
+    yield from compiled_dir.glob(f"*.{py_tag}-*.so")
+    yield from compiled_dir.glob(f"*.{py_tag}-*.pyd")
 
 
 def get_platform_key() -> str:
@@ -30,19 +53,25 @@ def get_platform_key() -> str:
 
 
 def get_compiled_lib_dir() -> Path | None:
-    """Return the pre-compiled .ralph/lib/ directory for the current platform.
+    """Return the pre-compiled .ralph/lib/ directory for the current platform AND Python.
 
-    Returns None if no compiled artifacts exist for this platform.
+    Returns None when:
+    - no compiled directory exists for this platform, or
+    - the directory contains no artifacts matching the current Python ABI tag
+      (e.g. running on 3.13 against a directory of `cpython-314-*.so` files).
+
+    A None return triggers callers to fall back to deploying .py source files.
     """
     harness_pkg = Path(__file__).parent
     compiled_root = harness_pkg / "data" / "compiled"
     platform_key = get_platform_key()
     platform_dir = compiled_root / platform_key / "lib"
 
-    if platform_dir.is_dir():
-        so_files = list(platform_dir.glob("*.so")) + list(platform_dir.glob("*.pyd"))
-        if so_files:
-            return platform_dir
+    if not platform_dir.is_dir():
+        return None
+
+    if any(iter_compiled_artifacts(platform_dir)):
+        return platform_dir
 
     return None
 
@@ -52,15 +81,17 @@ def get_compiled_and_source_lists(
 ) -> tuple[list[Path], list[Path]]:
     """Split source .py files into compiled (.so exists) and source-only lists.
 
+    Only artifacts matching the current Python's ABI tag count as "compiled" — a
+    cpython-314 .so on a 3.13 interpreter is unloadable, so its corresponding
+    .py must still be deployed.
+
     Returns (compiled_sources, pure_sources):
-    - compiled_sources: .py files that have a matching .so/.pyd in compiled_dir
-    - pure_sources: .py files without a compiled counterpart (copy as-is)
+    - compiled_sources: .py files that have a matching, ABI-compatible .so/.pyd
+    - pure_sources: .py files without a compatible compiled counterpart
     """
     compiled_so_names: set[str] = set()
-    for so in compiled_dir.glob("*.so"):
-        compiled_so_names.add(so.stem.split(".")[0])  # cli.cpython-314-darwin -> cli
-    for pyd in compiled_dir.glob("*.pyd"):
-        compiled_so_names.add(pyd.stem.split(".")[0])
+    for artifact in iter_compiled_artifacts(compiled_dir):
+        compiled_so_names.add(artifact.stem.split(".")[0])  # cli.cpython-313-darwin -> cli
 
     compiled_sources: list[Path] = []
     pure_sources: list[Path] = []

@@ -14,7 +14,12 @@ from pathlib import Path
 from harness.colors import error, info, ok, warn
 from harness.commands.common import resolve_project
 from harness.commands.init import _get_builtin_template
-from harness.compile import get_compiled_lib_dir
+from harness.compile import (
+    get_compiled_lib_dir,
+    get_platform_key,
+    get_python_tag,
+    iter_compiled_artifacts,
+)
 
 
 def _get_template_version(template_dir: Path) -> str:
@@ -70,21 +75,22 @@ def _copy_lib_compiled(src: Path, dst: Path) -> None:
     dst.mkdir(parents=True, exist_ok=True)
 
     if compiled_dir is None:
-        # No compiled artifacts — fall back to .py sources
+        # No compiled artifacts for this platform+Python — fall back to .py sources
         shutil.copytree(
             src, dst,
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
             symlinks=False,
             dirs_exist_ok=True,
         )
-        print(warn("No pre-compiled .so found — deploying .py sources"))
+        print(warn(
+            f"No pre-compiled .so for {get_python_tag()} on {get_platform_key()}"
+            " — deploying .py sources"
+        ))
         return
 
-    # Copy compiled .so files
-    for so_file in compiled_dir.glob("*.so"):
-        shutil.copy2(so_file, dst / so_file.name)
-    for pyd_file in compiled_dir.glob("*.pyd"):
-        shutil.copy2(pyd_file, dst / pyd_file.name)
+    # Copy compiled artifacts matching the current Python ABI tag only
+    for artifact in iter_compiled_artifacts(compiled_dir):
+        shutil.copy2(artifact, dst / artifact.name)
 
     # Copy __init__.py only (no other .py source files)
     init_py = src / "__init__.py"

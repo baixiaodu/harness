@@ -1,6 +1,7 @@
 """Tests for compile utilities."""
 
 import platform
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,7 +11,13 @@ from harness.compile import (
     get_compiled_and_source_lists,
     get_compiled_lib_dir,
     get_platform_key,
+    get_python_tag,
+    iter_compiled_artifacts,
 )
+
+
+CURRENT_TAG = f"cpython-{sys.version_info.major}{sys.version_info.minor}"
+OTHER_TAG = f"cpython-{sys.version_info.major}{sys.version_info.minor + 1}"
 
 
 class TestPlatformKey:
@@ -55,26 +62,69 @@ class TestGetCompiledLibDir:
             assert result is None
 
     def test_returns_path_when_so_exists(self, tmp_path):
-        """Returns the lib dir when .so files are present."""
+        """Returns the lib dir when a .so matching the current ABI tag is present."""
         platform_key = get_platform_key()
         lib_dir = tmp_path / "data" / "compiled" / platform_key / "lib"
         lib_dir.mkdir(parents=True)
-        (lib_dir / "cli.cpython-314-darwin.so").write_bytes(b"\x00")
+        (lib_dir / f"cli.{CURRENT_TAG}-darwin.so").write_bytes(b"\x00")
 
         with patch("harness.compile.Path") as mock_path_cls:
             mock_path_cls.return_value.parent = tmp_path
             result = get_compiled_lib_dir()
             assert result == lib_dir
 
+    def test_returns_none_when_only_other_python_version(self, tmp_path):
+        """A platform-matching dir filled with foreign-ABI .so files must NOT match.
+
+        This is the regression case: Python 3.13 must not adopt cpython-314 artifacts,
+        because the import would fail with ModuleNotFoundError at runtime.
+        """
+        platform_key = get_platform_key()
+        lib_dir = tmp_path / "data" / "compiled" / platform_key / "lib"
+        lib_dir.mkdir(parents=True)
+        (lib_dir / f"cli.{OTHER_TAG}-darwin.so").write_bytes(b"\x00")
+        (lib_dir / f"project.{OTHER_TAG}-darwin.so").write_bytes(b"\x00")
+
+        with patch("harness.compile.Path") as mock_path_cls:
+            mock_path_cls.return_value.parent = tmp_path
+            result = get_compiled_lib_dir()
+            assert result is None
+
+
+class TestGetPythonTag:
+    def test_format(self):
+        tag = get_python_tag()
+        assert tag.startswith("cpython-")
+        assert tag == f"cpython-{sys.version_info.major}{sys.version_info.minor}"
+
+
+class TestIterCompiledArtifacts:
+    def test_yields_only_current_version(self, tmp_path):
+        (tmp_path / f"cli.{CURRENT_TAG}-darwin.so").write_bytes(b"\x00")
+        (tmp_path / f"project.{CURRENT_TAG}-linux.so").write_bytes(b"\x00")
+        (tmp_path / f"old.{OTHER_TAG}-darwin.so").write_bytes(b"\x00")
+        (tmp_path / "stray.so").write_bytes(b"\x00")  # untagged — must be ignored
+
+        names = sorted(p.name for p in iter_compiled_artifacts(tmp_path))
+        assert f"cli.{CURRENT_TAG}-darwin.so" in names
+        assert f"project.{CURRENT_TAG}-linux.so" in names
+        assert all(OTHER_TAG not in n for n in names)
+        assert "stray.so" not in names
+
+    def test_includes_pyd(self, tmp_path):
+        (tmp_path / f"cli.{CURRENT_TAG}-win_amd64.pyd").write_bytes(b"\x00")
+        names = [p.name for p in iter_compiled_artifacts(tmp_path)]
+        assert f"cli.{CURRENT_TAG}-win_amd64.pyd" in names
+
 
 class TestGetCompiledAndSourceLists:
     def test_splits_correctly(self, tmp_path):
-        # Create fake compiled dir with .so files
+        # Create fake compiled dir with .so files matching the current ABI
         compiled_dir = tmp_path / "compiled"
         compiled_dir.mkdir()
-        (compiled_dir / "cli.cpython-314-darwin.so").write_bytes(b"\x00")
-        (compiled_dir / "project.cpython-314-darwin.so").write_bytes(b"\x00")
-        (compiled_dir / "schemas.cpython-314-darwin.so").write_bytes(b"\x00")
+        (compiled_dir / f"cli.{CURRENT_TAG}-darwin.so").write_bytes(b"\x00")
+        (compiled_dir / f"project.{CURRENT_TAG}-darwin.so").write_bytes(b"\x00")
+        (compiled_dir / f"schemas.{CURRENT_TAG}-darwin.so").write_bytes(b"\x00")
 
         # Create fake source dir with .py files
         source_dir = tmp_path / "source"
@@ -111,3 +161,21 @@ class TestGetCompiledAndSourceLists:
         compiled, pure = get_compiled_and_source_lists(compiled_dir, source_dir)
         assert len(compiled) == 0
         assert len(pure) == 1
+
+    def test_other_python_so_treated_as_uncompiled(self, tmp_path):
+        """A cpython-XYZ .so for a different Python version must NOT mark its .py as compiled.
+
+        Regression: previously any .so in the dir made the .py "compiled" and the .py
+        would not be deployed — leaving the runtime with no usable module.
+        """
+        compiled_dir = tmp_path / "compiled"
+        compiled_dir.mkdir()
+        (compiled_dir / f"cli.{OTHER_TAG}-darwin.so").write_bytes(b"\x00")
+
+        source_dir = tmp_path / "source"
+        source_dir.mkdir()
+        (source_dir / "cli.py").write_text("# cli\n")
+
+        compiled, pure = get_compiled_and_source_lists(compiled_dir, source_dir)
+        assert [p.stem for p in compiled] == []
+        assert [p.stem for p in pure] == ["cli"]
