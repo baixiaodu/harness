@@ -9,7 +9,6 @@ import pytest
 from harness.compile import (
     get_compiled_and_source_lists,
     get_compiled_lib_dir,
-    get_pydantic_fallback_modules,
     get_platform_key,
 )
 
@@ -68,17 +67,6 @@ class TestGetCompiledLibDir:
             assert result == lib_dir
 
 
-class TestPydanticFallback:
-    def test_fallback_modules(self):
-        fallback = get_pydantic_fallback_modules()
-        assert "schemas" in fallback
-        assert "state" in fallback
-
-    def test_fallback_is_set(self):
-        fallback = get_pydantic_fallback_modules()
-        assert isinstance(fallback, set)
-
-
 class TestGetCompiledAndSourceLists:
     def test_splits_correctly(self, tmp_path):
         # Create fake compiled dir with .so files
@@ -99,14 +87,14 @@ class TestGetCompiledAndSourceLists:
 
         compiled, pure = get_compiled_and_source_lists(compiled_dir, source_dir)
 
-        # cli and project have .so → compiled
+        # cli, project, schemas have .so → compiled
         compiled_names = [p.stem for p in compiled]
         assert "cli" in compiled_names
         assert "project" in compiled_names
+        assert "schemas" in compiled_names
 
-        # schemas is in pydantic fallback → pure
+        # __init__.py is in pure (no .so for it)
         pure_names = [p.stem for p in pure]
-        assert "schemas" in pure_names
         assert "__init__" in pure_names
 
         # Non-.py files are not in either list

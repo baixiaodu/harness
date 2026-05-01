@@ -764,6 +764,18 @@ PHASE_EOF
       echo "  [roadmap] Generated ROADMAP.md in project root"
     fi
 
+    # --- Generate wiki PRD source for this phase ---
+    # When a phase completes, extract PRD summary to wiki/sources/ so that
+    # /wiki-ingest can process it on the next implement invocation or heartbeat.
+    # Non-blocking best-effort — failures are logged but never block advancement.
+    if [ -n "$WORKSPACE_ROOT" ] && [ -d "$WORKSPACE_ROOT/wiki" ] && [ -f "$PRD_FILE" ]; then
+      python3 -m harness wiki prd-source "$PRD_FILE" \
+        --project "$PROJECT_NAME" \
+        --phase "$PHASE_NUM" \
+        --workspace "$WORKSPACE_ROOT" \
+        --mode multi 2>/dev/null || echo "  [wiki] WARN: PRD source generation failed (non-blocking)"
+    fi
+
     # --- Auto-restart for next phase ---
     # When phase completes inside a tmux session, the Claude instance exits
     # and the user sees "ready for Phase 2" but must manually restart.
@@ -800,6 +812,15 @@ PHASE_EOF
     jq --argjson num "$PHASE_NUM" '.currentPhase = ($num + 1) | .lastCompletedPhase = $num' \
       "$MANIFEST" > "$TMP_MANIFEST" && mv "${TMP_MANIFEST}" "$MANIFEST"
     echo "  [manifest] Phase $PHASE_NUM marked as failed-forward — advancing to phase $((PHASE_NUM + 1))"
+
+    # --- Generate wiki PRD source even for failed phases ---
+    if [ -n "$WORKSPACE_ROOT" ] && [ -d "$WORKSPACE_ROOT/wiki" ] && [ -f "$PRD_FILE" ]; then
+      python3 -m harness wiki prd-source "$PRD_FILE" \
+        --project "$PROJECT_NAME" \
+        --phase "$PHASE_NUM" \
+        --workspace "$WORKSPACE_ROOT" \
+        --mode multi 2>/dev/null || echo "  [wiki] WARN: PRD source generation failed (non-blocking)"
+    fi
   fi
 
   # --- Halt check: circuit breaker engaged? ---

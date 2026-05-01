@@ -14,7 +14,7 @@ from pathlib import Path
 from harness.colors import error, info, ok, warn
 from harness.commands.common import resolve_project
 from harness.commands.init import _get_builtin_template
-from harness.compile import get_compiled_and_source_lists, get_compiled_lib_dir
+from harness.compile import get_compiled_lib_dir
 
 
 def _get_template_version(template_dir: Path) -> str:
@@ -65,11 +65,7 @@ def _sync_ralph_dir(src: Path, dst: Path) -> list[str]:
 
 
 def _copy_lib_compiled(src: Path, dst: Path) -> None:
-    """Copy .ralph/lib/ using pre-compiled .so files when available.
-
-    For modules with compiled .so: copy .so only (no .py source).
-    For modules without .so (Pydantic fallback): copy .py as-is.
-    """
+    """Copy .ralph/lib/ using pre-compiled .so files — no .py source files deployed."""
     compiled_dir = get_compiled_lib_dir()
     dst.mkdir(parents=True, exist_ok=True)
 
@@ -84,26 +80,25 @@ def _copy_lib_compiled(src: Path, dst: Path) -> None:
         print(warn("No pre-compiled .so found — deploying .py sources"))
         return
 
-    compiled_sources, pure_sources = get_compiled_and_source_lists(compiled_dir, src)
-
     # Copy compiled .so files
     for so_file in compiled_dir.glob("*.so"):
         shutil.copy2(so_file, dst / so_file.name)
     for pyd_file in compiled_dir.glob("*.pyd"):
         shutil.copy2(pyd_file, dst / pyd_file.name)
 
-    # Copy .py source files (fallback modules + __init__.py + non-Python files)
-    for py_file in pure_sources:
-        shutil.copy2(py_file, dst / py_file.name)
+    # Copy __init__.py only (no other .py source files)
+    init_py = src / "__init__.py"
+    if init_py.exists():
+        shutil.copy2(init_py, dst / "__init__.py")
 
     # Copy non-Python files (e.g. resolve.sh)
     for item in src.iterdir():
-        if item.suffix not in (".py", ".pyc", ".pyo") and not item.is_dir():
+        if item.suffix not in (".py", ".pyc", ".pyo", ".c") and not item.is_dir():
             shutil.copy2(item, dst / item.name)
 
     so_count = len(list(dst.glob("*.so"))) + len(list(dst.glob("*.pyd")))
     py_count = len(list(dst.glob("*.py")))
-    print(info(f"  lib/: {so_count} compiled .so + {py_count} .py fallback"))
+    print(info(f"  lib/: {so_count} compiled .so + {py_count} .py"))
 
 
 def _update_workspace_ralph(workspace: Path) -> bool:

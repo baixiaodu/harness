@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import date
 from pathlib import Path
 
 from harness.wiki.extract import ProjectScanner, generate_analysis_json, generate_analysis_markdown
@@ -51,6 +52,15 @@ def register_wiki(subparsers: "argparse._SubParsersAction[argparse.ArgumentParse
     extract.add_argument("--depth", type=int, default=4, help="Directory scan depth (default: 4)")
     extract.add_argument("--json", action="store_true", help="Output as JSON instead of markdown")
 
+    # harness wiki prd-source <prd-file> --project <name> [--phase <N>]
+    prd_src = wiki_sub.add_parser("prd-source", help="Generate wiki source from PRD file")
+    prd_src.add_argument("prd_file", help="Path to prd.json")
+    prd_src.add_argument("--project", required=True, help="Project name")
+    prd_src.add_argument("--phase", type=int, default=1, help="Phase number (default: 1)")
+    prd_src.add_argument("--mode", choices=["single", "multi"], default="multi", help="Execution mode")
+    prd_src.add_argument("--workspace", type=str, default=None,
+                         help="Workspace root (default: auto-detect from prd path)")
+
     parser.set_defaults(func=handle_wiki)
 
 
@@ -76,6 +86,7 @@ def handle_wiki(args: argparse.Namespace) -> int:
         "status": _handle_status,
         "init": _handle_init,
         "extract": _handle_extract,
+        "prd-source": _handle_prd_source,
     }
 
     handler = handlers.get(cmd)
@@ -295,4 +306,142 @@ def _handle_init(args: argparse.Namespace, wiki_dir: Path) -> int:
         print(f"  Created {log_path}")
 
     print(f"  Wiki initialized at {wiki_dir}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# prd-source — generate wiki source from PRD
+# ---------------------------------------------------------------------------
+
+
+def _handle_prd_source(args: argparse.Namespace, wiki_dir: Path) -> int:
+    """Generate a structured wiki source file from a PRD JSON file.
+
+    This is the bash-callable entry point used by ralph-phases.sh after
+    each phase completes. The generated source file is placed in
+    wiki/sources/ and can be processed later by /wiki-ingest.
+    """
+    prd_path = Path(args.prd_file).resolve()
+    if not prd_path.is_file():
+        print(f"Error: PRD file not found: {prd_path}", file=sys.stderr)
+        return 1
+
+    try:
+        prd = json.loads(prd_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        print(f"Error: Failed to parse PRD: {e}", file=sys.stderr)
+        return 1
+
+    project_name = args.project
+    phase_num = args.phase
+    mode = args.mode
+
+    # Resolve wiki dir — may be specified via --workspace or auto-detected
+    if args.workspace:
+        wiki_dir = Path(args.workspace) / "wiki"
+    if not wiki_dir.is_dir():
+        # Try to auto-detect workspace root from prd path
+        # prd is at .ralph/projects/<name>/state/prd.json
+        # workspace root is 5 levels up
+        candidate = prd_path
+        for _ in range(5):
+            candidate = candidate.parent
+        if (candidate / "wiki").is_dir():
+            wiki_dir = candidate / "wiki"
+        else:
+            print(f"  [wiki] No wiki/ directory found — skipping PRD source generation")
+            return 0
+
+    sources_dir = wiki_dir / "sources"
+    sources_dir.mkdir(parents=True, exist_ok=True)
+
+    summary_file = sources_dir / f"{project_name}-phase-{phase_num}-prd-summary.md"
+
+    # Skip if already exists and is non-empty (idempotent)
+    if summary_file.exists() and summary_file.stat().st_size > 10:
+        print(f"  [wiki] PRD source already exists: {summary_file.name} — skipping")
+        return 0
+
+    # Extract data from PRD
+    overview = prd.get("overview", prd.get("description", prd.get("title", "")))
+    stories = prd.get("userStories", [])
+
+    # Build summary
+    lines = [
+        f"# PRD Summary: {project_name} Phase {phase_num}",
+        "",
+        f"> Source: .ralph/projects/{project_name}/state/prd.json",
+        f"> Date: {date.today().isoformat()}",
+        f"> Mode: {mode}-phase",
+        "",
+        "## Overview",
+        "",
+        overview if overview else f"Phase {phase_num} of {project_name} — see PRD for details.",
+        "",
+        "## User Stories",
+        "",
+        "| ID | Title | Priority |",
+        "|----|-------|----------|",
+    ]
+
+    for story in stories:
+        sid = story.get("id", "?")
+        title = story.get("title", "")
+        priority = story.get("priority", "P1")
+        lines.append(f"| {sid} | {title} | {priority} |")
+
+    lines.append("")
+
+    # Extract key decisions from acceptance criteria
+    decisions = []
+    for story in stories:
+        ac_list = story.get("acceptanceCriteria", [])
+        for ac in ac_list:
+            ac_lower = ac.lower() if isinstance(ac, str) else ""
+            if "create" in ac_lower and ("model" in ac_lower or "schema" in ac_lower):
+                decisions.append(f"Data model: {ac[:80]}")
+            elif "implement" in ac_lower and ("endpoint" in ac_lower or "api" in ac_lower):
+                decisions.append(f"API architecture: {ac[:80]}")
+            elif "set up" in ac_lower or "configure" in ac_lower:
+                decisions.append(f"Infrastructure: {ac[:80]}")
+
+    if decisions:
+        lines.append("## Key Decisions")
+        lines.append("")
+        for d in decisions[:10]:
+            lines.append(f"- {d}")
+        lines.append("")
+
+    # Tech context from IDENTITY.md if available
+    identity_path = None
+    candidate = prd_path
+    for _ in range(5):
+        candidate = candidate.parent
+    if (candidate / "IDENTITY.md").is_file():
+        identity_path = candidate / "IDENTITY.md"
+
+    tech_lines = []
+    if identity_path:
+        try:
+            content = identity_path.read_text(encoding="utf-8")
+            for line in content.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("Tech Stack:") or stripped.startswith("Stack:"):
+                    tech_lines.append(f"- Framework: {stripped.split(':', 1)[1].strip()}")
+                elif stripped.startswith("Language:"):
+                    tech_lines.append(f"- Language: {stripped.split(':', 1)[1].strip()}")
+                elif stripped.startswith("Database:"):
+                    tech_lines.append(f"- Database: {stripped.split(':', 1)[1].strip()}")
+        except Exception:
+            pass
+
+    if tech_lines:
+        lines.append("## Tech Context")
+        lines.append("")
+        lines.extend(tech_lines)
+        lines.append("")
+
+    # Write
+    summary_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"  [wiki] PRD source generated: {summary_file.name} ({len(stories)} stories)")
     return 0

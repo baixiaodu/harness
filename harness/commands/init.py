@@ -17,13 +17,13 @@ from harness.skill_manager import (
 
 
 def _copy_compiled_lib(src: Path, dst: Path, force: bool) -> None:
-    """Copy .ralph/lib/ with compiled .so preference."""
-    from harness.compile import get_compiled_and_source_lists, get_compiled_lib_dir
+    """Copy .ralph/lib/ with compiled .so preference — no .py source files deployed."""
+    from harness.compile import get_compiled_lib_dir
 
     compiled_dir = get_compiled_lib_dir()
 
     if compiled_dir is None:
-        # No compiled artifacts — copy .py as-is
+        # No compiled artifacts — copy .py as-is (fallback)
         if not dst.exists():
             shutil.copytree(src, dst, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
         elif force:
@@ -38,7 +38,6 @@ def _copy_compiled_lib(src: Path, dst: Path, force: bool) -> None:
         return
 
     dst.mkdir(parents=True, exist_ok=True)
-    _, pure_sources = get_compiled_and_source_lists(compiled_dir, src)
 
     # Copy compiled .so files
     for so_file in compiled_dir.glob("*.so"):
@@ -46,20 +45,19 @@ def _copy_compiled_lib(src: Path, dst: Path, force: bool) -> None:
     for pyd_file in compiled_dir.glob("*.pyd"):
         shutil.copy2(pyd_file, dst / pyd_file.name)
 
-    # Copy .py fallback files
-    for py_file in pure_sources:
-        dest = dst / py_file.name
-        if not dest.exists() or force:
-            shutil.copy2(py_file, dest)
+    # Copy __init__.py only (no other .py source files)
+    init_py = src / "__init__.py"
+    if init_py.exists():
+        shutil.copy2(init_py, dst / "__init__.py")
 
-    # Copy non-Python files
+    # Copy non-Python files (e.g. resolve.sh)
     for item in src.iterdir():
-        if item.suffix not in (".py", ".pyc", ".pyo") and not item.is_dir():
+        if item.suffix not in (".py", ".pyc", ".pyo", ".c") and not item.is_dir():
             shutil.copy2(item, dst / item.name)
 
     so_count = len(list(dst.glob("*.so"))) + len(list(dst.glob("*.pyd")))
     py_count = len(list(dst.glob("*.py")))
-    print(info(f"  .ralph/lib/: {so_count} compiled .so + {py_count} .py fallback"))
+    print(info(f"  .ralph/lib/: {so_count} compiled .so + {py_count} .py"))
 
 
 def _get_builtin_template() -> Path:
@@ -79,7 +77,15 @@ def _copy_template(src: Path, dst: Path, force: bool = False) -> None:
         return
 
     if src.is_dir():
-        if not dst.exists():
+        # For .ralph/ directory, always iterate items (never shutil.copytree)
+        # so that lib/ child gets the compiled .so treatment
+        if src.name == ".ralph" or ".ralph" in str(dst):
+            dst.mkdir(parents=True, exist_ok=True)
+            for item in src.iterdir():
+                if item.name == '__pycache__':
+                    continue
+                _copy_template(item, dst / item.name, force=force)
+        elif not dst.exists():
             shutil.copytree(src, dst, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
         elif force:
             shutil.rmtree(dst)

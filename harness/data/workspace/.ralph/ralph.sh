@@ -349,6 +349,15 @@ if [ "$PENDING_CHECK" -eq 0 ]; then
   echo "All stories already complete — no work to do. Exiting."
   _log_event "INFO" "ralph" "session_complete" "{\"reason\":\"all_stories_done\"}"
   state_mark_session_status "$STATE_FILE" "complete" 2>/dev/null || true
+
+  # Generate wiki PRD source so /wiki-ingest can process it later
+  if [ -n "$WORKSPACE_ROOT" ] && [ -d "$WORKSPACE_ROOT/wiki" ] && [ -f "$PRD_FILE" ]; then
+    python3 -m harness wiki prd-source "$PRD_FILE" \
+      --project "$PROJECT_NAME" \
+      --phase 1 \
+      --workspace "$WORKSPACE_ROOT" \
+      --mode single 2>/dev/null || true
+  fi
   rm -f "$HEARTBEAT_FILE"
   exit 0
 fi

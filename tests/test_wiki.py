@@ -559,3 +559,87 @@ class TestWikiCLI:
         )
         ret = handle_wiki(args2)
         assert ret == 0
+
+
+class TestPrdSource:
+    def test_generates_source_file(self, tmp_path: Path):
+        """harness wiki prd-source generates a summary file in wiki/sources/."""
+        from harness.commands.wiki import _handle_prd_source
+        import argparse
+
+        # Setup wiki directory
+        wiki_dir = tmp_path / "wiki"
+        wiki_dir.mkdir()
+        (wiki_dir / "pages").mkdir()
+        (wiki_dir / "sources").mkdir()
+
+        # Create a PRD JSON file
+        prd_path = tmp_path / "prd.json"
+        prd_path.write_text(json.dumps({
+            "title": "Test Project Phase 1",
+            "overview": "Build the foundation",
+            "userStories": [
+                {"id": "US-001", "title": "Setup", "priority": "P0", "acceptanceCriteria": ["Create project scaffold"]},
+                {"id": "US-002", "title": "Schema", "priority": "P1", "acceptanceCriteria": ["Implement database schema"]},
+            ],
+        }))
+
+        args = argparse.Namespace(
+            prd_file=str(prd_path),
+            project="test-project",
+            phase=1,
+            mode="multi",
+            workspace=str(tmp_path),
+        )
+        ret = _handle_prd_source(args, wiki_dir)
+        assert ret == 0
+
+        source_file = wiki_dir / "sources" / "test-project-phase-1-prd-summary.md"
+        assert source_file.exists()
+        content = source_file.read_text()
+        assert "US-001" in content
+        assert "Setup" in content
+        assert "Build the foundation" in content
+
+    def test_idempotent_skip(self, tmp_path: Path):
+        """Second run skips if source file already exists."""
+        from harness.commands.wiki import _handle_prd_source
+        import argparse
+
+        wiki_dir = tmp_path / "wiki"
+        wiki_dir.mkdir()
+        (wiki_dir / "sources").mkdir()
+
+        prd_path = tmp_path / "prd.json"
+        prd_path.write_text(json.dumps({"title": "T", "userStories": [{"id": "US-001", "title": "X"}]}))
+
+        # Pre-create the source file
+        (wiki_dir / "sources" / "test-project-phase-1-prd-summary.md").write_text("# Existing content\n\nWith enough data\n")
+
+        args = argparse.Namespace(
+            prd_file=str(prd_path),
+            project="test-project",
+            phase=1,
+            mode="multi",
+            workspace=str(tmp_path),
+        )
+        ret = _handle_prd_source(args, wiki_dir)
+        assert ret == 0  # Non-blocking skip
+
+    def test_no_wiki_dir_graceful(self, tmp_path: Path):
+        """Gracefully handles missing wiki directory."""
+        from harness.commands.wiki import _handle_prd_source
+        import argparse
+
+        prd_path = tmp_path / "prd.json"
+        prd_path.write_text(json.dumps({"title": "T", "userStories": []}))
+
+        args = argparse.Namespace(
+            prd_file=str(prd_path),
+            project="test-project",
+            phase=1,
+            mode="multi",
+            workspace=str(tmp_path / "nonexistent"),
+        )
+        ret = _handle_prd_source(args, tmp_path / "no-wiki")
+        assert ret == 0  # Non-blocking

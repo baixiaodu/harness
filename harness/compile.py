@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import platform
-import sys
 from pathlib import Path
 
 
@@ -48,11 +47,6 @@ def get_compiled_lib_dir() -> Path | None:
     return None
 
 
-def get_pydantic_fallback_modules() -> set[str]:
-    """Modules that should stay as .py due to Pydantic compatibility issues."""
-    return {"schemas", "state"}
-
-
 def get_compiled_and_source_lists(
     compiled_dir: Path, source_dir: Path
 ) -> tuple[list[Path], list[Path]]:
@@ -62,7 +56,6 @@ def get_compiled_and_source_lists(
     - compiled_sources: .py files that have a matching .so/.pyd in compiled_dir
     - pure_sources: .py files without a compiled counterpart (copy as-is)
     """
-    fallback = get_pydantic_fallback_modules()
     compiled_so_names: set[str] = set()
     for so in compiled_dir.glob("*.so"):
         compiled_so_names.add(so.stem.split(".")[0])  # cli.cpython-314-darwin -> cli
@@ -73,15 +66,11 @@ def get_compiled_and_source_lists(
     pure_sources: list[Path] = []
 
     for py_file in sorted(source_dir.glob("*.py")):
-        if py_file.name == "__init__.py":
-            pure_sources.append(py_file)
-            continue
-
         module_name = py_file.stem
-        if module_name in fallback:
-            pure_sources.append(py_file)
-        elif module_name in compiled_so_names:
+        if module_name in compiled_so_names:
             compiled_sources.append(py_file)
+        elif py_file.name == "__init__.py":
+            pure_sources.append(py_file)
         else:
             pure_sources.append(py_file)
 

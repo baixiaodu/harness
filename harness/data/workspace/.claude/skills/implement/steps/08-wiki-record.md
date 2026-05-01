@@ -139,6 +139,15 @@ Each phase gets its own summary file. wiki-ingest's dedup works per-source-file,
 so Phase 2's summary (different filename) is always processed even if Phase 1
 was already ingested.
 
-**Phase transitions inside ralph-phases.sh** do NOT trigger wiki recording —
-bash scripts lack AI capability for summary extraction. Phase N+1's wiki recording
-happens on the next implement invocation or heartbeat cycle.
+**Phase transitions inside ralph-phases.sh** now auto-generate PRD source files
+via `harness wiki prd-source`. After each phase completes (or fails-forward),
+ralph-phases.sh calls the Python CLI to extract PRD metadata into
+`wiki/sources/<project>-phase-N-prd-summary.md`. These source files are then
+available for `/wiki-ingest all` to process on the next implement invocation
+or heartbeat cycle.
+
+The Step 9.5 wiki record (before Ralph launch) and the ralph-phases.sh
+auto-generation are complementary:
+- Step 9.5 generates + ingests Phase 1 PRD before Ralph starts
+- ralph-phases.sh generates Phase 2+ PRD sources after each phase completes
+- `/wiki-ingest all` processes any unprocessed sources on next invocation
