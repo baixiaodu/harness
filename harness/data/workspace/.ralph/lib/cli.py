@@ -118,6 +118,9 @@ CMD_MAP = {
     "check_resume_backoff",
     "update_resume_backoff",
     "resolve_resume_status",
+    # Plugin pipeline
+    "plugins_init",
+    "plugins_event",
 }
 
 # ---------------------------------------------------------------------------
@@ -307,6 +310,62 @@ def _cmd_overseer_auto_heal(path: Path | None, data: dict) -> object:
     project_dir = Path(data.get("project_dir", str(path.parent)))
     ralph_dir = Path(data.get("ralph_dir", str(path.parent / ".ralph")))
     return json.loads(run_auto_heal(path, project_dir, ralph_dir).model_dump_json())
+
+
+@register("plugins_init")
+def _cmd_plugins_init(path: Path | None, data: dict) -> object:
+    """Discover plugins, fire session_start, return wrapper command vector.
+
+    Input is the full IterationContext (project_dir, runtime_dir, ...).
+    Output: {"wrapper": [...], "loaded": [...], "prompt_suffix": "...", "cancel": bool}
+    """
+    from lib.plugin_api import IterationContext
+    from lib.plugin_loader import load_plugins
+
+    ctx = IterationContext.from_json(data)
+    registry = load_plugins(ctx.project_dir, ctx.runtime_dir)
+    hook_result = registry.fire("session_start", ctx)
+    out: dict = {
+        "wrapper": registry.wrapper_cmd(ctx),
+        "loaded": registry.loaded_plugins,
+        "sandbox": registry.sandbox.name,
+    }
+    if hook_result.get("prompt_suffix"):
+        out["prompt_suffix"] = hook_result["prompt_suffix"]
+    if hook_result.get("cancel"):
+        out["cancel"] = True
+    return out
+
+
+@register("plugins_event")
+def _cmd_plugins_event(path: Path | None, data: dict) -> object:
+    """Fire a single plugin hook and return the merged HookResult.
+
+    Input: {"event": "<name>", "ctx": {... IterationContext ...}}
+    Output: {"prompt_suffix": "...", "cancel": bool}  (keys omitted when empty)
+    """
+    from lib.plugin_api import IterationContext
+    from lib.plugin_loader import get_registry, load_plugins
+
+    event = str(data.get("event", "")).strip()
+    if not event:
+        raise ValueError("plugins_event requires 'event' field")
+    ctx_dict = data.get("ctx") or {}
+    ctx = IterationContext.from_json(ctx_dict)
+
+    registry = get_registry()
+    # If no plugins loaded yet, attempt a lazy load using ctx paths so an
+    # event fired before plugins_init still hits registered hooks.
+    if not registry.loaded_plugins:
+        registry = load_plugins(ctx.project_dir, ctx.runtime_dir)
+
+    hook_result = registry.fire(event, ctx)  # type: ignore[arg-type]
+    out: dict = {}
+    if hook_result.get("prompt_suffix"):
+        out["prompt_suffix"] = hook_result["prompt_suffix"]
+    if hook_result.get("cancel"):
+        out["cancel"] = True
+    return out
 
 
 def _dispatch(command: str, path: Path | None, data: dict) -> object:

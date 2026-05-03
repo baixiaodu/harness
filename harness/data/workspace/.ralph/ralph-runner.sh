@@ -84,12 +84,21 @@ run_tool_iteration() {
   local out_file
   out_file=$(mktemp /tmp/ralph-iter-XXXXXX.out)
 
+  # Plugin sandbox wrapper: empty for the default noop sandbox (no-op),
+  # populated by docker-bridge / worktree plugins to prefix `claude` with
+  # e.g. `oh shell <sandbox> --`. ralph.sh sets RALPH_WRAPPER_CMD during
+  # plugin init.
+  local -a _WRAPPER=()
+  if [ -n "${RALPH_WRAPPER_CMD:-}" ]; then
+    read -r -a _WRAPPER <<< "$RALPH_WRAPPER_CMD"
+  fi
+
   if [ -n "$TIMEOUT_CMD" ]; then
     $TIMEOUT_CMD $CURRENT_TIMEOUT \
-      claude --dangerously-skip-permissions --no-session-persistence \
+      "${_WRAPPER[@]}" claude --dangerously-skip-permissions --no-session-persistence \
       --print "$(< "$prompt_file")" > "$out_file" 2>&1 || EXIT_CODE=$?
   else
-    claude --dangerously-skip-permissions --no-session-persistence \
+    "${_WRAPPER[@]}" claude --dangerously-skip-permissions --no-session-persistence \
       --print "$(< "$prompt_file")" > "$out_file" 2>&1 || EXIT_CODE=$?
   fi
 

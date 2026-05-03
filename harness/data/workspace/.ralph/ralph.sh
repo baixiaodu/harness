@@ -198,8 +198,31 @@ _cleanup_children() {
   pkill -P $$ 2>/dev/null || true
 }
 
+# --- Plugin pipeline helpers ---
+_plugins_event() {
+  # _plugins_event <event> [story_id] [story_title] [iteration]
+  # Fires a hook against the loaded plugin registry. Errors are swallowed —
+  # plugin failure must not kill the iteration.
+  local event="$1"
+  local story_id="${2:-}"
+  local story_title="${3:-}"
+  local iter="${4:-0}"
+  local ctx_json
+  ctx_json=$(jq -nc \
+    --arg ev "$event" \
+    --arg pd "${PROJECT_DIR:-}" \
+    --arg rd "${RALPH_TEMPLATES_DIR:-}" \
+    --arg sid "$story_id" \
+    --arg st "$story_title" \
+    --argjson it "${iter:-0}" \
+    '{event:$ev, ctx:{project_dir:$pd, runtime_dir:$rd, story_id:$sid, story_title:$st, iteration:$it}}' 2>/dev/null) || return 0
+  python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" plugins_event "" --input "$ctx_json" >/dev/null 2>&1 || true
+}
+
 cleanup_on_exit() {
   local exit_code=$?
+  # Fire session_end first so plugins can flush before state is finalized
+  _plugins_event session_end "" "" 0
   _cleanup_children
   if [ -f "$STATE_FILE" ]; then
     # Only update if still "running" — don't overwrite explicit terminal states
@@ -403,6 +426,22 @@ MAX_PAUSE_CYCLES=10
 LAST_COMMIT_HASH="$RALPH_RUNTIME_DIR/diagnostics/.last-commit-hash"
 LAST_ERROR_HASH_FILE="$RALPH_RUNTIME_DIR/diagnostics/.last-error-hash"
 
+# --- Plugin pipeline init: discover extensions/, fire session_start ---
+_PLUGINS_CTX_JSON=$(jq -nc \
+  --arg pd "$PROJECT_DIR" \
+  --arg rd "$RALPH_TEMPLATES_DIR" \
+  '{project_dir:$pd, runtime_dir:$rd, story_id:"", iteration:0}' 2>/dev/null || echo '{}')
+_PLUGINS_INIT_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" plugins_init "" \
+  --input "$_PLUGINS_CTX_JSON" 2>/dev/null || echo '{"wrapper":[],"loaded":[],"sandbox":"noop"}')
+RALPH_WRAPPER_CMD=$(echo "$_PLUGINS_INIT_RESULT" | jq -r '(.wrapper // []) | join(" ")' 2>/dev/null || echo "")
+RALPH_PLUGIN_SANDBOX=$(echo "$_PLUGINS_INIT_RESULT" | jq -r '.sandbox // "noop"' 2>/dev/null || echo "noop")
+_PLUGINS_LOADED_COUNT=$(echo "$_PLUGINS_INIT_RESULT" | jq -r '(.loaded // []) | length' 2>/dev/null || echo "0")
+export RALPH_WRAPPER_CMD RALPH_PLUGIN_SANDBOX
+if [ "$_PLUGINS_LOADED_COUNT" -gt 0 ] || [ "$RALPH_PLUGIN_SANDBOX" != "noop" ] || [ -n "$RALPH_WRAPPER_CMD" ]; then
+  echo "[plugins] loaded=$_PLUGINS_LOADED_COUNT sandbox=$RALPH_PLUGIN_SANDBOX wrapper=[$RALPH_WRAPPER_CMD]"
+fi
+unset _PLUGINS_CTX_JSON _PLUGINS_INIT_RESULT _PLUGINS_LOADED_COUNT
+
 for i in $(seq 1 $MAX_ITERATIONS); do
   # --- Pause/resume check (via Python IPC) ---
   _PAUSE_MEM_MB=$(_get_free_memory_mb)
@@ -512,6 +551,9 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   # --- Story-level iteration budget ---
   handle_story_budget "$i"
 
+  # Fire before_iteration plugin hook
+  _plugins_event before_iteration "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$i"
+
   # Run the selected tool with the ralph prompt
   run_tool_iteration
 
@@ -573,6 +615,9 @@ for i in $(seq 1 $MAX_ITERATIONS); do
 
   _log_event "INFO" "ralph" "iteration_end" "{\"iteration\":$i,\"exit_code\":$EXIT_CODE,\"duration_ms\":$((ITERATION_DURATION * 1000)),\"story_id\":\"$CURRENT_STORY_ID\"}"
 
+  # Fire after_iteration plugin hook
+  _plugins_event after_iteration "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$i"
+
   # --- Idle iteration detection ---
   handle_idle_loop "$EXIT_CODE" "$ITERATION_DURATION" "$i"
 
@@ -585,12 +630,14 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   if [ "$EXIT_CODE" -eq 124 ]; then
     handle_timeout "$i" "$ITERATION_DURATION"
     _log_event "ERROR" "ralph" "failure_recorded" "{\"iteration\":$i,\"story_id\":\"$CURRENT_STORY_ID\",\"failure_type\":\"timeout\",\"duration_ms\":$((ITERATION_DURATION * 1000))}"
+    _plugins_event story_failed "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$i"
   fi
 
   # Case 3: Crash (non-zero exit, not timeout)
   if [ "$EXIT_CODE" -ne 0 ] && [ "$EXIT_CODE" -ne 124 ]; then
     handle_crash "$EXIT_CODE" "$i" "$ITERATION_DURATION"
     _log_event "ERROR" "ralph" "failure_recorded" "{\"iteration\":$i,\"story_id\":\"$CURRENT_STORY_ID\",\"failure_type\":\"crash\",\"exit_code\":$EXIT_CODE}"
+    _plugins_event story_failed "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$i"
   fi
 
   # Case 4: Success (exit code 0, no COMPLETE signal)
@@ -690,6 +737,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
 
         echo "  [git] Story $sid ($title) completed — recording and committing"
         _log_event "INFO" "ralph" "story_completed" "{\"story_id\":\"$sid\",\"story_title\":\"$title\",\"exit_code\":$EXIT_CODE}"
+        _plugins_event story_complete "$sid" "$title" "$i"
 
         state_record_story_complete "$STATE_FILE" "$sid" "$EXIT_CODE" "$ITERATION_DURATION"
 
