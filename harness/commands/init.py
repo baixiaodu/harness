@@ -16,16 +16,21 @@ from harness.skill_manager import (
 )
 
 
-def _copy_compiled_lib(src: Path, dst: Path, force: bool) -> None:
-    """Copy .ralph/lib/ with compiled .so preference — no .py source files deployed."""
+def _copy_compiled_subdir(src: Path, dst: Path, subdir: str, force: bool) -> None:
+    """Copy a ``.ralph/<subdir>/`` tree using compiled .so artifacts when available.
+
+    Falls back to deploying .py sources if no compiled artifacts exist for
+    the current platform+Python ABI. ``force`` only matters on the .py
+    fallback path (controls overwrite of existing destination files).
+    """
     from harness.compile import (
-        get_compiled_lib_dir,
+        get_compiled_subdir,
         get_platform_key,
         get_python_tag,
         iter_compiled_artifacts,
     )
 
-    compiled_dir = get_compiled_lib_dir()
+    compiled_dir = get_compiled_subdir(subdir)
 
     if compiled_dir is None:
         # No compiled artifacts for this platform+Python — copy .py as-is (fallback)
@@ -40,8 +45,8 @@ def _copy_compiled_lib(src: Path, dst: Path, force: bool) -> None:
                     continue
                 _copy_template(item, dst / item.name, force=force)
         print(warn(
-            f"No pre-compiled .so for {get_python_tag()} on {get_platform_key()}"
-            " — deploying .py sources"
+            f"No pre-compiled .so for .ralph/{subdir}/ "
+            f"({get_python_tag()} on {get_platform_key()}) — deploying .py sources"
         ))
         return
 
@@ -63,7 +68,12 @@ def _copy_compiled_lib(src: Path, dst: Path, force: bool) -> None:
 
     so_count = len(list(dst.glob("*.so"))) + len(list(dst.glob("*.pyd")))
     py_count = len(list(dst.glob("*.py")))
-    print(info(f"  .ralph/lib/: {so_count} compiled .so + {py_count} .py"))
+    print(info(f"  .ralph/{subdir}/: {so_count} compiled .so + {py_count} .py"))
+
+
+def _copy_compiled_lib(src: Path, dst: Path, force: bool) -> None:
+    """Backward-compat wrapper — delegates to ``_copy_compiled_subdir(... 'lib' ...)``."""
+    _copy_compiled_subdir(src, dst, "lib", force)
 
 
 def _get_builtin_template() -> Path:
@@ -77,9 +87,12 @@ def _get_builtin_template() -> Path:
 
 def _copy_template(src: Path, dst: Path, force: bool = False) -> None:
     """Recursively copy src to dst, optionally overwriting."""
-    # Special handling for .ralph/lib/ — use compiled .so when available
-    if src.is_dir() and src.name == "lib" and ".ralph" in str(dst):
-        _copy_compiled_lib(src, dst, force)
+    # Special handling for compileable .ralph/ subdirs (lib/, extensions/) —
+    # use compiled .so when available
+    from harness.compile import COMPILED_SUBDIRS
+
+    if src.is_dir() and src.name in COMPILED_SUBDIRS and ".ralph" in str(dst):
+        _copy_compiled_subdir(src, dst, src.name, force)
         return
 
     if src.is_dir():

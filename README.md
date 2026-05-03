@@ -146,6 +146,9 @@ pytest
 
 # Run tests with coverage
 pytest --cov=harness --cov-report=html
+
+# Recompile .ralph plugins to Cython .so (runs automatically via pre-commit)
+python scripts/compile_ralph_lib.py
 ```
 
 ## License

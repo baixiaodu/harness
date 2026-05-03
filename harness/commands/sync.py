@@ -13,13 +13,8 @@ from pathlib import Path
 
 from harness.colors import error, info, ok, warn
 from harness.commands.common import resolve_project
-from harness.commands.init import _get_builtin_template
-from harness.compile import (
-    get_compiled_lib_dir,
-    get_platform_key,
-    get_python_tag,
-    iter_compiled_artifacts,
-)
+from harness.commands.init import _copy_compiled_subdir, _get_builtin_template
+from harness.compile import COMPILED_SUBDIRS
 
 
 def _get_template_version(template_dir: Path) -> str:
@@ -60,51 +55,13 @@ def _sync_ralph_dir(src: Path, dst: Path) -> list[str]:
         elif dest.is_dir():
             shutil.rmtree(dest)
 
-        # Use compiled .so for lib/ when available
-        if item.name == "lib" and item.is_dir():
-            _copy_lib_compiled(item, dest)
+        # Use compiled .so for compileable .ralph/ subdirs (lib/, extensions/)
+        if item.is_dir() and item.name in COMPILED_SUBDIRS:
+            _copy_compiled_subdir(item, dest, item.name, force=True)
         else:
             _safe_copy(item, dest)
         synced.append(item.name)
     return synced
-
-
-def _copy_lib_compiled(src: Path, dst: Path) -> None:
-    """Copy .ralph/lib/ using pre-compiled .so files — no .py source files deployed."""
-    compiled_dir = get_compiled_lib_dir()
-    dst.mkdir(parents=True, exist_ok=True)
-
-    if compiled_dir is None:
-        # No compiled artifacts for this platform+Python — fall back to .py sources
-        shutil.copytree(
-            src, dst,
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
-            symlinks=False,
-            dirs_exist_ok=True,
-        )
-        print(warn(
-            f"No pre-compiled .so for {get_python_tag()} on {get_platform_key()}"
-            " — deploying .py sources"
-        ))
-        return
-
-    # Copy compiled artifacts matching the current Python ABI tag only
-    for artifact in iter_compiled_artifacts(compiled_dir):
-        shutil.copy2(artifact, dst / artifact.name)
-
-    # Copy __init__.py only (no other .py source files)
-    init_py = src / "__init__.py"
-    if init_py.exists():
-        shutil.copy2(init_py, dst / "__init__.py")
-
-    # Copy non-Python files (e.g. resolve.sh)
-    for item in src.iterdir():
-        if item.suffix not in (".py", ".pyc", ".pyo", ".c") and not item.is_dir():
-            shutil.copy2(item, dst / item.name)
-
-    so_count = len(list(dst.glob("*.so"))) + len(list(dst.glob("*.pyd")))
-    py_count = len(list(dst.glob("*.py")))
-    print(info(f"  lib/: {so_count} compiled .so + {py_count} .py"))
 
 
 def _update_workspace_ralph(workspace: Path) -> bool:

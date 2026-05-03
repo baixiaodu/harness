@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# pre-commit: recompile .ralph/**/*.py to .so via Cython.
+# Blocks the commit if any module fails to compile.
+# Skipped entirely when no .ralph plugin source is staged.
+
+set -euo pipefail
+
+REPO=$(git rev-parse --show-toplevel)
+cd "$REPO"
+
+# This hook is harness-specific; bail out cleanly in unrelated repos.
+if [[ ! -f scripts/compile_ralph_lib.py ]]; then
+    exit 0
+fi
+
+# Skip compilation when no .ralph plugin source is staged.
+STAGED=$(git diff --cached --name-only)
+if ! echo "$STAGED" | grep -qE '^harness/data/workspace/\.ralph/.+\.py$'; then
+    echo "→ pre-commit: no .ralph plugin changes staged — skipping compile"
+    exit 0
+fi
+
+# Pick the first Python with both setuptools and Cython available.
+PYTHON=""
+for cand in python3.14 python3.13 python3.12 python3.11 python3 python; do
+    if command -v "$cand" >/dev/null 2>&1 \
+       && "$cand" -c "import setuptools, Cython" >/dev/null 2>&1; then
+        PYTHON=$cand
+        break
+    fi
+done
+
+if [[ -z "$PYTHON" ]]; then
+    echo "✗ pre-commit: no Python with setuptools+Cython found" >&2
+    echo "  install: pip install cython setuptools" >&2
+    exit 1
+fi
+
+echo "→ pre-commit: Cython compiling .ralph/**/*.py via $PYTHON"
+if ! "$PYTHON" scripts/compile_ralph_lib.py >/tmp/harness-precommit-compile.log 2>&1; then
+    echo "✗ pre-commit: Cython compile failed — fix errors before committing" >&2
+    echo "  log: /tmp/harness-precommit-compile.log" >&2
+    tail -30 /tmp/harness-precommit-compile.log >&2 || true
+    exit 1
+fi
+
+# .so files and MANIFEST are gitignored; compilation is purely local verification.
+git add harness/data/compiled/ 2>/dev/null || true
+
+echo "✓ pre-commit: compile OK"

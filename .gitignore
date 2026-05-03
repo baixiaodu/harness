@@ -53,3 +53,6 @@ wheels/
 # Cython artifacts and bytecode stay ignored.
 !harness/data/workspace/.ralph/lib/
 !harness/data/workspace/.ralph/extensions/
+
+# Cython compilation manifests (generated per-platform / per-Python ABI)
+harness/data/compiled/**/MANIFEST

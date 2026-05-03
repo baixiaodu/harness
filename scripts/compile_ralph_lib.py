@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Compile .ralph/lib/*.py to .so using Cython for the current platform.
+"""Compile every .py file under .ralph/ to .so using Cython for the current platform.
 
 Usage:
     python scripts/compile_ralph_lib.py [--output-dir DIR]
 
-Outputs compiled .so files to harness/data/compiled/{platform_key}/lib/
-by default, or to the specified output directory.
+Walks .ralph/ recursively and compiles each non-__init__ .py file. Output mirrors
+the source layout under harness/data/compiled/{platform_key}/<relpath>/.
 """
 
 from __future__ import annotations
@@ -20,12 +20,15 @@ from pathlib import Path
 # Files to skip (no meaningful logic to protect)
 SKIP_FILES = {"__init__.py"}
 
+# Directory parts that should never be walked into
+SKIP_DIR_PARTS = {"__pycache__", "_preprocessed", "_build_temp"}
+
 # Modules with Pydantic BaseModel methods that need ClassVar fix
 PYDANTIC_MODULES = {"schemas"}
 
 # Repo root (two levels up from this script)
 REPO_ROOT = Path(__file__).resolve().parent.parent
-RALPH_LIB = REPO_ROOT / "harness" / "data" / "workspace" / ".ralph" / "lib"
+RALPH_DIR = REPO_ROOT / "harness" / "data" / "workspace" / ".ralph"
 
 
 def get_platform_key() -> str:
@@ -45,12 +48,25 @@ def get_platform_key() -> str:
     return f"{system}-{machine}"
 
 
-def find_py_files(lib_dir: Path) -> list[Path]:
-    """Find all .py files in lib/ except __init__.py."""
+def find_py_files(src_dir: Path) -> list[Path]:
+    """Find compilable .py files directly under ``src_dir`` (non-recursive)."""
     return sorted(
-        f for f in lib_dir.glob("*.py")
+        f for f in src_dir.glob("*.py")
         if f.name not in SKIP_FILES
     )
+
+
+def find_compile_subdirs(ralph_dir: Path) -> list[Path]:
+    """Walk ``ralph_dir`` and return every subdir that holds a compilable .py file."""
+    subdirs: set[Path] = set()
+    for py_file in ralph_dir.rglob("*.py"):
+        if py_file.name in SKIP_FILES:
+            continue
+        rel_parts = py_file.relative_to(ralph_dir).parts
+        if any(part in SKIP_DIR_PARTS for part in rel_parts):
+            continue
+        subdirs.add(py_file.parent)
+    return sorted(subdirs)
 
 
 def _convert_relative_imports(lines: list[str]) -> list[str]:
@@ -244,8 +260,12 @@ def preprocess_for_cython(py_file: Path) -> Path:
     return temp_file
 
 
-def compile_with_cython(py_files: list[Path], output_dir: Path) -> list[Path]:
-    """Compile .py files to .so using Cython + setuptools."""
+def compile_with_cython(py_files: list[Path], output_dir: Path, src_dir: Path) -> list[Path]:
+    """Compile .py files to .so using Cython + setuptools.
+
+    ``src_dir`` is the directory holding the source .py files; its
+    ``_preprocessed/`` scratch dir is removed at the end.
+    """
     try:
         from Cython.Build import cythonize
     except ImportError:
@@ -304,7 +324,7 @@ def compile_with_cython(py_files: list[Path], output_dir: Path) -> list[Path]:
     # Cleanup
     if build_temp.exists():
         shutil.rmtree(build_temp, ignore_errors=True)
-    preprocessed_dir = RALPH_LIB / "_preprocessed"
+    preprocessed_dir = src_dir / "_preprocessed"
     if preprocessed_dir.exists():
         shutil.rmtree(preprocessed_dir, ignore_errors=True)
 
@@ -313,9 +333,9 @@ def compile_with_cython(py_files: list[Path], output_dir: Path) -> list[Path]:
 
 def main() -> int:
     import argparse
-    parser = argparse.ArgumentParser(description="Compile .ralph/lib/*.py to .so")
+    parser = argparse.ArgumentParser(description="Compile .ralph/**/*.py to .so")
     parser.add_argument("--output-dir", type=str, default=None,
-                        help="Output directory (default: harness/data/compiled/{platform}/lib/)")
+                        help="Output base directory (default: harness/data/compiled/{platform}/)")
     parser.add_argument("--clean", action="store_true",
                         help="Remove compiled output before building")
     args = parser.parse_args()
@@ -324,41 +344,49 @@ def main() -> int:
     print(f"Platform: {platform_key}")
     print(f"Python: {sys.version}")
 
-    if not RALPH_LIB.is_dir():
-        print(f"ERROR: {RALPH_LIB} not found", file=sys.stderr)
+    if not RALPH_DIR.is_dir():
+        print(f"ERROR: {RALPH_DIR} not found", file=sys.stderr)
         return 1
 
-    py_files = find_py_files(RALPH_LIB)
-    if not py_files:
+    subdirs = find_compile_subdirs(RALPH_DIR)
+    if not subdirs:
         print("No .py files found to compile")
         return 0
 
-    print(f"Compiling {len(py_files)} files...")
-
     if args.output_dir:
-        output_dir = Path(args.output_dir)
+        base_output = Path(args.output_dir)
     else:
-        output_dir = REPO_ROOT / "harness" / "data" / "compiled" / platform_key / "lib"
+        base_output = REPO_ROOT / "harness" / "data" / "compiled" / platform_key
 
-    if args.clean and output_dir.exists():
-        shutil.rmtree(output_dir)
-        print(f"Cleaned: {output_dir}")
+    if args.clean and base_output.exists():
+        shutil.rmtree(base_output)
+        print(f"Cleaned: {base_output}")
 
-    compiled = compile_with_cython(py_files, output_dir)
+    total_compiled = 0
+    total_files = 0
+    for src_dir in subdirs:
+        py_files = find_py_files(src_dir)
+        if not py_files:
+            continue
+        rel = src_dir.relative_to(RALPH_DIR)
+        out_dir = base_output if rel == Path(".") else base_output / rel
+        print(f"\n=== Compiling {rel}/ ({len(py_files)} files) ===")
+        compiled = compile_with_cython(py_files, out_dir, src_dir)
+        total_compiled += len(compiled)
+        total_files += len(py_files)
 
-    print(f"\nCompiled {len(compiled)}/{len(py_files)} modules to {output_dir}")
+    print(f"\nCompiled {total_compiled}/{total_files} modules to {base_output}")
 
-    if compiled:
-        # Write a manifest for runtime detection
-        manifest = output_dir.parent / "MANIFEST"
+    if total_compiled:
+        manifest = base_output / "MANIFEST"
         manifest.write_text(
             f"platform: {platform_key}\n"
             f"python: {sys.version_info.major}.{sys.version_info.minor}\n"
-            f"modules: {len(compiled)}\n",
+            f"modules: {total_compiled}\n",
             encoding="utf-8",
         )
 
-    return 0 if len(compiled) == len(py_files) else 1
+    return 0 if total_compiled == total_files else 1
 
 
 if __name__ == "__main__":

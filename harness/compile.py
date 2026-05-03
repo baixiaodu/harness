@@ -7,6 +7,10 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
+# Subdirectories under .ralph/ that participate in the Cython compile pipeline.
+# Anything not listed here is deployed as plain source.
+COMPILED_SUBDIRS: tuple[str, ...] = ("lib", "extensions")
+
 
 def get_python_tag() -> str:
     """Return the CPython ABI tag for the current interpreter, e.g. 'cpython-313'.
@@ -52,20 +56,17 @@ def get_platform_key() -> str:
     return f"{system}-{machine}"
 
 
-def get_compiled_lib_dir() -> Path | None:
-    """Return the pre-compiled .ralph/lib/ directory for the current platform AND Python.
+def get_compiled_subdir(name: str) -> Path | None:
+    """Return ``harness/data/compiled/<platform>/<name>/`` when it holds ABI-compatible artifacts.
 
-    Returns None when:
-    - no compiled directory exists for this platform, or
-    - the directory contains no artifacts matching the current Python ABI tag
-      (e.g. running on 3.13 against a directory of `cpython-314-*.so` files).
-
-    A None return triggers callers to fall back to deploying .py source files.
+    Returns None when the directory does not exist or contains no .so/.pyd
+    matching the current Python ABI tag. A None return signals callers to
+    fall back to deploying .py source files for that subdir.
     """
     harness_pkg = Path(__file__).parent
     compiled_root = harness_pkg / "data" / "compiled"
     platform_key = get_platform_key()
-    platform_dir = compiled_root / platform_key / "lib"
+    platform_dir = compiled_root / platform_key / name
 
     if not platform_dir.is_dir():
         return None
@@ -74,6 +75,11 @@ def get_compiled_lib_dir() -> Path | None:
         return platform_dir
 
     return None
+
+
+def get_compiled_lib_dir() -> Path | None:
+    """Backward-compat alias for ``get_compiled_subdir('lib')``."""
+    return get_compiled_subdir("lib")
 
 
 def get_compiled_and_source_lists(

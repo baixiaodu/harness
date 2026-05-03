@@ -200,25 +200,53 @@ def _search_paths(project_dir: Path, runtime_dir: Path) -> list[Path]:
 
 
 def _iter_plugin_files(directory: Path) -> Iterable[Path]:
+    """Yield plugin module files (.py or compiled .so/.pyd).
+
+    Modules are keyed by stem (e.g. ``noop`` from ``noop.py`` or
+    ``noop.cpython-314-darwin.so``). When both forms exist for the same
+    module the compiled form wins, matching the deploy contract used by
+    ``harness init`` / ``harness sync``.
+    """
+    by_stem: dict[str, Path] = {}
     for entry in sorted(directory.iterdir()):
         if not entry.is_file():
             continue
-        if entry.suffix != ".py":
-            continue
         if entry.name.startswith("_"):
             continue
-        yield entry
+
+        # Compiled extension: noop.cpython-314-darwin.so → stem 'noop'
+        if entry.suffix in (".so", ".pyd"):
+            stem = entry.name.split(".", 1)[0]
+            by_stem[stem] = entry  # compiled overrides any pure .py
+            continue
+
+        # Pure Python: noop.py → stem 'noop'
+        if entry.suffix == ".py":
+            stem = entry.stem
+            by_stem.setdefault(stem, entry)
+
+    yield from sorted(by_stem.values())
 
 
 def _import_module(file_path: Path):
     """Load a plugin file as an isolated module.
 
-    The module is registered in sys.modules under a synthetic name keyed
-    on the absolute path so duplicate basenames in different directories
-    do not collide.
+    For .py sources, the module is registered in sys.modules under a
+    synthetic name keyed on the absolute path so duplicate basenames in
+    different directories do not collide.
+
+    For compiled .so/.pyd extensions the spec name's final segment MUST
+    match the embedded ``PyInit_<stem>`` symbol — otherwise Python cannot
+    locate the init function. Same-stem extensions in different directories
+    therefore share a sys.modules slot (later one wins); plugin authors who
+    need both should rename one of them.
     """
     abs_path = file_path.resolve()
-    mod_name = "ralph_plugin_" + str(abs(hash(str(abs_path))))
+    if file_path.suffix in (".so", ".pyd"):
+        # Filename pattern: noop.cpython-314-darwin.so → stem 'noop'
+        mod_name = file_path.name.split(".", 1)[0]
+    else:
+        mod_name = "ralph_plugin_" + str(abs(hash(str(abs_path))))
     spec = importlib.util.spec_from_file_location(mod_name, abs_path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot build import spec for {abs_path}")
