@@ -221,7 +221,10 @@ _plugins_event() {
 
 cleanup_on_exit() {
   local exit_code=$?
-  # Fire session_end first so plugins can flush before state is finalized
+  # Teardown plugins (worktree cleanup, etc.) before session_end
+  python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" sandbox_teardown "" \
+    --input "{\"project_dir\":\"${PROJECT_DIR:-}\",\"runtime_dir\":\"${RALPH_TEMPLATES_DIR:-}\"}" >/dev/null 2>&1 || true
+  # Fire session_end so plugins can flush before state is finalized
   _plugins_event session_end "" "" 0
   _cleanup_children
   if [ -f "$STATE_FILE" ]; then
@@ -440,7 +443,22 @@ export RALPH_WRAPPER_CMD RALPH_PLUGIN_SANDBOX
 if [ "$_PLUGINS_LOADED_COUNT" -gt 0 ] || [ "$RALPH_PLUGIN_SANDBOX" != "noop" ] || [ -n "$RALPH_WRAPPER_CMD" ]; then
   echo "[plugins] loaded=$_PLUGINS_LOADED_COUNT sandbox=$RALPH_PLUGIN_SANDBOX wrapper=[$RALPH_WRAPPER_CMD]"
 fi
-unset _PLUGINS_CTX_JSON _PLUGINS_INIT_RESULT _PLUGINS_LOADED_COUNT
+unset _PLUGINS_INIT_RESULT _PLUGINS_LOADED_COUNT
+
+# --- Plugin lifecycle: call setup() on sandbox + directory providers ---
+_SETUP_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" sandbox_setup "" \
+  --input "$_PLUGINS_CTX_JSON" 2>/dev/null || echo '{"ok":false}')
+_SETUP_OK=$(echo "$_SETUP_RESULT" | jq -r '.ok // false')
+if [ "$_SETUP_OK" != "true" ]; then
+  _SETUP_ERRORS=$(echo "$_SETUP_RESULT" | jq -r '.errors // [] | join(", ")')
+  echo "[plugins] WARNING: setup had errors: $_SETUP_ERRORS"
+fi
+RALPH_WORKDIR=$(echo "$_SETUP_RESULT" | jq -r '.workdir // ""')
+if [ -n "$RALPH_WORKDIR" ]; then
+  export RALPH_WORKDIR
+  echo "[plugins] workdir=$RALPH_WORKDIR"
+fi
+unset _PLUGINS_CTX_JSON _SETUP_RESULT _SETUP_OK
 
 for i in $(seq 1 $MAX_ITERATIONS); do
   # --- Pause/resume check (via Python IPC) ---
@@ -553,6 +571,18 @@ for i in $(seq 1 $MAX_ITERATIONS); do
 
   # Fire before_iteration plugin hook
   _plugins_event before_iteration "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$i"
+
+  # Refresh workdir from directory provider (worktree may change per story)
+  if [ -n "${RALPH_WORKDIR:-}" ]; then
+    _WD_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" plugins_workdir "" \
+      --input "{\"project_dir\":\"$PROJECT_DIR\",\"runtime_dir\":\"$RALPH_TEMPLATES_DIR\",\"story_id\":\"$CURRENT_STORY_ID\",\"iteration\":$i}" 2>/dev/null || echo '{}')
+    _NEW_WD=$(echo "$_WD_RESULT" | jq -r '.workdir // ""')
+    if [ -n "$_NEW_WD" ]; then
+      RALPH_WORKDIR="$_NEW_WD"
+      export RALPH_WORKDIR
+    fi
+    unset _WD_RESULT _NEW_WD
+  fi
 
   # Run the selected tool with the ralph prompt
   run_tool_iteration

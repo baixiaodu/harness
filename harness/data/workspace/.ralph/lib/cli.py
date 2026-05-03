@@ -122,6 +122,9 @@ CMD_MAP = {
     # Plugin pipeline
     "plugins_init",
     "plugins_event",
+    "sandbox_setup",
+    "sandbox_teardown",
+    "plugins_workdir",
 }
 
 # ---------------------------------------------------------------------------
@@ -318,7 +321,7 @@ def _cmd_plugins_init(path: Path | None, data: dict) -> object:
     """Discover plugins, fire session_start, return wrapper command vector.
 
     Input is the full IterationContext (project_dir, runtime_dir, ...).
-    Output: {"wrapper": [...], "loaded": [...], "prompt_suffix": "...", "cancel": bool}
+    Output: {"wrapper": [...], "loaded": [...], "workdir": "...", "prompt_suffix": "...", "cancel": bool}
     """
     from lib.plugin_api import IterationContext
     from lib.plugin_loader import load_plugins
@@ -331,6 +334,9 @@ def _cmd_plugins_init(path: Path | None, data: dict) -> object:
         "loaded": registry.loaded_plugins,
         "sandbox": registry.sandbox.name,
     }
+    workdir = registry.workdir(ctx)
+    if workdir:
+        out["workdir"] = str(workdir)
     if hook_result.get("prompt_suffix"):
         out["prompt_suffix"] = hook_result["prompt_suffix"]
     if hook_result.get("cancel"):
@@ -367,6 +373,95 @@ def _cmd_plugins_event(path: Path | None, data: dict) -> object:
     if hook_result.get("cancel"):
         out["cancel"] = True
     return out
+
+
+@register("sandbox_setup")
+def _cmd_sandbox_setup(path: Path | None, data: dict) -> object:
+    """Call setup() on sandbox and directory provider (if registered).
+
+    Output: {"ok": bool, "workdir": str | null, "errors": [...]}
+    Errors in one do not block the other.
+    """
+    from lib.plugin_api import IterationContext
+    from lib.plugin_loader import get_registry, load_plugins
+
+    ctx = IterationContext.from_json(data)
+    registry = get_registry()
+    if not registry.loaded_plugins:
+        registry = load_plugins(ctx.project_dir, ctx.runtime_dir)
+
+    errors: list[str] = []
+    try:
+        registry.sandbox.setup(ctx)
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"sandbox.{registry.sandbox.name}.setup: {e}")
+
+    provider = registry.directory_provider
+    if provider is not None:
+        try:
+            provider.setup(ctx)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"directory.{provider.name}.setup: {e}")
+
+    out: dict = {"ok": len(errors) == 0}
+    if errors:
+        out["errors"] = errors
+
+    workdir = registry.workdir(ctx)
+    if workdir:
+        out["workdir"] = str(workdir)
+    return out
+
+
+@register("sandbox_teardown")
+def _cmd_sandbox_teardown(path: Path | None, data: dict) -> object:
+    """Call teardown() on directory provider (reverse order) then sandbox.
+
+    Output: {"ok": bool, "errors": [...]}
+    """
+    from lib.plugin_api import IterationContext
+    from lib.plugin_loader import get_registry, load_plugins
+
+    ctx = IterationContext.from_json(data)
+    registry = get_registry()
+    if not registry.loaded_plugins:
+        registry = load_plugins(ctx.project_dir, ctx.runtime_dir)
+
+    errors: list[str] = []
+    provider = registry.directory_provider
+    if provider is not None:
+        try:
+            provider.teardown(ctx)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"directory.{provider.name}.teardown: {e}")
+
+    try:
+        registry.sandbox.teardown(ctx)
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"sandbox.{registry.sandbox.name}.teardown: {e}")
+
+    out: dict = {"ok": len(errors) == 0}
+    if errors:
+        out["errors"] = errors
+    return out
+
+
+@register("plugins_workdir")
+def _cmd_plugins_workdir(path: Path | None, data: dict) -> object:
+    """Resolve the current working directory from the directory provider.
+
+    Output: {"workdir": str | null}
+    """
+    from lib.plugin_api import IterationContext
+    from lib.plugin_loader import get_registry, load_plugins
+
+    ctx = IterationContext.from_json(data)
+    registry = get_registry()
+    if not registry.loaded_plugins:
+        registry = load_plugins(ctx.project_dir, ctx.runtime_dir)
+
+    workdir = registry.workdir(ctx)
+    return {"workdir": str(workdir) if workdir else None}
 
 
 def _dispatch(command: str, path: Path | None, data: dict) -> object:

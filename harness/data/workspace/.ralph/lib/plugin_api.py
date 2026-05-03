@@ -103,10 +103,36 @@ class SandboxPlugin(Protocol):
     def teardown(self, ctx: IterationContext) -> None: ...
 
 
+@runtime_checkable
+class DirectoryProvider(Protocol):
+    """Directory provider plugin contract.
+
+    Influences the working directory for the iteration.
+    Orthogonal to SandboxPlugin: sandbox = execution environment prefix,
+    directory = where the command runs. Both compose naturally:
+
+        docker exec -w <workdir> <container> claude ...
+
+    The worktree extension registers here, not as a sandbox.
+    """
+
+    name: str
+
+    def resolve_dir(self, ctx: IterationContext) -> Path | None:
+        """Return the working directory for this iteration, or None to use default."""
+        ...
+
+    def setup(self, ctx: IterationContext) -> None: ...
+
+    def teardown(self, ctx: IterationContext) -> None: ...
+
+
 class PluginAPI(Protocol):
     """API handed to plugin `register(api)` functions."""
 
     def register_sandbox(self, plugin: SandboxPlugin) -> None: ...
+
+    def register_directory(self, provider: DirectoryProvider) -> None: ...
 
     def on(self, event: EventName, callback: HookCallback) -> None: ...
 

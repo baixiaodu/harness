@@ -23,8 +23,11 @@ run_tool_iteration() {
     return
   fi
 
-  # Claude: run from PROJECT_DIR so file ops target the right place
-  if [ -n "$PROJECT_DIR" ]; then
+  # Claude: run from RALPH_WORKDIR (worktree) or PROJECT_DIR so file ops target the right place
+  if [ -n "${RALPH_WORKDIR:-}" ]; then
+    cd "$RALPH_WORKDIR"
+    echo "  [ralph] Working directory (worktree): $(pwd)"
+  elif [ -n "$PROJECT_DIR" ]; then
     cd "$PROJECT_DIR"
     echo "  [ralph] Working directory: $(pwd)"
   elif [ "$RALPH_RUNTIME_DIR" = "$RALPH_TEMPLATES_DIR" ]; then
@@ -91,6 +94,20 @@ run_tool_iteration() {
   local -a _WRAPPER=()
   if [ -n "${RALPH_WRAPPER_CMD:-}" ]; then
     read -r -a _WRAPPER <<< "$RALPH_WRAPPER_CMD"
+  fi
+
+  # When both a sandbox wrapper (docker-bridge) and a workdir override
+  # (worktree) are active, replace the -w flag in the wrapper with the
+  # worktree path. This composes: docker exec -w /ws/.ralph-wt/US1 box claude ...
+  if [ -n "${RALPH_WORKDIR:-}" ] && [ ${#_WRAPPER[@]} -gt 0 ]; then
+    local _wi=0
+    while [ $_wi -lt ${#_WRAPPER[@]} ]; do
+      if [ "${_WRAPPER[$_wi]}" = "-w" ] && [ $((_wi + 1)) -lt ${#_WRAPPER[@]} ]; then
+        _WRAPPER[$((_wi + 1))]="$RALPH_WORKDIR"
+        break
+      fi
+      _wi=$((_wi + 1))
+    done
   fi
 
   if [ -n "$TIMEOUT_CMD" ]; then

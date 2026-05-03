@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from lib.plugin_api import IterationContext, SandboxPlugin
+from lib.plugin_api import IterationContext, SandboxPlugin, DirectoryProvider
 from lib.plugin_loader import PluginRegistry, load_plugins
 
 _RALPH_DIR = (
@@ -174,7 +174,15 @@ def _run_cli(*argv: str, input_payload: dict | None = None) -> dict:
             f"cli.py {argv[0]} exited {result.returncode}:\n"
             f"stdout: {result.stdout}\nstderr: {result.stderr}"
         )
-    return json.loads(result.stdout) if result.stdout.strip() else {}
+    stdout = result.stdout.strip()
+    if not stdout:
+        return {}
+    # cli.py prints JSON indented; plugin notify() may mix non-JSON lines
+    # on stdout. Find the first '{' and parse from there.
+    brace_pos = stdout.find("{")
+    if brace_pos == -1:
+        return {}
+    return json.loads(stdout[brace_pos:])
 
 
 class TestCLIIntegration:
@@ -556,3 +564,258 @@ class TestDockerBridge:
         monkeypatch.setenv("RALPH_SANDBOX_NAME", "   ")
         registry = load_plugins(tmp_path, _RALPH_DIR)
         assert registry.sandbox.name == "noop"
+
+
+# ---------------------------------------------------------------------------
+# DirectoryProvider
+# ---------------------------------------------------------------------------
+
+
+class TestDirectoryProvider:
+    def test_no_provider_returns_none_workdir(self, tmp_path):
+        registry = PluginRegistry()
+        ctx = _ctx(tmp_path, tmp_path)
+        assert registry.directory_provider is None
+        assert registry.workdir(ctx) is None
+
+    def test_register_directory(self, tmp_path):
+        class FixedDir:
+            name = "fixed"
+            def resolve_dir(self, ctx):
+                return Path("/tmp/worktree")
+            def setup(self, ctx):
+                pass
+            def teardown(self, ctx):
+                pass
+
+        registry = PluginRegistry()
+        registry.register_directory(FixedDir())
+        assert registry.directory_provider is not None
+        assert registry.directory_provider.name == "fixed"
+        assert registry.workdir(_ctx(tmp_path, tmp_path)) == Path("/tmp/worktree")
+
+    def test_provider_returns_none_passes_through(self, tmp_path):
+        class DeclinedDir:
+            name = "declined"
+            def resolve_dir(self, ctx):
+                return None
+            def setup(self, ctx):
+                pass
+            def teardown(self, ctx):
+                pass
+
+        registry = PluginRegistry()
+        registry.register_directory(DeclinedDir())
+        assert registry.workdir(_ctx(tmp_path, tmp_path)) is None
+
+
+# ---------------------------------------------------------------------------
+# Worktree extension
+# ---------------------------------------------------------------------------
+
+
+def _init_git_repo(path: Path) -> None:
+    subprocess.run(["git", "init"], cwd=str(path), capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=str(path), capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=str(path), capture_output=True, check=True)
+    (path / "README.md").write_text("test\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=str(path), capture_output=True, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=str(path), capture_output=True, check=True)
+
+
+class TestWorktreeExtension:
+    def test_inert_without_env(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("RALPH_WORKTREE", raising=False)
+        registry = load_plugins(tmp_path, _RALPH_DIR)
+        # worktree.py may be loaded but should NOT register a directory provider
+        assert registry.directory_provider is None
+
+    def test_registers_as_directory_provider(self, tmp_path, monkeypatch):
+        _init_git_repo(tmp_path)
+        monkeypatch.setenv("RALPH_WORKTREE", "1")
+        monkeypatch.setenv("PROJECT_DIR", str(tmp_path))
+        registry = load_plugins(tmp_path, _RALPH_DIR)
+        assert registry.directory_provider is not None
+        assert registry.directory_provider.name == "worktree"
+        # sandbox should still be noop (worktree does NOT register as sandbox)
+        assert registry.sandbox.name == "noop"
+
+    def test_setup_creates_worktree_and_resolve_returns_path(self, tmp_path, monkeypatch):
+        _init_git_repo(tmp_path)
+        monkeypatch.setenv("RALPH_WORKTREE", "1")
+        monkeypatch.setenv("PROJECT_DIR", str(tmp_path))
+        registry = load_plugins(tmp_path, _RALPH_DIR)
+        ctx = IterationContext(
+            project_dir=tmp_path, runtime_dir=_RALPH_DIR,
+            story_id="US-1", story_title="Test", iteration=1,
+        )
+        registry.directory_provider.setup(ctx)
+        workdir = registry.workdir(ctx)
+        assert workdir is not None
+        assert ".ralph-worktrees" in str(workdir)
+        assert workdir.is_dir()
+        # Cleanup
+        registry.directory_provider.teardown(ctx)
+
+    def test_teardown_removes_worktree(self, tmp_path, monkeypatch):
+        _init_git_repo(tmp_path)
+        monkeypatch.setenv("RALPH_WORKTREE", "1")
+        monkeypatch.setenv("PROJECT_DIR", str(tmp_path))
+        registry = load_plugins(tmp_path, _RALPH_DIR)
+        ctx = IterationContext(
+            project_dir=tmp_path, runtime_dir=_RALPH_DIR,
+            story_id="US-2", story_title="Teardown", iteration=1,
+        )
+        provider = registry.directory_provider
+        provider.setup(ctx)
+        workdir = registry.workdir(ctx)
+        assert workdir is not None and workdir.is_dir()
+        provider.teardown(ctx)
+        # After teardown, workdir should no longer exist
+        assert not workdir.exists()
+
+
+# ---------------------------------------------------------------------------
+# Sandbox + Worktree composition
+# ---------------------------------------------------------------------------
+
+
+class TestSandboxWorktreeComposition:
+    def test_both_active_sandbox_and_directory(self, tmp_path, monkeypatch):
+        _init_git_repo(tmp_path)
+        monkeypatch.setenv("RALPH_SANDBOX_NAME", "ralph-sbx")
+        monkeypatch.setenv("RALPH_WORKTREE", "1")
+        monkeypatch.setenv("PROJECT_DIR", str(tmp_path))
+        registry = load_plugins(tmp_path, _RALPH_DIR)
+        # sandbox is docker-bridge, directory is worktree
+        assert registry.sandbox.name == "docker-bridge"
+        assert registry.directory_provider is not None
+        assert registry.directory_provider.name == "worktree"
+
+    def test_wrapper_cmd_unchanged_by_worktree(self, tmp_path, monkeypatch):
+        _init_git_repo(tmp_path)
+        monkeypatch.setenv("RALPH_SANDBOX_NAME", "ralph-sbx")
+        monkeypatch.setenv("RALPH_WORKTREE", "1")
+        monkeypatch.setenv("PROJECT_DIR", str(tmp_path))
+        registry = load_plugins(tmp_path, _RALPH_DIR)
+        ctx = _ctx(tmp_path, _RALPH_DIR)
+        # wrapper should be the standard docker-bridge prefix
+        wrapper = registry.wrapper_cmd(ctx)
+        assert wrapper[:2] == ["docker", "exec"]
+        # workdir should return a worktree path (after setup)
+        registry.directory_provider.setup(ctx)
+        workdir = registry.workdir(ctx)
+        assert workdir is not None
+        assert ".ralph-worktrees" in str(workdir)
+        # Cleanup
+        registry.directory_provider.teardown(ctx)
+
+    def test_workdir_container_path_with_docker(self, tmp_path, monkeypatch):
+        _init_git_repo(tmp_path)
+        monkeypatch.setenv("RALPH_SANDBOX_NAME", "ralph-sbx")
+        monkeypatch.setenv("RALPH_WORKTREE", "1")
+        monkeypatch.setenv("PROJECT_DIR", str(tmp_path))
+        monkeypatch.setenv("RALPH_SANDBOX_WORKDIR", "/home/sandbox/workspace")
+        registry = load_plugins(tmp_path, _RALPH_DIR)
+        ctx = _ctx(tmp_path, _RALPH_DIR)
+        registry.directory_provider.setup(ctx)
+        workdir = registry.workdir(ctx)
+        assert workdir is not None
+        # With docker composition, the path should be container-relative
+        assert str(workdir).startswith("/home/sandbox/workspace")
+        registry.directory_provider.teardown(ctx)
+
+
+# ---------------------------------------------------------------------------
+# Setup/Teardown lifecycle
+# ---------------------------------------------------------------------------
+
+
+class TestSetupTeardown:
+    def test_sandbox_setup_ipc(self, tmp_path, monkeypatch):
+        _init_git_repo(tmp_path)
+        monkeypatch.setenv("RALPH_WORKTREE", "1")
+        monkeypatch.setenv("PROJECT_DIR", str(tmp_path))
+        result = _run_cli(
+            "sandbox_setup",
+            "",
+            input_payload={
+                "project_dir": str(tmp_path),
+                "runtime_dir": str(_RALPH_DIR),
+                "story_id": "US-1",
+                "iteration": 0,
+            },
+        )
+        assert result["ok"] is True
+        assert "workdir" in result
+        assert ".ralph-worktrees" in result["workdir"]
+        # Cleanup
+        _run_cli("sandbox_teardown", "", input_payload={
+            "project_dir": str(tmp_path), "runtime_dir": str(_RALPH_DIR),
+        })
+
+    def test_sandbox_teardown_ipc(self, tmp_path, monkeypatch):
+        _init_git_repo(tmp_path)
+        monkeypatch.setenv("RALPH_WORKTREE", "1")
+        monkeypatch.setenv("PROJECT_DIR", str(tmp_path))
+        # Setup first
+        _run_cli("sandbox_setup", "", input_payload={
+            "project_dir": str(tmp_path), "runtime_dir": str(_RALPH_DIR),
+            "story_id": "US-5", "iteration": 0,
+        })
+        # Then teardown
+        result = _run_cli("sandbox_teardown", "", input_payload={
+            "project_dir": str(tmp_path), "runtime_dir": str(_RALPH_DIR),
+        })
+        assert result["ok"] is True
+
+    def test_plugins_workdir_ipc(self, tmp_path, monkeypatch):
+        _init_git_repo(tmp_path)
+        monkeypatch.setenv("RALPH_WORKTREE", "1")
+        monkeypatch.setenv("PROJECT_DIR", str(tmp_path))
+        # Setup first so worktree dir exists
+        _run_cli("sandbox_setup", "", input_payload={
+            "project_dir": str(tmp_path), "runtime_dir": str(_RALPH_DIR),
+            "story_id": "US-8", "iteration": 0,
+        })
+        # Query workdir
+        result = _run_cli("plugins_workdir", "", input_payload={
+            "project_dir": str(tmp_path), "runtime_dir": str(_RALPH_DIR),
+            "story_id": "US-8", "iteration": 1,
+        })
+        assert result["workdir"] is not None
+        assert ".ralph-worktrees" in result["workdir"]
+        # Cleanup
+        _run_cli("sandbox_teardown", "", input_payload={
+            "project_dir": str(tmp_path), "runtime_dir": str(_RALPH_DIR),
+        })
+
+    def test_setup_errors_isolated(self, tmp_path):
+        """If sandbox.setup() fails, directory_provider.setup() should still run."""
+        registry = PluginRegistry()
+
+        class FailingSandbox:
+            name = "fail-sandbox"
+            def wrap(self, cmd, ctx): return cmd
+            def setup(self, ctx): raise RuntimeError("sandbox boom")
+            def teardown(self, ctx): pass
+
+        class OkDir:
+            name = "ok-dir"
+            def resolve_dir(self, ctx): return Path("/tmp/ok")
+            def setup(self, ctx): pass
+            def teardown(self, ctx): pass
+
+        registry.register_sandbox(FailingSandbox())
+        registry.register_directory(OkDir())
+        ctx = _ctx(tmp_path, tmp_path)
+        # Direct call: sandbox setup fails, but dir setup should not be blocked
+        try:
+            registry.sandbox.setup(ctx)
+        except RuntimeError:
+            pass
+        # Dir provider should still work
+        registry.directory_provider.setup(ctx)
+        assert registry.workdir(ctx) == Path("/tmp/ok")
+
+

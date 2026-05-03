@@ -34,6 +34,7 @@ from typing import Iterable
 
 from .plugin_api import (
     CommandHandler,
+    DirectoryProvider,
     EventName,
     HookCallback,
     HookResult,
@@ -75,6 +76,7 @@ class PluginRegistry:
 
     def __init__(self) -> None:
         self._sandbox: SandboxPlugin = _NoopSandbox()
+        self._directory: DirectoryProvider | None = None
         self._hooks: dict[str, list[HookCallback]] = {}
         self._commands: dict[str, CommandHandler] = {}
         self._loaded_plugins: list[str] = []
@@ -83,6 +85,9 @@ class PluginRegistry:
 
     def register_sandbox(self, plugin: SandboxPlugin) -> None:
         self._sandbox = plugin
+
+    def register_directory(self, provider: DirectoryProvider) -> None:
+        self._directory = provider
 
     def on(self, event: EventName, callback: HookCallback) -> None:
         self._hooks.setdefault(event, []).append(callback)
@@ -102,6 +107,20 @@ class PluginRegistry:
     @property
     def sandbox(self) -> SandboxPlugin:
         return self._sandbox
+
+    @property
+    def directory_provider(self) -> DirectoryProvider | None:
+        return self._directory
+
+    def workdir(self, ctx: IterationContext) -> Path | None:
+        """Return the resolved working directory from the directory provider.
+
+        Returns None if no provider is registered or the provider declines
+        to override the directory.
+        """
+        if self._directory is None:
+            return None
+        return self._directory.resolve_dir(ctx)
 
     @property
     def loaded_plugins(self) -> list[str]:
