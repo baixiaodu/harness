@@ -21,28 +21,33 @@ and the noop sandbox stays active. Users opt in by exporting:
 then starting ralph as usual. The plugin pipeline picks the sandbox up
 on next session_start.
 
-## What it does NOT do
+## Container name validation
 
-- Does **not** start the container. The container must already be
-  running (`oh run <name>` or `docker compose up`). If it isn't,
-  `docker exec` will fail and Ralph treats that iteration as a crash.
-- Does **not** stop / clean up the container on `session_end`. Long-
-  lived containers across sessions are intentional — destroying them
-  would defeat the point of warm sandboxing.
+Only alphanumeric characters, dash, dot, and underscore are allowed in
+the container name. Shell metacharacters are rejected to prevent
+command injection via `docker exec`.
 
-These are deliberate omissions for the tracer-bullet release. Future
-revisions can layer auto-start / health-check on top without changing
-the public contract.
+## Lifecycle
+
+- setup(): runs `docker exec <container> true` as a health check.
+  Logs a warning on failure but does not raise — the container may
+  start after ralph.
+- teardown(): no-op. Long-lived containers across sessions are
+  intentional — destroying them would defeat the point of warm sandboxing.
 """
 from __future__ import annotations
 
 import os
+import re
+import subprocess
 from typing import Final
 
 from lib.plugin_api import IterationContext, PluginAPI
 
 _DEFAULT_USER: Final[str] = "sandbox"
 _DEFAULT_WORKDIR: Final[str] = "/home/sandbox/workspace"
+
+_VALID_CONTAINER_RE: Final = re.compile(r"^[\w.-]+$")
 
 
 class DockerBridgeSandbox:
@@ -69,7 +74,21 @@ class DockerBridgeSandbox:
         ]
 
     def setup(self, ctx: IterationContext) -> None:
-        return None
+        try:
+            subprocess.run(
+                ["docker", "exec", self._container, "true"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+        except subprocess.CalledProcessError as exc:
+            import sys
+            print(
+                f"[plugin/WARN] docker-bridge: container '{self._container}' "
+                f"health check failed: {exc.stderr.strip()}" if exc.stderr else str(exc),
+                file=sys.stderr,
+                flush=True,
+            )
 
     def teardown(self, ctx: IterationContext) -> None:
         return None
@@ -79,6 +98,14 @@ def register(api: PluginAPI) -> None:
     container = os.environ.get("RALPH_SANDBOX_NAME", "").strip()
     if not container:
         # Inert: no sandbox name → leave the noop default in place
+        return
+
+    if not _VALID_CONTAINER_RE.match(container):
+        api.notify(
+            f"docker-bridge: invalid container name '{container}' "
+            f"(only alphanumeric, dash, dot, underscore allowed)",
+            level="error",
+        )
         return
 
     user = os.environ.get("RALPH_SANDBOX_USER", "").strip() or _DEFAULT_USER

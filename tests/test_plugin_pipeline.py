@@ -819,3 +819,39 @@ class TestSetupTeardown:
         assert registry.workdir(ctx) == Path("/tmp/ok")
 
 
+# ---------------------------------------------------------------------------
+# Docker-bridge setup (health check)
+# ---------------------------------------------------------------------------
+
+
+class TestDockerBridgeSetup:
+    def test_setup_health_check_graceful_on_missing_container(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("RALPH_SANDBOX_NAME", "nonexistent-container-xyz")
+        registry = load_plugins(tmp_path, _RALPH_DIR)
+        ctx = _ctx(tmp_path, _RALPH_DIR)
+        # setup should not raise even if container doesn't exist
+        registry.sandbox.setup(ctx)
+
+
+# ---------------------------------------------------------------------------
+# Container name validation
+# ---------------------------------------------------------------------------
+
+
+class TestContainerNameValidation:
+    @pytest.mark.parametrize("bad_name", [
+        "my;container",
+        "evil$(cmd)",
+        "name with spaces",
+        "back`tick",
+    ])
+    def test_rejects_shell_metacharacters(self, tmp_path, monkeypatch, bad_name):
+        monkeypatch.setenv("RALPH_SANDBOX_NAME", bad_name)
+        registry = load_plugins(tmp_path, _RALPH_DIR)
+        # Should stay noop because the name was rejected
+        assert registry.sandbox.name == "noop"
+
+    def test_accepts_valid_names(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("RALPH_SANDBOX_NAME", "my-sandbox.v2")
+        registry = load_plugins(tmp_path, _RALPH_DIR)
+        assert registry.sandbox.name == "docker-bridge"
