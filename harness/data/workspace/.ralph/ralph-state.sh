@@ -124,13 +124,15 @@ state_init() {
     phase_json=",\"phase_num\":$phase_num,\"total_phases\":$total_phases,\"phase_title\":\"$phase_title\""
   fi
   _python_cli init_state "$state_file" --input \
-    "{\"project_name\":\"$project_name\",\"project_dir\":\"$project_dir\",\"session_name\":\"$session_name\",\"tool\":\"$tool\",\"max_iterations\":$max_iterations,\"prd_path\":$prd_path$phase_json}"
+    "{\"project_name\":\"$project_name\",\"project_dir\":\"$project_dir\",\"session_name\":\"$session_name\",\"tool\":\"$tool\",\"max_iterations\":$max_iterations,\"prd_path\":$prd_path$phase_json}" \
+    > /dev/null
 }
 
 state_set_phase() {
   local state_file="$1" phase_num="$2" total_phases="$3" phase_title="$4"
   _python_cli set_phase "$state_file" --input \
-    "{\"phase_num\":$phase_num,\"total_phases\":$total_phases,\"phase_title\":\"$phase_title\"}"
+    "{\"phase_num\":$phase_num,\"total_phases\":$total_phases,\"phase_title\":\"$phase_title\"}" \
+    > /dev/null
 }
 
 # --- Per-iteration state update ---
@@ -140,7 +142,8 @@ state_update_iteration() {
   local story_id="$5" story_title="$6" pending_ids="$7"
   local session_name="$8" timeout="${9:-900}"
   _python_cli update_iteration "$state_file" --input \
-    "{\"iteration\":$iter,\"exit_code\":$ec,\"duration\":$dur,\"story_id\":\"$story_id\",\"story_title\":\"$story_title\",\"pending_ids\":$pending_ids,\"session_name\":\"$session_name\",\"timeout\":$timeout}"
+    "{\"iteration\":$iter,\"exit_code\":$ec,\"duration\":$dur,\"story_id\":\"$story_id\",\"story_title\":\"$story_title\",\"pending_ids\":$pending_ids,\"session_name\":\"$session_name\",\"timeout\":$timeout}" \
+    > /dev/null
 }
 
 # --- Failure recording ---
@@ -168,7 +171,8 @@ state_record_failure() {
   [ -n "$failure_type_override" ] && ft_arg=",\"failure_type\":\"$failure_type_override\""
 
   _python_cli record_failure "$failure_file" --input \
-    "{\"state_path\":\"$state_file\",\"story_id\":\"$story_id\",\"story_title\":\"$story_title\",\"iteration\":$iteration,\"exit_code\":$exit_code,\"timeout\":$timeout,\"duration\":$duration,\"last_output_lines\":$lines_json,\"last_progress_entry\":\"$progress_entry\",\"progress_path\":$progress_path$ft_arg}"
+    "{\"state_path\":\"$state_file\",\"story_id\":\"$story_id\",\"story_title\":\"$story_title\",\"iteration\":$iteration,\"exit_code\":$exit_code,\"timeout\":$timeout,\"duration\":$duration,\"last_output_lines\":$lines_json,\"last_progress_entry\":\"$progress_entry\",\"progress_path\":$progress_path$ft_arg}" \
+    > /dev/null
 }
 
 # --- Story completion ---
@@ -177,7 +181,8 @@ state_record_story_complete() {
   local state_file="$1" story_id="$2"
   local exit_code="${3:-0}" duration="${4:-0}"
   _python_cli record_story_complete "$state_file" --input \
-    "{\"story_id\":\"$story_id\",\"exit_code\":$exit_code,\"duration\":$duration}"
+    "{\"story_id\":\"$story_id\",\"exit_code\":$exit_code,\"duration\":$duration}" \
+    > /dev/null
 }
 
 # --- Session status ---
@@ -185,7 +190,8 @@ state_record_story_complete() {
 state_mark_session_status() {
   local state_file="$1" status="$2"
   _python_cli mark_session_status "$state_file" --input \
-    "{\"status\":\"$status\"}"
+    "{\"status\":\"$status\"}" \
+    > /dev/null
 }
 
 # --- Diagnosis helpers (pure bash — no state mutation) ---
