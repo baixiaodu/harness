@@ -13,6 +13,82 @@
 #   COUNTERS_JSON, CONSECUTIVE_TIMEOUTS, CONSECUTIVE_NO_CHANGES, CURRENT_STORY_ID, CURRENT_STORY_TITLE
 
 # ---------------------------------------------------------------------------
+# _write_diagnostic_dump — rich post-mortem capture for timeouts and crashes
+# Why: $OUTPUT alone is unreliable. timeout(SIGTERM) leaves stdout buffer
+# unflushed; crashes often only emit a stderr line. We need tmux pane +
+# progress.txt + failureHistory + pstree + memory to reconstruct context.
+# Args: $1=dump_file $2=event_type (timeout|crash) $3=iteration $4=exit_code
+# ---------------------------------------------------------------------------
+_write_diagnostic_dump() {
+  local dump_file="$1" event_type="$2" iter="$3" exit_code="$4"
+  local session_name="ralph-${PROJECT_NAME:-unknown}"
+
+  {
+    echo "=== HEADER ==="
+    echo "event:        $event_type"
+    echo "iteration:    $iter"
+    echo "exit_code:    $exit_code"
+    echo "story_id:     ${CURRENT_STORY_ID:-unknown}"
+    echo "story_title:  ${CURRENT_STORY_TITLE:-unknown}"
+    echo "timeout:      ${CURRENT_TIMEOUT:-?}s"
+    echo "captured_at:  $(date -u +%Y-%m-%dT%H:%M:%S+08:00)"
+    echo
+
+    echo "=== TMUX PANE (last 2000 lines of ralph window) ==="
+    if command -v tmux >/dev/null 2>&1 && tmux has-session -t "$session_name" 2>/dev/null; then
+      tmux capture-pane -p -t "$session_name" -S -2000 2>/dev/null \
+        || echo "(capture-pane failed)"
+    else
+      echo "(no tmux session: $session_name)"
+    fi
+    echo
+
+    echo "=== CLAUDE OUTPUT (\$OUTPUT — may be empty if SIGTERM'd before stdout flush) ==="
+    if [ -n "$OUTPUT" ]; then
+      printf '%s\n' "$OUTPUT"
+    else
+      echo "(empty — process likely killed before stdout buffer flushed)"
+    fi
+    echo
+
+    echo "=== PROGRESS TAIL (last 50 lines of progress.txt) ==="
+    if [ -f "$PROGRESS_FILE" ]; then
+      tail -50 "$PROGRESS_FILE" 2>/dev/null || echo "(read failed)"
+    else
+      echo "(no progress file)"
+    fi
+    echo
+
+    echo "=== SESSION STATE (last 5 failureHistory entries) ==="
+    if [ -f "$STATE_FILE" ]; then
+      jq '.failureHistory[-5:] // []' "$STATE_FILE" 2>/dev/null \
+        || echo "(jq failed)"
+    else
+      echo "(no state file)"
+    fi
+    echo
+
+    echo "=== PROCESS TREE (claude/ralph/tmux) ==="
+    ps -ef 2>/dev/null | grep -iE 'claude|ralph|tmux' | grep -v grep \
+      | head -30 || echo "(ps failed)"
+    echo
+
+    echo "=== MEMORY ==="
+    if command -v vm_stat >/dev/null 2>&1; then
+      vm_stat 2>/dev/null | head -10
+    elif [ -r /proc/meminfo ]; then
+      head -5 /proc/meminfo 2>/dev/null
+    else
+      echo "(no memory tool available)"
+    fi
+    echo
+
+    echo "=== DISK (project dir) ==="
+    df -h "${PROJECT_DIR:-.}" 2>/dev/null | head -2 || echo "(df failed)"
+  } > "$dump_file" 2>&1
+}
+
+# ---------------------------------------------------------------------------
 # handle_idle_loop — called each iteration to track and respond to idle spins
 # Args: $1=EXIT_CODE $2=ITERATION_DURATION $3=ITERATION_NUM
 # Returns: 0 normally; exits 0 if no more stories after recovery
@@ -118,8 +194,10 @@ handle_timeout() {
   local dump_dir="$RALPH_RUNTIME_DIR/diagnostics/timeout-dumps"
   mkdir -p "$dump_dir"
   local dump_file="$dump_dir/iteration-${iter}-$(date +%Y%m%d-%H%M%S).log"
-  echo "$OUTPUT" > "$dump_file"
-  echo "  [timeout] Output captured: $(echo "$OUTPUT" | wc -l | tr -d ' ') lines → $dump_file"
+  _write_diagnostic_dump "$dump_file" "timeout" "$iter" 124
+  local dump_size
+  dump_size=$(wc -c < "$dump_file" 2>/dev/null | tr -d ' ' || echo "?")
+  echo "  [timeout] Diagnostic dump → $dump_file (${dump_size} bytes)"
 
   {
     echo "  ⏱ TIMEOUT — iteration $iter exceeded ${CURRENT_TIMEOUT}s limit"
@@ -154,8 +232,10 @@ handle_crash() {
   local dump_dir="$RALPH_RUNTIME_DIR/diagnostics/crash-dumps"
   mkdir -p "$dump_dir"
   local dump_file="$dump_dir/iteration-${iter}-$(date +%Y%m%d-%H%M%S).log"
-  echo "$OUTPUT" > "$dump_file"
-  echo "  [crash] Full output saved to: $dump_file"
+  _write_diagnostic_dump "$dump_file" "crash" "$iter" "$exit_code"
+  local dump_size
+  dump_size=$(wc -c < "$dump_file" 2>/dev/null | tr -d ' ' || echo "?")
+  echo "  [crash] Diagnostic dump → $dump_file (${dump_size} bytes)"
 
   {
     echo "  💥 CRASH — iteration $iter exited with code $exit_code"
