@@ -91,7 +91,7 @@ Input → Clear ─────────────────────�
 2. Ask: "Confirm this plan, or would you like to modify it?"
 3. If changes → revise, then ask again. **Loop until explicit confirmation.**
 4. On confirm: write manifest.json + `phase-N-plan.md` to `projects/.ralph/phases/`
-5. Tell user: `/implement` or `harness run --manifest`
+5. **Confirm next step via `AskUserQuestion`** (no plain text "请运行 /implement"). On `立即开始执行` → immediately invoke `Skill(skill="implement")`. → **Full options + action contract:** `internals/phase-files.md` § Final Confirmation
 
 → **File formats:** `internals/phase-files.md`
 

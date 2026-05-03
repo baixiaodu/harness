@@ -74,19 +74,37 @@ branch: agent/$PROJECT_NAME
 - Bullet points (`- `) under heading = acceptance criteria
 - Do NOT use `## Tasks`, `## Dependencies`, `## Verification` — ignored by parser
 
-## Final Message
+## Final Confirmation (AskUserQuestion)
 
-After all files are written, output exactly:
+After all files are written, do **NOT** print the plain "请运行 /implement" instruction. Use the `AskUserQuestion` tool so the user picks the next step in one keystroke (matches the same interactive UI the questionnaire step uses).
 
-```
-Plan files generated. To start execution, run:
+**Question:** `规划文件已生成 (manifest + N 份 phase 计划)。下一步？`
+**Header:** `下一步` (≤12 chars)
+**multiSelect:** false
 
+**Options (4 entries, in order):**
+
+| # | label | description |
+|---|-------|-------------|
+| 1 | `立即开始执行 (Recommended)` | 直接进入 /implement，自动启动 Ralph 循环 |
+| 2 | `先看看 manifest` | 摘要展示 manifest.json 与各 phase-N-plan.md |
+| 3 | `还要改方案` | 回到 Step 7 修订计划再重写 manifest |
+| 4 | `稍后手动启动` | 仅输出命令，由用户自行运行 |
+
+**Action contract — what to do for each selection:**
+
+- **Option 1 (立即开始执行):** the very next tool call MUST be `Skill(skill="implement")`. No "are you sure" prompt — that defeats the structured choice.
+- **Option 2 (先看看 manifest):** read `projects/.ralph/phases/manifest.json` plus each `phase-N-plan.md`, write a ≤200-token summary, then **re-present the same AskUserQuestion**. Cap the re-show loop at 3 rounds; after that, fall through to option 4 to avoid infinite escalation.
+- **Option 3 (还要改方案):** ask which phase / story changes, revise the plan, rewrite `manifest.json` + affected `phase-N-plan.md`, then re-present this AskUserQuestion.
+- **Option 4 (稍后手动启动):** print exactly the two-line command block below and end the turn — no extra prose, no follow-up question:
+
+  ```
   /implement
-
-or
-
+  或
   harness run --manifest projects/.ralph/phases/manifest.json
-```
+  ```
+
+**Why this replaces the plain-text instruction:** plain text forces the user to switch hand position and type a slash command; the AskUserQuestion lets them confirm with `Enter` while keeping the manual-launch path available for muscle-memory users.
 
 ## Path Enforcement
 
