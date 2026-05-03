@@ -177,6 +177,8 @@ while true; do
 
   # --- Run detectors via Python ---
 
+  ITERATION_ALERTS=0
+
   # Stuck story
   alert=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" overseer_detect_stuck_story "$STATE_FILE" \
     --input "{\"prd_path\":\"$PRD_FILE\"}" 2>/dev/null)
@@ -185,6 +187,7 @@ while true; do
     alert_type=$(echo "$alert" | python3 -c "import sys,json; print(json.load(sys.stdin).get('type','unknown'))" 2>/dev/null || echo "unknown")
     alert_target=$(echo "$alert" | python3 -c "import sys,json; print(json.load(sys.stdin).get('target',''))" 2>/dev/null || echo "")
     _log_event "WARN" "overseer" "stuck_story_alert" "{\"alert_type\":\"$alert_type\",\"target\":\"$alert_target\"}"
+    ITERATION_ALERTS=$((ITERATION_ALERTS + 1))
   fi
 
   # Spinning
@@ -196,6 +199,7 @@ while true; do
     if [ "$spin_alert" != "null" ] && [ -n "$spin_alert" ]; then
       log "  ALERT: Spinning detected (count: $SPIN_COUNT)"
       _log_event "WARN" "overseer" "spinning_alert" "{\"spin_count\":$SPIN_COUNT}"
+      ITERATION_ALERTS=$((ITERATION_ALERTS + 1))
     fi
   fi
 
@@ -210,6 +214,7 @@ while true; do
       _ralph_write_signal "$ACTION_SIGNAL" "SKIP_STORY|$story_id|Timed out multiple times"
       log "  AUTO: Story $story_id timed out repeatedly → recommending skip"
       _log_event "WARN" "overseer" "auto_heal_timeout_skip" "{\"story_id\":\"$story_id\",\"action\":\"skip\"}"
+      ITERATION_ALERTS=$((ITERATION_ALERTS + 1))
     elif [ -n "$story_id" ]; then
       # 1st timeout — extend timeout by 50%
       new_timeout=$(echo "$alert" | python3 -c "import sys,json; print(json.load(sys.stdin).get('value','900'))" 2>/dev/null)
@@ -217,6 +222,7 @@ while true; do
         _ralph_write_signal "$ACTION_SIGNAL" "TIMEOUT_OVERRIDE|$story_id|$new_timeout"
         log "  AUTO: Timeout override for $story_id → ${new_timeout}s"
         _log_event "INFO" "overseer" "auto_heal_timeout" "{\"story_id\":\"$story_id\",\"new_timeout\":$new_timeout}"
+        ITERATION_ALERTS=$((ITERATION_ALERTS + 1))
       fi
     fi
   fi
@@ -230,11 +236,13 @@ while true; do
       _log_event "WARN" "overseer" "auto_heal_memory" "{\"free_mb\":$FREE_MB,\"action\":\"emergency_cleanup\"}"
       rm -rf "$PROJECT_DIR/backend/dist" "$PROJECT_DIR/frontend/.vite" "$PROJECT_DIR/frontend/dist" 2>/dev/null || true
       MEMORY_LOW_COUNT=$((MEMORY_LOW_COUNT + 1))
+      ITERATION_ALERTS=$((ITERATION_ALERTS + 1))
     elif [ "$FREE_MB" -lt 200 ] 2>/dev/null; then
       log "  WARN: Memory critically low: ${FREE_MB}MB"
       _log_event "WARN" "overseer" "memory_low" "{\"free_mb\":$FREE_MB}"
       rm -rf "$PROJECT_DIR/backend/dist" "$PROJECT_DIR/frontend/.vite" 2>/dev/null || true
       MEMORY_LOW_COUNT=$((MEMORY_LOW_COUNT + 1))
+      ITERATION_ALERTS=$((ITERATION_ALERTS + 1))
     else
       MEMORY_LOW_COUNT=0
     fi
@@ -261,6 +269,12 @@ while true; do
     log "Status: $status | Iteration: $iter | Story: $story | Mem: ${FREE_MB}MB"
     _log_event "DEBUG" "overseer" "status_dump" "{\"status\":\"$status\",\"iteration\":$iter,\"story\":\"$story\",\"free_mb\":$FREE_MB,\"check_count\":$CHECK_COUNT}"
   fi
+
+  # Refresh overseer-status.json so external monitors see live health
+  _free_arg="null"; [ "$FREE_MB" != "-1" ] && [ -n "$FREE_MB" ] && _free_arg="$FREE_MB"
+  python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" overseer_update_status "$OVERSEER_STATUS" --input \
+    "{\"spin_count\":$SPIN_COUNT,\"memory_free_mb\":$_free_arg,\"alert_count\":$ITERATION_ALERTS,\"check_count\":$CHECK_COUNT}" \
+    > /dev/null 2>&1 || true
 
   sleep "$CHECK_INTERVAL"
 done

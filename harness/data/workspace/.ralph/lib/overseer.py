@@ -431,6 +431,40 @@ def update_health(status_path: Path, failure_count: int) -> str:
     return status.health
 
 
+def update_status_snapshot(
+    status_path: Path,
+    spin_count: int | None = None,
+    memory_free_mb: int | None = None,
+    tiny_output_count: int | None = None,
+    alert_count: int = 0,
+    check_count: int | None = None,
+) -> schemas.OverseerStatus:
+    """Refresh overseer-status.json with current health/spin/memory/last_check.
+
+    Called from ralph-overseer.sh at the end of every loop iteration so the
+    status file is a live snapshot, not a stale init record. Health is
+    derived from current alert count plus memory pressure.
+    """
+    status = schemas.OverseerStatus.from_file(status_path)
+    status.last_check = now_dt()
+    if spin_count is not None:
+        status.spin_count = int(spin_count)
+    if memory_free_mb is not None:
+        status.memory_free_mb = int(memory_free_mb)
+    if tiny_output_count is not None:
+        status.tiny_output_count = int(tiny_output_count)
+
+    if alert_count >= 2 or (memory_free_mb is not None and memory_free_mb >= 0 and memory_free_mb < 100):
+        status.health = "critical"
+    elif alert_count >= 1 or (memory_free_mb is not None and memory_free_mb >= 0 and memory_free_mb < 200):
+        status.health = "degraded"
+    else:
+        status.health = "healthy"
+
+    status.to_file(status_path)
+    return status
+
+
 # ---------------------------------------------------------------------------
 # Signal file (for communication with ralph.sh)
 # ---------------------------------------------------------------------------

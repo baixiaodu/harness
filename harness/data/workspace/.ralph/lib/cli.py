@@ -59,6 +59,7 @@ CMD_MAP = {
     "overseer_detect_phase_issue",
     "overseer_run_checks",
     "overseer_init_status",
+    "overseer_update_status",
     "overseer_add_alert",
     "overseer_record_action",
     "overseer_auto_heal",
@@ -531,6 +532,19 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
         return json.loads(
             init_overseer_status(
                 path, data["project"], data.get("auto_heal", False)
+            ).model_dump_json()
+        )
+
+    if command == "overseer_update_status":
+        from lib.overseer import update_status_snapshot
+        return json.loads(
+            update_status_snapshot(
+                path,
+                spin_count=data.get("spin_count"),
+                memory_free_mb=data.get("memory_free_mb"),
+                tiny_output_count=data.get("tiny_output_count"),
+                alert_count=int(data.get("alert_count", 0)),
+                check_count=data.get("check_count"),
             ).model_dump_json()
         )
 
