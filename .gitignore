@@ -46,3 +46,10 @@ sdist/
 var/
 venv/
 wheels/
+
+# Track Ralph's plugin pipeline source under the shipped workspace
+# (the `lib/` rule above targets Python venvs at the repo root, not the
+# `.ralph/lib/` runtime). `*.so` and `__pycache__/` still apply, so
+# Cython artifacts and bytecode stay ignored.
+!harness/data/workspace/.ralph/lib/
+!harness/data/workspace/.ralph/extensions/
