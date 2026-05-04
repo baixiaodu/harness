@@ -56,3 +56,7 @@ wheels/
 
 # Cython compilation manifests (generated per-platform / per-Python ABI)
 harness/data/compiled/**/MANIFEST
+
+
+.history/
+**/node_modules/

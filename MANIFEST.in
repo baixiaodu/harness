@@ -2,3 +2,4 @@ include harness/data/workspace/.claude/**/*
 recursive-include harness/data/workspace/.claude *
 include harness/data/workspace/.ralph/**/*
 recursive-include harness/data/workspace/.ralph *
+recursive-include harness/data/dashboard/dist *

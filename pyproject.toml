@@ -16,6 +16,11 @@ dependencies = [
 
 [project.optional-dependencies]
 rich = ["rich>=13.0"]
+dashboard = [
+    "fastapi>=0.100",
+    "uvicorn[standard]>=0.23",
+    "watchdog>=3.0",
+]
 dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
