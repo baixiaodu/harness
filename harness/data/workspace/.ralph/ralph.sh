@@ -415,8 +415,8 @@ else
 fi
 
 # Timeout configuration (seconds)
-DEFAULT_TIMEOUT=900      # 15 minutes for normal stories
-LONG_TIMEOUT=1200        # 20 minutes for US-FINAL
+DEFAULT_TIMEOUT=1200     # 20 minutes for normal stories (was 900)
+LONG_TIMEOUT=1800        # 30 minutes for US-FINAL
 CURRENT_TIMEOUT=$DEFAULT_TIMEOUT
 
 # Counter state passed as JSON through iterations (Python IPC reads/writes this)
@@ -795,6 +795,11 @@ for i in $(seq 1 $MAX_ITERATIONS); do
         else
           echo "  [git] Story $sid completed but no code changes detected"
           _log_event "WARN" "ralph" "story_complete_no_changes" "{\"story_id\":\"$sid\"}"
+          # Roll back: a story without code changes is NOT truly complete
+          TMP_PRD="${PRD_FILE}.tmp"
+          jq --arg sid "$sid" '(.userStories[] | select(.id == $sid).passes) = false' "$PRD_FILE" > "$TMP_PRD" && mv "$TMP_PRD" "$PRD_FILE"
+          echo "  [git] Story $sid rolled back to pending (no code changes)"
+          _log_event "INFO" "ralph" "story_rolled_back" "{\"story_id\":\"$sid\",\"reason\":\"no_code_changes\"}"
         fi
       done
     fi

@@ -30,7 +30,7 @@ _VALID_TRANSITIONS: dict[str, set[str]] = {
         "crashed",
         "needs_review",
     },
-    "recovering": {"running", "needs_review", "stopped_max_iterations"},
+    "recovering": {"running", "complete", "needs_review", "stopped_max_iterations"},
     "complete": set(),
     "needs_review": set(),
     "stopped_max_iterations": set(),

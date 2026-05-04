@@ -200,6 +200,16 @@ while true; do
       log "  ALERT: Spinning detected (count: $SPIN_COUNT)"
       _log_event "WARN" "overseer" "spinning_alert" "{\"spin_count\":$SPIN_COUNT}"
       ITERATION_ALERTS=$((ITERATION_ALERTS + 1))
+      # Auto-heal: if spinning persists, skip the current story
+      if [ "$AUTO_HEAL" = true ] && [ "$SPIN_COUNT" -ge 20 ] 2>/dev/null; then
+        spin_story_id=$(jq -r '.currentStory.id // ""' "$STATE_FILE" 2>/dev/null || echo "")
+        if [ -n "$spin_story_id" ]; then
+          _ralph_write_signal "$ACTION_SIGNAL" "SKIP_STORY|$spin_story_id|Spinning detected ($SPIN_COUNT consecutive checks)"
+          log "  AUTO: Story $spin_story_id spinning for $SPIN_COUNT checks → recommending skip"
+          _log_event "WARN" "overseer" "auto_heal_spinning_skip" "{\"story_id\":\"$spin_story_id\",\"spin_count\":$SPIN_COUNT}"
+          ITERATION_ALERTS=$((ITERATION_ALERTS + 1))
+        fi
+      fi
     fi
   fi
 

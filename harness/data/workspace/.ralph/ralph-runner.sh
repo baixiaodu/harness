@@ -55,7 +55,10 @@ run_tool_iteration() {
   done
 
   local prompt_file
-  prompt_file=$(mktemp /tmp/ralph-prompt-XXXXXX.md)
+  prompt_file=$(mktemp /tmp/ralph-prompt.XXXXXX)
+  # Ensure suffix for readability (mktemp template must end in X's)
+  mv "$prompt_file" "${prompt_file}.md" 2>/dev/null || true
+  prompt_file="${prompt_file}.md"
 
   # Read current agent from session state (handoff support)
   local current_agent
@@ -85,7 +88,9 @@ run_tool_iteration() {
   }
 
   local out_file
-  out_file=$(mktemp /tmp/ralph-iter-XXXXXX.out)
+  out_file=$(mktemp /tmp/ralph-iter.XXXXXX)
+  mv "$out_file" "${out_file}.out" 2>/dev/null || true
+  out_file="${out_file}.out"
 
   # Plugin sandbox wrapper: empty for the default noop sandbox (no-op),
   # populated by docker-bridge / worktree plugins to prefix `claude` with
