@@ -16,20 +16,36 @@ projects, and running the Ralph loop (iterative AI-driven development).
 | `commands/` | Subcommand implementations |
 | `data/` | Built-in workspace templates |
 | `tests/` | Test suite |
+| `commands/dashboard.py` | FastAPI backend for Ralph Dashboard |
+| `dashboard/` | Vue3 SPA frontend source |
 
 ## Commands
 
-`init`, `new`, `run`, `status`, `logs`, `audit`, `bootstrap`, `doctor`, `recover`, `sync`
+`init`, `new`, `run`, `status`, `logs`, `audit`, `bootstrap`, `doctor`, `recover`, `sync`, `dashboard`
 
 ## Tech Stack
 
 - Python >= 3.10
 - Pydantic >= 2.0
 - Rich >= 13.0 (optional, for enhanced output)
+- FastAPI >= 0.100, uvicorn >= 0.23, watchdog >= 3.0 (dashboard)
+- Vue3 + Vite + Ant Design Vue + Pinia + vue-router (dashboard frontend)
 - pytest (dev)
+
+## Dashboard
+
+Web UI for real-time Ralph project monitoring:
+- Project overview with status badges and progress bars
+- Story board with filtering, search, and detail views
+- Log center with file browser and content viewer
+- Real-time updates via SSE
+- Serves built SPA from `harness/data/dashboard/dist`
+
+Usage: `harness dashboard [project] [--port PORT]`
 
 ## Status
 
-- Version: 0.1.6
+- Version: 0.1.69
 - Active development
 - Logging system: JSONL structured logs across all Ralph scripts (`harness logs` CLI)
+- Dashboard: full-stack web UI with FastAPI + Vue3 SPA
