@@ -11,6 +11,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import webbrowser
+
 from harness.colors import bold, error, info, ok, warn
 from harness.commands.common import resolve_project
 from harness.discovery import find_templates_dir
@@ -42,12 +44,59 @@ def _list_unmerged_branches(project: Path) -> list[str]:
     return branches
 
 
+def _dashboard_running(host: str = "127.0.0.1", port: int = 8080) -> bool:
+    """Check if the dashboard server is already responding."""
+    try:
+        import socket
+        with socket.create_connection((host, port), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
+def _launch_dashboard(project_name: str, workspace: Path, host: str = "127.0.0.1", port: int = 8080) -> None:
+    """Start the dashboard server in a detached background process and open browser."""
+    if _dashboard_running(host, port):
+        print(info(f"Dashboard already running at http://{host}:{port}"))
+        webbrowser.open(f"http://{host}:{port}")
+        return
+
+    # Check uvicorn is available
+    uvicorn_check = subprocess.run([sys.executable, "-m", "uvicorn", "--version"], capture_output=True)
+    if uvicorn_check.returncode != 0:
+        print(warn("Dashboard dependencies not installed (uvicorn missing). Skipping auto-open."))
+        print(info("  Install with: pip install harness[dashboard]"))
+        return
+
+    # Start harness dashboard in background, detached from parent
+    cmd = [sys.executable, "-m", "harness", "dashboard", project_name, "--host", host, "--port", str(port), "--no-open"]
+    try:
+        # Use start_new_session to detach from parent's process group
+        subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        print(info(f"Dashboard starting at http://{host}:{port} ..."))
+        # Wait briefly for server to come up
+        import time
+        for _ in range(10):
+            time.sleep(0.3)
+            if _dashboard_running(host, port):
+                break
+        webbrowser.open(f"http://{host}:{port}")
+    except Exception as exc:
+        print(warn(f"Failed to start dashboard: {exc}"))
+
+
 def register_implement(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     parser = subparsers.add_parser("implement", help="Full implementation workflow: guards + Ralph loop")
     parser.add_argument("project", nargs="?", help="Project name (default: from .env.harness or cwd)")
     parser.add_argument("--tool", choices=["amp", "claude"], default="claude", help="AI tool (default: claude)")
     parser.add_argument("--max-iter", type=int, default=10, help="Max iterations (default: 10)")
     parser.add_argument("--skip-guards", action="store_true", help="Skip guard checks")
+    parser.add_argument("--no-dashboard", action="store_true", help="Do not auto-open dashboard")
     parser.set_defaults(func=handle_implement)
 
 
@@ -126,6 +175,11 @@ def handle_implement(args: argparse.Namespace) -> int:
         print(info(f"Multi-agent mode: sandbox={sandbox_name}, worktree enabled"))
     else:
         print(info("Single-agent mode: sequential execution"))
+
+    # --- Launch Dashboard (auto-open) ---
+    if not args.no_dashboard:
+        _launch_dashboard(project_name, workspace)
+        print()
 
     # --- Launch Ralph ---
     print(ok("Guards passed. Launching Ralph loop..."))
