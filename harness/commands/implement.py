@@ -6,6 +6,7 @@ Runs guards and launches Ralph loop.
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -97,6 +98,34 @@ def handle_implement(args: argparse.Namespace) -> int:
             print(info("  Create a plan with: harness plan <feature>"))
             print(info("  Or add a ROADMAP.md to the project directory"))
             return 1
+
+    # --- Check run mode from session state ---
+    state_file = runtime / "state" / "session-state.json"
+    run_mode = "single"
+    if state_file.exists():
+        try:
+            import json as _json
+            state = _json.loads(state_file.read_text(encoding="utf-8"))
+            run_mode = state.get("session", {}).get("runMode", "single")
+        except Exception:
+            pass
+
+    if run_mode == "multi":
+        sandbox_name = os.environ.get("RALPH_SANDBOX_NAME", "").strip()
+        worktree_flag = os.environ.get("RALPH_WORKTREE", "").strip()
+        if not sandbox_name:
+            print(warn("Run mode is 'multi' but RALPH_SANDBOX_NAME is not set."))
+            print(info("  Set it with: export RALPH_SANDBOX_NAME=<container-name>"))
+            print(info("  Or switch to single-agent mode in the dashboard."))
+            return 1
+        if not worktree_flag or worktree_flag in ("0", "false", "no"):
+            print(warn("Run mode is 'multi' but RALPH_WORKTREE is not enabled."))
+            print(info("  Set it with: export RALPH_WORKTREE=1"))
+            print(info("  Or switch to single-agent mode in the dashboard."))
+            return 1
+        print(info(f"Multi-agent mode: sandbox={sandbox_name}, worktree enabled"))
+    else:
+        print(info("Single-agent mode: sequential execution"))
 
     # --- Launch Ralph ---
     print(ok("Guards passed. Launching Ralph loop..."))

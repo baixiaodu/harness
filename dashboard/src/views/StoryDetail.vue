@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Card, Button, Timeline, TimelineItem, Tag, Empty } from 'ant-design-vue'
+import { Card, Button, Timeline, TimelineItem, Tag, Empty, Space, Popconfirm, message } from 'ant-design-vue'
 import { useProjectStore } from '@/stores/project'
 import StatusBadge from '@/components/StatusBadge.vue'
+import { skipStory, retryStory } from '@/api/client'
 
 const route = useRoute()
 const router = useRouter()
@@ -27,6 +28,37 @@ const diagnostics = computed(() =>
   )
 )
 
+onMounted(() => {
+  store.loadProject(name.value)
+  store.startRealtime(name.value)
+})
+
+onUnmounted(() => {
+  store.stopRealtime()
+})
+
+async function handleSkip() {
+  if (!storyId.value) return
+  try {
+    await skipStory(name.value, storyId.value)
+    message.success(`Skipped ${storyId.value}`)
+    store.loadProject(name.value)
+  } catch {
+    message.error(`Failed to skip ${storyId.value}`)
+  }
+}
+
+async function handleRetry() {
+  if (!storyId.value) return
+  try {
+    await retryStory(name.value, storyId.value)
+    message.success(`Retried ${storyId.value}`)
+    store.loadProject(name.value)
+  } catch {
+    message.error(`Failed to retry ${storyId.value}`)
+  }
+}
+
 function statusFor(s: any) {
   if (!s) return 'unknown'
   if (s.skipped) return 'stopped_all_skipped'
@@ -47,9 +79,25 @@ function statusFor(s: any) {
 
     <Card title="Story Info" style="margin-bottom: 16px;">
       <div v-if="story">
-        <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 12px;">
+        <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap;">
           <strong>{{ story.id }}</strong>
           <StatusBadge :status="statusFor(story)" />
+          <Space>
+            <Popconfirm
+              title="Skip this story?"
+              ok-text="Skip"
+              @confirm="handleSkip"
+            >
+              <Button type="primary" danger size="small">Skip</Button>
+            </Popconfirm>
+            <Popconfirm
+              title="Retry this story?"
+              ok-text="Retry"
+              @confirm="handleRetry"
+            >
+              <Button type="primary" size="small">Retry</Button>
+            </Popconfirm>
+          </Space>
         </div>
         <div><strong>Title:</strong> {{ story.title || 'Untitled' }}</div>
         <div><strong>Phase:</strong> {{ story.phase }}</div>

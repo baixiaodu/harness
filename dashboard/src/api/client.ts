@@ -14,6 +14,7 @@ export interface ProjectMeta {
   completed_stories: number
   pending_stories: number
   last_updated: string
+  run_mode: string
 }
 
 export interface StorySummary {
@@ -39,6 +40,7 @@ export interface ProjectState {
   progress: string
   diagnostics: Array<Record<string, unknown>>
   logs: Array<Record<string, unknown>>
+  run_mode: string
 }
 
 export async function listProjects(): Promise<ProjectMeta[]> {
@@ -68,6 +70,37 @@ export async function getDiagnostic(name: string, diagPath: string): Promise<str
     responseType: 'text',
   })
   return res.data
+}
+
+export async function skipStory(name: string, storyId: string): Promise<void> {
+  await api.post(`/projects/${name}/stories/${storyId}/skip`)
+}
+
+export async function retryStory(name: string, storyId: string): Promise<void> {
+  await api.post(`/projects/${name}/stories/${storyId}/retry`)
+}
+
+export async function getSandbox(name: string): Promise<Record<string, unknown>> {
+  const res = await api.get(`/projects/${name}/sandbox`)
+  return res.data
+}
+
+export async function getWorktrees(name: string): Promise<Record<string, unknown>> {
+  const res = await api.get(`/projects/${name}/worktrees`)
+  return res.data
+}
+
+export async function removeWorktree(name: string, wtPath: string): Promise<void> {
+  await api.delete(`/projects/${name}/worktrees/${encodeURIComponent(wtPath)}`)
+}
+
+export async function getRunMode(name: string): Promise<string> {
+  const res = await api.get(`/projects/${name}/run-mode`)
+  return res.data.run_mode as string
+}
+
+export async function setRunMode(name: string, mode: 'single' | 'multi'): Promise<void> {
+  await api.post(`/projects/${name}/run-mode`, { run_mode: mode })
 }
 
 export function connectEvents(name: string, onMessage: (data: unknown) => void): () => void {

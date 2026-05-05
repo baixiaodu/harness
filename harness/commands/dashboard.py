@@ -75,6 +75,7 @@ class ProjectState:
     progress: str = ""
     diagnostics: list[dict[str, str]] = field(default_factory=list)
     logs: list[dict[str, str]] = field(default_factory=list)
+    run_mode: str = "single"
 
 
 def _read_json(path: Path, default: Any = None) -> Any:
@@ -110,12 +111,33 @@ def _list_files(dir_path: Path, pattern: str = "*") -> list[dict[str, str]]:
     return files
 
 
+def _enrich_worktree(raw: dict[str, str], project_dir: Path, active_path: str | None) -> dict[str, Any]:
+    """Enrich git worktree entry with filesystem metadata."""
+    wt = dict(raw)
+    wt["active"] = raw.get("path") == active_path
+    wt["from_git"] = True
+    p = Path(raw["path"])
+    if p.exists():
+        stat = p.stat()
+        wt["size"] = stat.st_size
+        wt["mtime"] = stat.st_mtime
+    # Check if path is under project dir
+    try:
+        p.relative_to(project_dir)
+        wt["project_relative"] = True
+    except ValueError:
+        wt["project_relative"] = False
+    return wt
+
+
 def _aggregate_state(runtime_dir: Path, project_name: str) -> ProjectState:
     """Aggregate all Ralph state files into a ProjectState."""
     state_file = runtime_dir / "state" / "session-state.json"
     state = _read_json(state_file, {})
 
-    prd_file = runtime_dir / "prd.json"
+    prd_file = runtime_dir / "state" / "prd.json"
+    if not prd_file.exists():
+        prd_file = runtime_dir / "prd.json"
     prd = _read_json(prd_file, {})
 
     overseer_file = runtime_dir / "diagnostics" / "overseer-status.json"
@@ -124,7 +146,7 @@ def _aggregate_state(runtime_dir: Path, project_name: str) -> ProjectState:
     progress_file = runtime_dir / "progress.txt"
     progress = _read_text(progress_file)
 
-    # Build stories list from PRD
+    # Build stories list from PRD + state (ensure all are shown)
     stories: list[StorySummary] = []
     completed_map: dict[str, dict[str, Any]] = {
         s.get("id", ""): s
@@ -135,8 +157,13 @@ def _aggregate_state(runtime_dir: Path, project_name: str) -> ProjectState:
         sid = fh.get("storyId", "")
         failure_map[sid] = failure_map.get(sid, 0) + 1
 
+    seen_ids: set[str] = set()
+
     for us in prd.get("userStories", []):
         sid = us.get("id", "")
+        if not sid or sid in seen_ids:
+            continue
+        seen_ids.add(sid)
         completed = completed_map.get(sid)
         stories.append(StorySummary(
             id=sid,
@@ -147,6 +174,51 @@ def _aggregate_state(runtime_dir: Path, project_name: str) -> ProjectState:
             attempts=failure_map.get(sid, 0) + (1 if completed else 0),
             phase=us.get("phase", 0),
         ))
+
+    # Add pending stories from state not in PRD
+    for sid in state.get("pendingStories", []):
+        if sid and sid not in seen_ids:
+            seen_ids.add(sid)
+            stories.append(StorySummary(
+                id=sid,
+                title="",
+                passes=False,
+                skipped=False,
+                duration_seconds=0,
+                attempts=failure_map.get(sid, 0),
+                phase=0,
+            ))
+
+    # Add completed stories from state not in PRD
+    for sid, cs in completed_map.items():
+        if sid and sid not in seen_ids:
+            seen_ids.add(sid)
+            stories.append(StorySummary(
+                id=sid,
+                title=cs.get("title", ""),
+                passes=True,
+                skipped=False,
+                duration_seconds=cs.get("durationSeconds", 0),
+                attempts=failure_map.get(sid, 0) + 1,
+                phase=cs.get("phase", 0),
+            ))
+
+    # Add skipped stories from state not in PRD
+    for sid in state.get("skippedStories", []):
+        if sid and sid not in seen_ids:
+            seen_ids.add(sid)
+            stories.append(StorySummary(
+                id=sid,
+                title="",
+                passes=False,
+                skipped=True,
+                duration_seconds=0,
+                attempts=failure_map.get(sid, 0),
+                phase=0,
+            ))
+
+    # Sort stories by ID for consistent ordering
+    stories.sort(key=lambda s: s.id)
 
     # Diagnostics
     diag_dir = runtime_dir / "diagnostics"
@@ -181,6 +253,7 @@ def _aggregate_state(runtime_dir: Path, project_name: str) -> ProjectState:
         progress=progress,
         diagnostics=diagnostics,
         logs=logs,
+        run_mode=state.get("session", {}).get("runMode", "single"),
     )
 
 
@@ -194,7 +267,9 @@ def _scan_projects(workspace: Path) -> list[dict[str, Any]]:
             if d.is_dir():
                 state_file = d / "state" / "session-state.json"
                 state = _read_json(state_file, {})
-                prd_file = d / "prd.json"
+                prd_file = d / "state" / "prd.json"
+                if not prd_file.exists():
+                    prd_file = d / "prd.json"
                 prd = _read_json(prd_file, {})
                 total = len(prd.get("userStories", []))
                 completed = len([s for s in prd.get("userStories", []) if s.get("passes")])
@@ -207,6 +282,7 @@ def _scan_projects(workspace: Path) -> list[dict[str, Any]]:
                     "completed_stories": completed,
                     "pending_stories": total - completed,
                     "last_updated": state.get("session", {}).get("lastIterationEnd", ""),
+                    "run_mode": state.get("session", {}).get("runMode", "single"),
                 })
     # Also check direct projects/ subdirs that have .ralph/
     p_dir = workspace / "projects"
@@ -218,7 +294,9 @@ def _scan_projects(workspace: Path) -> list[dict[str, Any]]:
                     continue
                 state_file = d / ".ralph" / "state" / "session-state.json"
                 state = _read_json(state_file, {})
-                prd_file = d / ".ralph" / "prd.json"
+                prd_file = d / ".ralph" / "state" / "prd.json"
+                if not prd_file.exists():
+                    prd_file = d / ".ralph" / "prd.json"
                 prd = _read_json(prd_file, {})
                 total = len(prd.get("userStories", []))
                 completed = len([s for s in prd.get("userStories", []) if s.get("passes")])
@@ -231,6 +309,7 @@ def _scan_projects(workspace: Path) -> list[dict[str, Any]]:
                     "completed_stories": completed,
                     "pending_stories": total - completed,
                     "last_updated": state.get("session", {}).get("lastIterationEnd", ""),
+                    "run_mode": state.get("session", {}).get("runMode", "single"),
                 })
     return projects
 
@@ -242,7 +321,7 @@ def _scan_projects(workspace: Path) -> list[dict[str, Any]]:
 def create_app(workspace: Path) -> Any:
     """Create and return a FastAPI application."""
     try:
-        from fastapi import FastAPI, HTTPException
+        from fastapi import Body, FastAPI, HTTPException
         from fastapi.middleware.cors import CORSMiddleware
         from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
     except ImportError as e:
@@ -310,6 +389,234 @@ def create_app(workspace: Path) -> Any:
         if not target.exists():
             raise HTTPException(status_code=404, detail="Diagnostic file not found")
         return PlainTextResponse(target.read_text(encoding="utf-8"))
+
+    @app.post("/api/projects/{name}/stories/{story_id}/skip")
+    def skip_story(name: str, story_id: str) -> dict[str, str]:
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+        runtime = _get_ralph_runtime(proj_dir)
+
+        state_file = runtime / "state" / "session-state.json"
+        state = _read_json(state_file, {})
+        if not state:
+            raise HTTPException(status_code=404, detail="State file not found")
+
+        # Remove from pending/completed, add to skipped
+        pending = state.get("pendingStories", [])
+        if story_id in pending:
+            pending.remove(story_id)
+            state["pendingStories"] = pending
+
+        completed = state.get("completedStories", [])
+        state["completedStories"] = [c for c in completed if c.get("id") != story_id]
+
+        skipped = state.get("skippedStories", [])
+        if story_id not in skipped:
+            skipped.append(story_id)
+            state["skippedStories"] = skipped
+
+        state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+        # Update PRD if present
+        prd_file = runtime / "state" / "prd.json"
+        if not prd_file.exists():
+            prd_file = runtime / "prd.json"
+        if prd_file.exists():
+            prd = _read_json(prd_file, {})
+            for us in prd.get("userStories", []):
+                if us.get("id") == story_id:
+                    us["skipped"] = True
+                    us["passes"] = False
+                    break
+            prd_file.write_text(json.dumps(prd, indent=2), encoding="utf-8")
+
+        return {"status": "skipped", "story_id": story_id}
+
+    @app.post("/api/projects/{name}/stories/{story_id}/retry")
+    def retry_story(name: str, story_id: str) -> dict[str, str]:
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+        runtime = _get_ralph_runtime(proj_dir)
+
+        state_file = runtime / "state" / "session-state.json"
+        state = _read_json(state_file, {})
+        if not state:
+            raise HTTPException(status_code=404, detail="State file not found")
+
+        # Remove from completed/skipped, add to pending
+        completed = state.get("completedStories", [])
+        state["completedStories"] = [c for c in completed if c.get("id") != story_id]
+
+        skipped = state.get("skippedStories", [])
+        if story_id in skipped:
+            skipped.remove(story_id)
+            state["skippedStories"] = skipped
+
+        pending = state.get("pendingStories", [])
+        if story_id not in pending:
+            pending.append(story_id)
+            state["pendingStories"] = pending
+
+        state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+        # Update PRD if present
+        prd_file = runtime / "state" / "prd.json"
+        if not prd_file.exists():
+            prd_file = runtime / "prd.json"
+        if prd_file.exists():
+            prd = _read_json(prd_file, {})
+            for us in prd.get("userStories", []):
+                if us.get("id") == story_id:
+                    us["skipped"] = False
+                    us["passes"] = False
+                    break
+            prd_file.write_text(json.dumps(prd, indent=2), encoding="utf-8")
+
+        return {"status": "retried", "story_id": story_id}
+
+    @app.get("/api/projects/{name}/sandbox")
+    def get_sandbox(name: str) -> dict[str, Any]:
+        """Return sandbox configuration and container status."""
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+        import os
+        sandbox_name = os.environ.get("RALPH_SANDBOX_NAME", "").strip()
+        if not sandbox_name:
+            return {"enabled": False, "message": "RALPH_SANDBOX_NAME not set"}
+
+        result: dict[str, Any] = {
+            "enabled": True,
+            "name": sandbox_name,
+            "user": os.environ.get("RALPH_SANDBOX_USER", "sandbox").strip(),
+            "workdir": os.environ.get("RALPH_SANDBOX_WORKDIR", "/home/sandbox/workspace").strip(),
+        }
+
+        # Check docker container status
+        try:
+            import subprocess
+            proc = subprocess.run(
+                ["docker", "ps", "--filter", f"name={sandbox_name}", "--format", "{{.Status}}"],
+                capture_output=True, text=True, timeout=5
+            )
+            status = proc.stdout.strip()
+            if status:
+                result["container_status"] = status
+            else:
+                result["container_status"] = "not running"
+        except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+            result["container_status"] = "unknown (docker not available)"
+
+        return result
+
+    @app.get("/api/projects/{name}/worktrees")
+    def get_worktrees(name: str) -> dict[str, Any]:
+        """Return worktree list and active marker."""
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+        wt_root = proj_dir / ".ralph-worktrees"
+        active_marker = wt_root / ".active"
+        active_path = active_marker.read_text(encoding="utf-8").strip() if active_marker.exists() else None
+
+        worktrees: list[dict[str, Any]] = []
+
+        # Parse git worktree list --porcelain
+        try:
+            import subprocess
+            proc = subprocess.run(
+                ["git", "worktree", "list", "--porcelain"],
+                cwd=str(proj_dir), capture_output=True, text=True, check=True, timeout=10
+            )
+            current: dict[str, str] = {}
+            for line in proc.stdout.splitlines():
+                if line.startswith("worktree "):
+                    if current:
+                        worktrees.append(_enrich_worktree(current, proj_dir, active_path))
+                    current = {"path": line[len("worktree "):].strip()}
+                elif line.startswith("HEAD "):
+                    current["head"] = line[len("HEAD "):].strip()
+                elif line.startswith("branch "):
+                    current["branch"] = line[len("branch "):].strip()
+                elif line.startswith("detached"):
+                    current["detached"] = "true"
+                elif line.startswith("locked "):
+                    current["locked"] = line[len("locked "):].strip()
+                elif line == "":
+                    if current:
+                        worktrees.append(_enrich_worktree(current, proj_dir, active_path))
+                        current = {}
+            if current:
+                worktrees.append(_enrich_worktree(current, proj_dir, active_path))
+        except (FileNotFoundError, subprocess.TimeoutExpired, subprocess.CalledProcessError, OSError):
+            # Fall back to listing directory
+            if wt_root.is_dir():
+                for entry in sorted(wt_root.iterdir()):
+                    if entry.is_dir():
+                        worktrees.append({
+                            "path": str(entry),
+                            "active": str(entry) == active_path,
+                            "from_git": False,
+                        })
+
+        return {
+            "enabled": wt_root.is_dir(),
+            "active": active_path,
+            "worktrees": worktrees,
+        }
+
+    @app.delete("/api/projects/{name}/worktrees/{wt_path:path}")
+    def remove_worktree(name: str, wt_path: str) -> dict[str, str]:
+        """Remove a worktree by path."""
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+        import subprocess
+        try:
+            subprocess.run(
+                ["git", "worktree", "remove", wt_path, "--force"],
+                cwd=str(proj_dir), capture_output=True, text=True, check=True, timeout=15
+            )
+            return {"status": "removed", "path": wt_path}
+        except subprocess.CalledProcessError as exc:
+            raise HTTPException(status_code=500, detail=f"Failed to remove worktree: {exc.stderr.strip()}")
+        except (FileNotFoundError, OSError) as exc:
+            raise HTTPException(status_code=500, detail=f"Git not available: {exc}")
+
+    @app.get("/api/projects/{name}/run-mode")
+    def get_run_mode(name: str) -> dict[str, str]:
+        """Return the project's run mode (single or multi-agent)."""
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+        runtime = _get_ralph_runtime(proj_dir)
+        state_file = runtime / "state" / "session-state.json"
+        state = _read_json(state_file, {})
+        mode = state.get("session", {}).get("runMode", "single")
+        return {"run_mode": mode}
+
+    @app.post("/api/projects/{name}/run-mode")
+    def set_run_mode(name: str, payload: dict[str, str] = Body(...)) -> dict[str, str]:
+        """Set the project's run mode."""
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+        runtime = _get_ralph_runtime(proj_dir)
+        state_file = runtime / "state" / "session-state.json"
+        state = _read_json(state_file, {})
+        if "session" not in state:
+            state["session"] = {}
+        mode = payload.get("run_mode", "single")
+        if mode not in ("single", "multi"):
+            raise HTTPException(status_code=400, detail="run_mode must be 'single' or 'multi'")
+        state["session"]["runMode"] = mode
+        state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        return {"run_mode": mode}
 
     @app.get("/api/projects/{name}/events")
     def events(name: str) -> StreamingResponse:
