@@ -22,7 +22,40 @@ tmux has-session -t "$SESSION_NAME" 2>/dev/null && {
 
 Session alive + heartbeat ≤ 10min → **SKIP**. Stale → kill and continue.
 
-## Guard 2: Unmerged Feature Branch Check
+## Guard 2: Execution Consistency Check (NEW)
+
+Detect "plan ready but Ralph never started" — the root cause of silent stalls.
+
+```bash
+STATE_FILE=".ralph/projects/${PROJECT_NAME}/state/session-state.json"
+PRD_FILE=".ralph/projects/${PROJECT_NAME}/state/prd.json"
+MANIFEST_FILE="projects/.ralph/phases/manifest.json"
+
+# Case A: prd.json exists but no session-state → plan completed, implement never ran
+if [ -f "$PRD_FILE" ] && [ ! -f "$STATE_FILE" ]; then
+  echo "[implement] Detected ready prd.json without session state — auto-resuming"
+  # Continue to Step 4 (do NOT skip)
+fi
+
+# Case B: session-state exists but status is "planned" → previous run was interrupted before Ralph launch
+if [ -f "$STATE_FILE" ]; then
+  SESSION_STATUS=$(jq -r '.session.status // "unknown"' "$STATE_FILE" 2>/dev/null || echo "unknown")
+  if [ "$SESSION_STATUS" = "planned" ]; then
+    echo "[implement] Previous session stalled at 'planned' — resuming"
+    # Continue to Step 4
+  fi
+fi
+
+# Case C: manifest.json exists but no prd.json → plan generated but pre-generation never ran
+if [ -f "$MANIFEST_FILE" ] && [ ! -f "$PRD_FILE" ]; then
+  echo "[implement] Manifest exists but prd.json missing — will pre-generate (Step 4)"
+  # Continue to Step 4
+fi
+```
+
+**Key insight:** The previous architecture only guarded against "already running" and "blocked by branches". It never checked "should be running but isn't". This guard closes that gap.
+
+## Guard 3: Unmerged Feature Branch Check
 
 ```bash
 cd "projects/$PROJECT_NAME"

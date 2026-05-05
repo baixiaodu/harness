@@ -23,8 +23,10 @@ Detect input source and execute a full Ralph implementation loop in a tmux sessi
 flowchart TD
     A["Step 0: Bootstrap + PROJECT_NAME + Ready-State"] --> B
     B["Step 1: Verify .ralph/"] --> C
-    C["Step 2-3: Guards<br>tmux? unmerged?"] -->|SKIP| S1["HEARTBEAT_OK"]
-    C -->|PASS| D["Step 4: Detect Source"]
+    C["Step 2: Guards<br>tmux? unmerged?"] -->|SKIP| S1["HEARTBEAT_OK"]
+    C -->|PASS| C2["Step 3: Execution Consistency<br>prd ready but ralph never started?"]
+    C2 -->|STALL DETECTED| D["Step 4: Detect Source + Auto-resume"]
+    C2 -->|CLEAN| D
     D -->|manifest.json| MANI["Adapter A: Manifest"]
     D -->|no manifest| ROAD["Adapter B: Roadmap"]
     MANI --> MANI2["Validate → convert to prd.json"]
@@ -42,14 +44,37 @@ flowchart TD
     H -->|OK| J["Step 10: Memory → HEARTBEAT_OK"]
 ```
 
+## Execution State Machine
+
+The session-state.json now tracks execution readiness:
+
+| State | Meaning | Entered by |
+|-------|---------|-----------|
+| `null` | No state file → ralph never initialized | — |
+| `planned` | manifest/prd generated, implement queued | `universal-plan` completion |
+| `ready` | Guards passed, user confirmed run mode | Step 4a |
+| `running` | Ralph tmux session active | Step 10 (ralph.sh init) |
+| `complete` | All stories passed | Ralph US-FINAL |
+| `failed` | Fatal error or max iterations | Ralph error handler |
+| `stopped` | User interrupt or memory starvation | Signal handler |
+
+**Auto-resume rules:**
+- `prd.json` exists + no `session-state.json` → **resume** (plan completed, implement never ran)
+- `session.status = planned` → **resume** (previous implement was interrupted before Ralph launch)
+- `session.status = running` + tmux dead + heartbeat stale → **resume** (ralph crashed)
+- `session.status = running` + tmux alive + heartbeat fresh → **SKIP** (normal in-progress)
+
 ## Quick Reference
 
 | Step | What | Fail |
 |------|------|------|
 | 0 | Bootstrap + PROJECT_NAME + auto-repair + ready-state | Abort |
 | 1 | Verify workspace `.ralph/` integrity | Abort |
-| 2-3 | Guards: tmux alive? unmerged branches? | SKIP / merge-completed |
+| 2 | Guards: tmux alive? heartbeat stale? | SKIP / kill-zombie |
+| **3** | **Execution Consistency: prd ready but ralph never started?** | **Auto-resume** |
+| 3b | Unmerged `feat/*` branches? | `/merge-completed` |
 | 4 | Detect manifest (multi) vs ROADMAP (single) | — |
+| **4a** | **Run Mode Selection (AskUserQuestion)** | **—** |
 | **4.5** | **Interactive requirements questionnaire (AskUserQuestion)** | **—** |
 | 5 | Validate prd.json has stories | FATAL |
 | 6 | Inject US-FINAL (idempotent) | — |
@@ -66,8 +91,9 @@ flowchart TD
 
 - **0**: Bootstrap, resolve `$PROJECT_NAME`, auto-repair, ready-state
 - **1**: Verify workspace `.ralph/` scripts exist and are executable
-- **2**: tmux session alive and fresh? → SKIP
-- **3**: unmerged `feat/*` branches? → `/merge-completed`
+- **2**: tmux session alive + heartbeat fresh? → SKIP; heartbeat stale? → kill zombie
+- **3**: **Execution Consistency Check** — detect "prd ready but ralph never started" (the silent stall pattern). See `steps/02-guards.md` § Guard 2.
+- **3b**: unmerged `feat/*` branches? → `/merge-completed`
 
 ## Step 4: Detect Input Source
 
@@ -122,7 +148,7 @@ else
   echo "[implement] Single-agent mode: sequential execution"
 fi
 
-# Persist to session state
+# Persist to session state (status = ready — user has confirmed, Ralph will launch next)
 STATE_FILE=".ralph/projects/${PROJECT_NAME}/state/session-state.json"
 mkdir -p "$(dirname "$STATE_FILE")"
 python3 -c "
@@ -133,6 +159,7 @@ if os.path.exists(state_file):
     with open(state_file) as f: state = json.load(f)
 if 'session' not in state: state['session'] = {}
 state['session']['runMode'] = '$MODE'
+state['session']['status'] = 'ready'
 with open(state_file, 'w') as f: json.dump(state, f, indent=2)
 "
 ```

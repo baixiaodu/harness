@@ -74,9 +74,32 @@ branch: agent/$PROJECT_NAME
 - Bullet points (`- `) under heading = acceptance criteria
 - Do NOT use `## Tasks`, `## Dependencies`, `## Verification` — ignored by parser
 
+## Plan Completion Marker (REQUIRED)
+
+Immediately after writing manifest.json + all phase-N-plan.md files, set the execution state to `planned`. This enables the **Execution Consistency Guard** in `/implement` to auto-resume if the user never manually triggers implement, or if heartbeat fails to fire.
+
+```bash
+STATE_FILE=".ralph/projects/${PROJECT_NAME}/state/session-state.json"
+mkdir -p "$(dirname "$STATE_FILE")"
+python3 -c "
+import json, os
+state_file = '$STATE_FILE'
+state = {}
+if os.path.exists(state_file):
+    with open(state_file) as f: state = json.load(f)
+if 'session' not in state: state['session'] = {}
+state['session']['status'] = 'planned'
+state['session']['plannedAt'] = '$(date -u +%Y-%m-%dT%H:%M:%SZ)'
+with open(state_file, 'w') as f: json.dump(state, f, indent=2)
+"
+echo "[universal-plan] Execution state set to 'planned' — implement will auto-resume"
+```
+
+**Why:** The previous architecture had a silent stall pattern: plan completes → user doesn't trigger implement → heartbeat doesn't fire (session closed) → task stays dead forever. The `planned` marker tells the next implement invocation (manual or heartbeat) that work is queued and ready to go.
+
 ## Final Confirmation (AskUserQuestion)
 
-After all files are written, do **NOT** print the plain "请运行 /implement" instruction. Use the `AskUserQuestion` tool so the user picks the next step in one keystroke (matches the same interactive UI the questionnaire step uses).
+After all files are written and the `planned` marker is set, present the next-step choice via `AskUserQuestion`.
 
 **Question:** `规划文件已生成 (manifest + N 份 phase 计划)。下一步？`
 **Header:** `下一步` (≤12 chars)

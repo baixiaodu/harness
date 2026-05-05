@@ -148,8 +148,28 @@ def handle_implement(args: argparse.Namespace) -> int:
             print(info("  Or add a ROADMAP.md to the project directory"))
             return 1
 
-    # --- Run mode selection ---
+    # --- Shared path resolution (needed by Guard 3 + Run mode selection) ---
     state_file = runtime / "state" / "session-state.json"
+
+    # --- Guard 3: Execution Consistency Check ---
+    # Detect "plan ready but ralph never started" — the silent stall pattern.
+    # This closes the gap between universal-plan completion and implement invocation.
+    if not args.skip_guards:
+        prd_file = runtime / "state" / "prd.json"
+        if prd_file.exists() and not state_file.exists():
+            print(info("Detected prd.json without session state — plan completed but Ralph never started."))
+            print(info("Auto-resuming execution..."))
+        elif state_file.exists():
+            try:
+                import json as _json
+                state = _json.loads(state_file.read_text(encoding="utf-8"))
+                session_status = state.get("session", {}).get("status", "")
+                if session_status == "planned":
+                    print(info("Previous session stalled at 'planned' — auto-resuming execution..."))
+            except Exception:
+                pass
+
+    # --- Run mode selection ---
     run_mode = "single"
     if state_file.exists():
         try:
