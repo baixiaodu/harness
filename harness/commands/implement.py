@@ -148,7 +148,7 @@ def handle_implement(args: argparse.Namespace) -> int:
             print(info("  Or add a ROADMAP.md to the project directory"))
             return 1
 
-    # --- Check run mode from session state ---
+    # --- Run mode selection ---
     state_file = runtime / "state" / "session-state.json"
     run_mode = "single"
     if state_file.exists():
@@ -156,6 +156,36 @@ def handle_implement(args: argparse.Namespace) -> int:
             import json as _json
             state = _json.loads(state_file.read_text(encoding="utf-8"))
             run_mode = state.get("session", {}).get("runMode", "single")
+        except Exception:
+            pass
+
+    # Interactive confirmation when running in a TTY
+    if sys.stdin.isatty():
+        print()
+        print(bold("Select run mode:"))
+        print(f"  [1] Single Agent — sequential execution{' (current)' if run_mode == 'single' else ''}")
+        print(f"  [2] Multi-Agent  — sandbox mode{' (current)' if run_mode == 'multi' else ''}")
+        choice = input("Enter choice [1/2] (default: 1): ").strip()
+        if choice == "2":
+            run_mode = "multi"
+        elif choice == "1" or choice == "":
+            run_mode = "single"
+        else:
+            print(warn(f"Invalid choice '{choice}', defaulting to Single Agent."))
+            run_mode = "single"
+
+        # Persist selection to session state
+        try:
+            import json as _json
+            if state_file.exists():
+                state = _json.loads(state_file.read_text(encoding="utf-8"))
+            else:
+                state = {}
+            if "session" not in state:
+                state["session"] = {}
+            state["session"]["runMode"] = run_mode
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(_json.dumps(state, indent=2), encoding="utf-8")
         except Exception:
             pass
 

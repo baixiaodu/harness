@@ -74,8 +74,67 @@ flowchart TD
 ```bash
 # Use resolve_manifest_file() from steps/03-pick-item.md — checks both
 # shared (projects/.ralph/phases/) and project-local locations.
-# $MANIFEST_FILE and $MODE are set by Step 4a there.
-MODE="single"; [ -n "$MANIFEST_FILE" ] && MODE="multi"
+# $MANIFEST_FILE and $MODE_DEFAULT are set by Step 4a there.
+MODE_DEFAULT="single"; [ -n "$MANIFEST_FILE" ] && MODE_DEFAULT="multi"
+```
+
+### Step 4a: Run Mode Selection
+
+Present an interactive run mode selection using `AskUserQuestion` to confirm or override the default mode.
+
+**Summary:**
+- **Multi-Agent** (default when manifest exists): Parallel execution via sandbox. Requires `RALPH_SANDBOX_NAME` and `RALPH_WORKTREE=1`.
+- **Single Agent** (default when no manifest): Sequential execution.
+
+```bash
+# Check multi-agent prerequisites
+MULTI_AVAILABLE=false
+[ -n "$MANIFEST_FILE" ] && MULTI_AVAILABLE=true
+SANDBOX_NAME="${RALPH_SANDBOX_NAME:-}"
+WORKTREE_FLAG="${RALPH_WORKTREE:-}"
+```
+
+Present `AskUserQuestion`:
+- **Q1** (singleSelect): Run mode
+  - "Single Agent — sequential execution" (always available, default if no manifest)
+  - "Multi-Agent — sandbox mode" (default if manifest exists)
+
+After user confirms, validate and persist:
+
+```bash
+MODE="${USER_SELECTED_MODE:-$MODE_DEFAULT}"
+
+if [ "$MODE" = "multi" ]; then
+  if [ "$MULTI_AVAILABLE" != "true" ]; then
+    echo "WARN: Multi-Agent requires manifest.json. Falling back to Single Agent."
+    MODE="single"
+  elif [ -z "$SANDBOX_NAME" ]; then
+    echo "WARN: Multi-Agent requires RALPH_SANDBOX_NAME. Falling back to Single Agent."
+    echo "  Set it with: export RALPH_SANDBOX_NAME=<container-name>"
+    MODE="single"
+  elif [ -z "$WORKTREE_FLAG" ] || [ "$WORKTREE_FLAG" = "0" ] || [ "$WORKTREE_FLAG" = "false" ]; then
+    echo "WARN: Multi-Agent requires RALPH_WORKTREE=1. Falling back to Single Agent."
+    MODE="single"
+  else
+    echo "[implement] Multi-agent mode: sandbox=$SANDBOX_NAME, worktree enabled"
+  fi
+else
+  echo "[implement] Single-agent mode: sequential execution"
+fi
+
+# Persist to session state
+STATE_FILE=".ralph/projects/${PROJECT_NAME}/state/session-state.json"
+mkdir -p "$(dirname "$STATE_FILE")"
+python3 -c "
+import json, os
+state_file = '$STATE_FILE'
+state = {}
+if os.path.exists(state_file):
+    with open(state_file) as f: state = json.load(f)
+if 'session' not in state: state['session'] = {}
+state['session']['runMode'] = '$MODE'
+with open(state_file, 'w') as f: json.dump(state, f, indent=2)
+"
 ```
 
 ### Adapter A: Manifest Mode (multi, from `/universal-plan`)
