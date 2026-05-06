@@ -12,6 +12,24 @@ from pathlib import Path
 from harness.logger import capture_stdout_stderr, get_logger
 
 
+def _load_env_harness(workspace: Path, env: dict[str, str]) -> None:
+    """Load .env.harness variables into the subprocess environment."""
+    env_path = workspace / ".env.harness"
+    if not env_path.exists():
+        return
+    for line in env_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" in line:
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            # Only inject harness/ralph related keys, don't override existing env vars
+            if key.startswith(("HARNESS_", "RALPH_", "DOCKER_")) and key not in os.environ:
+                env[key] = value
+
+
 def run_ralph(
     templates_dir: Path,
     runtime_dir: Path,
@@ -30,6 +48,7 @@ def run_ralph(
     workspace_root = templates_dir.parent
 
     env = os.environ.copy()
+    _load_env_harness(workspace_root, env)
     env["RALPH_TEMPLATES_DIR"] = str(templates_dir)
     env["RALPH_RUNTIME_DIR"] = str(actual_runtime)
     env["PROJECT_DIR"] = str(project_dir)
