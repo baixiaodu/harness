@@ -16,7 +16,7 @@ import webbrowser
 from harness.colors import bold, error, info, ok, warn
 from harness.commands.common import resolve_project
 from harness.discovery import find_templates_dir
-from harness.executor import run_ralph
+from harness.executor import _load_env_harness, run_ralph
 
 
 def _tmux_session_exists(name: str) -> bool:
@@ -102,6 +102,11 @@ def register_implement(subparsers: "argparse._SubParsersAction[argparse.Argument
 
 def handle_implement(args: argparse.Namespace) -> int:
     project, workspace = resolve_project(args.project)
+
+    # Load .env.harness so RALPH_* / HARNESS_* / DOCKER_* vars are available
+    # before any guard or run-mode check that reads os.environ.
+    _load_env_harness(workspace, os.environ)
+
     templates = find_templates_dir()
     if templates is None:
         print(error("Could not find .ralph/ templates directory."), file=sys.stderr)
