@@ -19,6 +19,7 @@ from harness.commands.doctor import register_doctor
 from harness.commands.context import register_context
 from harness.commands.wiki import register_wiki
 from harness.commands.dashboard import register_dashboard
+from harness.commands.config import register_config
 
 __all__ = [
     "register_init",
@@ -37,4 +38,5 @@ __all__ = [
     "register_context",
     "register_wiki",
     "register_dashboard",
+    "register_config",
 ]
