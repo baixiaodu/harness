@@ -198,9 +198,31 @@ def handle_init(args: argparse.Namespace) -> int:
     else:
         print(ok("No skill conflicts detected."))
 
+    # --- Copy .env.harness.example to .env.harness if not exists ---
+    env_example = target / ".env.harness.example"
+    env_file = target / ".env.harness"
+    if env_example.exists() and not env_file.exists():
+        import shutil
+        shutil.copy2(env_example, env_file)
+        print(info(f"Created {env_file} from template"))
+
+    # --- Interactive multi-agent setup offer ---
+    print()
+    print(info("Multi-Agent mode enables parallel story execution via Docker sandbox + git worktree."))
+    print(info("It requires: Docker daemon, a sandbox container, and git worktree isolation."))
+    try:
+        answer = input("  Configure multi-agent mode now? [y/N]: ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        answer = "n"
+    if answer in ("y", "yes"):
+        from harness.commands.config import _interactive_setup
+        _interactive_setup(target)
+
+    print()
     print("Next steps:")
     print(f"  cd {target}")
     print(f"  harness new my-app        # Create a new project")
+    print(f"  harness config            # Re-run configuration wizard")
     print(f"  harness doctor            # Check dependencies")
     print()
 
