@@ -94,11 +94,17 @@ def run_preflight(
         try:
             data = json.loads(prd_file.read_text(encoding="utf-8"))
             stories = data.get("userStories", [])
-            pending = sum(1 for s in stories if not s.get("passes", False))
-            checks.append(PreflightCheck(
-                name="prd", status="pass",
-                detail=f"Valid JSON, {len(stories)} stories, {pending} pending",
-            ))
+            if not stories:
+                checks.append(PreflightCheck(
+                    name="prd", status="fail",
+                    detail="prd.json has no userStories — generate a PRD first",
+                ))
+            else:
+                pending = sum(1 for s in stories if not s.get("passes", False))
+                checks.append(PreflightCheck(
+                    name="prd", status="pass",
+                    detail=f"Valid JSON, {len(stories)} stories, {pending} pending",
+                ))
         except (json.JSONDecodeError, UnicodeDecodeError) as e:
             checks.append(PreflightCheck(
                 name="prd", status="fail",
