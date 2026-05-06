@@ -43,6 +43,10 @@ Web UI for real-time Ralph project monitoring:
 
 Usage: `harness dashboard [project] [--port PORT]`
 
+Auto-start: `harness run` automatically launches the dashboard alongside the Ralph loop
+(unless `--no-dashboard` is passed). The dashboard is terminated when the run completes.
+`--dashboard-port` controls the bind port (default: 8080).
+
 ## Status
 
 - Version: 0.1.69
