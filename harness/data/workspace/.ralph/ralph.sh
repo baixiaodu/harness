@@ -364,6 +364,57 @@ if [ ! -f "$PROGRESS_FILE" ]; then
   echo "---" >> "$PROGRESS_FILE"
 fi
 
+# --- Auto-start dashboard ---
+_dashboard_auto_start() {
+  local project="$1"
+  local port="${RALPH_DASHBOARD_PORT:-8080}"
+  local host="${RALPH_DASHBOARD_HOST:-127.0.0.1}"
+  local url="http://${host}:${port}"
+
+  # Already running?
+  if curl -sf "$url" > /dev/null 2>&1; then
+    echo "  [dashboard] Already running at $url"
+    return
+  fi
+
+  # uvicorn available?
+  if ! python3 -m uvicorn --version > /dev/null 2>&1; then
+    echo "  [dashboard] uvicorn not found — skipping auto-start"
+    echo "    Install with: pip install harness[dashboard]"
+    return
+  fi
+
+  # Start dashboard in background, detached from shell
+  nohup python3 -m harness dashboard "$project" --host "$host" --port "$port" --no-open \
+    > /dev/null 2>&1 &
+  local pid=$!
+  disown $pid 2>/dev/null || true
+
+  # Wait briefly for it to be ready
+  local ready=false
+  for _ in $(seq 1 15); do
+    sleep 0.3
+    if curl -sf "$url" > /dev/null 2>&1; then
+      ready=true
+      break
+    fi
+  done
+
+  if [ "$ready" = "true" ]; then
+    echo "  [dashboard] Started at $url"
+    if command -v open > /dev/null 2>&1; then
+      open "$url" > /dev/null 2>&1 || true
+    fi
+  else
+    echo "  [dashboard] Failed to start (PID $pid may still be running)"
+  fi
+}
+
+if [ -n "${PROJECT_NAME:-}" ] && [ "$NO_OVERSEER" != "true" ]; then
+  _dashboard_auto_start "$PROJECT_NAME"
+fi
+echo ""
+
 echo "Starting Ralph - Tool: $TOOL - Max iterations: $MAX_ITERATIONS"
 echo "Date: $(date)"
 echo "Working Directory: $(pwd)"
