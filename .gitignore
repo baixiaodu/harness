@@ -60,3 +60,4 @@ harness/data/compiled/**/MANIFEST
 
 .history/
 **/node_modules/
+.playwright-mcp/

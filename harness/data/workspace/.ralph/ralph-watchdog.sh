@@ -13,7 +13,6 @@ source "$SCRIPT_DIR/lib/resolve.sh"
 RALPH_TEMPLATES_DIR="$(_ralph_resolve_templates "$SCRIPT_DIR")"
 
 RALPH_DIR="$WORKSPACE_DIR/.ralph"
-HEARTBEAT_BASE="/tmp/ralph-heartbeat"
 STALE_THRESHOLD=600  # 10 minutes
 
 # --- Single project mode ---
@@ -21,8 +20,8 @@ STALE_THRESHOLD=600  # 10 minutes
 check_project() {
   local project_name="$1"
   local session_name="ralph-${project_name}"
-  local heartbeat_file="${HEARTBEAT_BASE}-${project_name}"
   local project_dir="$WORKSPACE_DIR/projects/${project_name}"
+  local heartbeat_persistent="$ralph_runtime_dir/state/.heartbeat"
 
   # Resolve runtime dir: multi-project first, then single-project fallback
   local ralph_runtime_dir="$RALPH_DIR/projects/$project_name"
@@ -40,9 +39,9 @@ check_project() {
   # Check if tmux session is alive
   if tmux has-session -t "$session_name" 2>/dev/null; then
     # Session running — check heartbeat staleness
-    if [ -f "$heartbeat_file" ]; then
+    if [ -f "$heartbeat_persistent" ]; then
       local last_heartbeats
-      last_heartbeats=$(stat -f %m "$heartbeat_file" 2>/dev/null || stat -c %Y "$heartbeat_file" 2>/dev/null || echo "0")
+      last_heartbeats=$(stat -f %m "$heartbeat_persistent" 2>/dev/null || stat -c %Y "$heartbeat_persistent" 2>/dev/null || echo "0")
       local now
       now=$(date +%s)
       local age=$((now - last_heartbeats))
@@ -62,21 +61,32 @@ check_project() {
         echo "[watchdog] Killing stuck session: $session_name"
         tmux kill-session -t "$session_name" 2>/dev/null || true
 
+        # Backup state before recovery so we can rollback if restart fails
+        local _state_backup="${state_file}.recovery-backup"
+        cp "$state_file" "$_state_backup" 2>/dev/null || true
+
         # Run recovery
         bash "$RALPH_TEMPLATES_DIR/ralph-recovery.sh" "$ralph_runtime_dir" "$project_dir"
         local recovery_result=$?
 
         if [ "$recovery_result" -eq 0 ]; then
           echo "[watchdog] Recovery applied — restarting session"
-          restart_session "$project_name" "$session_name" "$project_dir"
+          if restart_session "$project_name" "$session_name" "$project_dir"; then
+            rm -f "$_state_backup"
+          else
+            echo "[watchdog] Restart failed — rolling back state"
+            mv "$_state_backup" "$state_file" 2>/dev/null || true
+            echo "$(date -u +"%Y-%m-%dT%H:%M:%S+08:00")|restart_failed|${project_name}|recovery succeeded but restart failed — state rolled back|$(date +%s)" >> "$ralph_runtime_dir/diagnostics/.alerts"
+          fi
         else
           echo "[watchdog] Recovery failed — manual intervention needed"
+          rm -f "$_state_backup"
         fi
       else
         echo "[watchdog] OK — heartbeat is ${age}s old, session healthy"
       fi
     else
-      echo "[watchdog] WARNING: No heartbeat file found for $project_name"
+      echo "[watchdog] WARNING: No persistent heartbeat found for $project_name"
     fi
   else
     # Session not running — check if it was interrupted
@@ -95,6 +105,33 @@ check_project() {
 
         if [ -n "$current_story" ] && [ "$attempt" -gt 0 ]; then
           echo "[watchdog] Story $current_story was on attempt $attempt — recovering"
+
+          # Infer failure type from overseer's last alert instead of hardcoding "crash"
+          local _failure_type="crash"
+          local _diagnosis_details="Session interrupted unexpectedly"
+          local _overseer_status="$ralph_runtime_dir/diagnostics/overseer-status.json"
+          if [ -f "$_overseer_status" ]; then
+            local _last_alert
+            _last_alert=$(jq -r '.alerts[-1].type // ""' "$_overseer_status" 2>/dev/null || echo "")
+            case "$_last_alert" in
+              timeout_escalation|timeout_skip)
+                _failure_type="timeout"
+                _diagnosis_details="Timeout escalation detected by overseer (alert: $_last_alert)"
+                ;;
+              memory_danger|memory_pressure)
+                _failure_type="oom_kill"
+                _diagnosis_details="Memory pressure detected by overseer (alert: $_last_alert)"
+                ;;
+              spinning)
+                _failure_type="idle_loop"
+                _diagnosis_details="Agent spinning detected by overseer"
+                ;;
+              stuck_story)
+                _failure_type="crash"
+                _diagnosis_details="Story stuck detected by overseer"
+                ;;
+            esac
+          fi
 
           # Write a synthetic failure snapshot so recovery can work
           mkdir -p "$ralph_runtime_dir"
@@ -116,7 +153,7 @@ check_project() {
   "iteration": $iteration,
   "attemptNumber": $attempt,
   "exitCode": 1,
-  "failureType": "crash",
+  "failureType": "$_failure_type",
   "timeoutSeconds": $timeout,
   "durationSeconds": 0,
   "timestamp": "$now",
@@ -126,14 +163,31 @@ check_project() {
   "maxRecoveryAttempts": 3,
   "skipped": false,
   "diagnosis": {
-    "category": "crash",
-    "details": "Session interrupted unexpectedly"
+    "category": "$_failure_type",
+    "details": "$_diagnosis_details"
   }
 }
 EOF
 
+          # Backup state before recovery so we can rollback if restart fails
+          local _state_backup2="${state_file}.recovery-backup"
+          cp "$state_file" "$_state_backup2" 2>/dev/null || true
+
           bash "$RALPH_TEMPLATES_DIR/ralph-recovery.sh" "$ralph_runtime_dir" "$project_dir"
-          restart_session "$project_name" "$session_name" "$project_dir"
+          local _recovery_result2=$?
+
+          if [ "$_recovery_result2" -eq 0 ]; then
+            if ! restart_session "$project_name" "$session_name" "$project_dir"; then
+              echo "[watchdog] Restart failed — rolling back state"
+              mv "$_state_backup2" "$state_file" 2>/dev/null || true
+              echo "$(date -u +"%Y-%m-%dT%H:%M:%S+08:00")|restart_failed|${project_name}|recovery succeeded but restart failed — state rolled back|$(date +%s)" >> "$ralph_runtime_dir/diagnostics/.alerts"
+            else
+              rm -f "$_state_backup2"
+            fi
+          else
+            echo "[watchdog] Recovery failed — manual intervention needed"
+            rm -f "$_state_backup2"
+          fi
         else
           echo "[watchdog] No active story to recover — clean stop"
         fi
@@ -172,10 +226,10 @@ restart_session() {
     fi
   fi
 
-  # Update state: status=running
+  # Update state: status=running (via unified state API)
   if [ -f "$state_file" ]; then
-    local tmp="${state_file}.tmp"
-    jq '.session.status = "running"' "$state_file" > "$tmp" && mv "$tmp" "$state_file"
+    source "$RALPH_TEMPLATES_DIR/ralph-state.sh" 2>/dev/null || true
+    state_mark_session_status "$state_file" "running" 2>/dev/null || true
   fi
 
   # Determine which script to run
@@ -186,10 +240,14 @@ restart_session() {
   fi
 
   # Launch new tmux session
-  tmux new-session -d -s "$session_name" -c "$project_dir" \
-    "HOME=/home/sandbox $runner --tool claude 15 2>&1 | tee $ralph_runtime_dir/logs/ralph-\$(date +%Y%m%d-%H%M)-recovered.log"
+  if ! tmux new-session -d -s "$session_name" -c "$project_dir" \
+    "HOME=/home/sandbox $runner --tool claude 15 2>&1 | tee $ralph_runtime_dir/logs/ralph-\$(date +%Y%m%d-%H%M)-recovered.log" 2>/dev/null; then
+    echo "[watchdog] Failed to create tmux session: $session_name"
+    return 1
+  fi
 
   echo "[watchdog] Restarted session: $session_name (timeout: ${timeout}s)"
+  return 0
 }
 
 # --- Main ---

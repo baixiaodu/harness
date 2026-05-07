@@ -423,3 +423,70 @@ audit_rules:
     reason: "Agent asked user for next steps (Chinese)"
     severity: block
     target: output
+
+# ---------------------------------------------------------------------------
+# Dependency declarations — viability gate uses these to check prerequisites
+# ---------------------------------------------------------------------------
+dependencies:
+  aliyun-vod:
+    keywords: ["视频上传", "VOD", "阿里云视频", "视频点播", "video upload"]
+    detect:
+      - type: env_var
+        name: ALIBABA_CLOUD_ACCESS_KEY_ID
+      - type: env_var
+        name: ALIBABA_CLOUD_ACCESS_KEY_SECRET
+    fallback: adapt
+    scaffold_hint: |
+      This story requires Aliyun VOD credentials (ALIBABA_CLOUD_ACCESS_KEY_ID,
+      ALIBABA_CLOUD_ACCESS_KEY_SECRET). Since credentials are not configured,
+      implement the feature with a MOCK/scaffold approach:
+      1. Create the service module with proper interfaces
+      2. Use environment variable checks with clear error messages
+      3. Add TODO comments where real API calls would go
+      4. Write tests that mock the VOD client
+
+  wechat-pay:
+    keywords: ["微信支付", "WeChat Pay", "支付", "wechat pay"]
+    detect:
+      - type: env_var
+        name: WECHAT_PAY_MCH_ID
+    fallback: adapt
+    scaffold_hint: |
+      This story requires WeChat Pay credentials. Implement with a mock payment
+      service that returns success responses. Create proper interfaces so the real
+      integration can be added later by configuring environment variables.
+
+  alipay:
+    keywords: ["支付宝", "Alipay", "alipay"]
+    detect:
+      - type: env_var
+        name: ALIPAY_APP_ID
+    fallback: adapt
+    scaffold_hint: |
+      This story requires Alipay credentials. Implement with a mock payment
+      service. Create proper interfaces for future real integration.
+
+  sms:
+    keywords: ["短信", "SMS", "验证码", "sms", "短信发送"]
+    detect:
+      - type: env_var
+        name: SMS_PROVIDER_KEY
+    fallback: adapt
+    scaffold_hint: |
+      This story requires SMS provider credentials. Implement with a mock SMS
+      service that logs messages. Create interfaces for real provider integration.
+
+# ---------------------------------------------------------------------------
+# Architectural layer rules — enforced by layer_guard.py before commit
+# Define which file layers may NOT import from other layers.
+# Empty by default; populate per-project.
+# ---------------------------------------------------------------------------
+layer_rules: []
+# Example:
+# layer_rules:
+#   - from: "frontend/src/**"
+#     to: ["backend/src/**"]
+#     description: "Frontend must not import backend directly"
+#   - from: "src/views/**"
+#     to: ["src/models/**", "src/repositories/**"]
+#     description: "Views must not access data layer directly"

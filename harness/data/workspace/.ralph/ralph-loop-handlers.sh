@@ -144,7 +144,7 @@ handle_timeout() {
   # Delegate counter update to Python IPC
   local timeout_result
   timeout_result=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" iteration_update_counter_timeout /dev/null \
-    --input "{\"counters\":$COUNTERS_JSON,\"max_consecutive\":$MAX_CONSECUTIVE_TIMEOUTS}" 2>/dev/null || echo "$COUNTERS_JSON")
+    --input "{\"counters\":$COUNTERS_JSON,\"max_consecutive\":$MAX_CONSECUTIVE_TIMEOUTS,\"duration\":${2:-0}}" 2>/dev/null || echo "$COUNTERS_JSON")
   COUNTERS_JSON=$(echo "$timeout_result" | jq 'del(.should_halt)')
   CONSECUTIVE_TIMEOUTS=$(echo "$COUNTERS_JSON" | jq -r '.consecutive_timeouts // 0')
 
@@ -222,6 +222,35 @@ handle_timeout() {
 handle_crash() {
   local exit_code="$1" iter="$2" duration="$3"
 
+  # --- API Error backoff: detect transient server errors ---
+  local is_api_error=false
+  if echo "$OUTPUT" | grep -qiE 'API Error.*server had an error|overloaded.*please retry|529|503.*overloaded'; then
+    is_api_error=true
+    local api_err_count
+    api_err_count=$(echo "$COUNTERS_JSON" | jq -r '.consecutive_api_errors // 0')
+    api_err_count=$((api_err_count + 1))
+    COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq --arg c "$api_err_count" '.consecutive_api_errors = ($c | tonumber)')
+
+    echo ""
+    echo "WARNING: API server error detected (consecutive: $api_err_count)"
+    _log_event "WARN" "ralph" "api_error" "{\"iteration\":$iter,\"consecutive\":$api_err_count}"
+
+    if [ "$api_err_count" -ge 3 ]; then
+      echo "  → 3+ consecutive API errors — sleeping 120s before retry"
+      _log_event "INFO" "ralph" "api_error_backoff" "{\"sleep_seconds\":120}"
+      sleep 120
+      COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_api_errors = 0')
+      return 0
+    elif [ "$api_err_count" -ge 2 ]; then
+      echo "  → 2 consecutive API errors — sleeping 60s"
+      _log_event "INFO" "ralph" "api_error_backoff" "{\"sleep_seconds\":60}"
+      sleep 60
+      return 0
+    fi
+    echo "  → First API error — retrying immediately"
+    return 0
+  fi
+
   echo ""
   echo "CRITICAL: Iteration $iter crashed with exit code $exit_code"
   _log_event "ERROR" "ralph" "crash_detected" "{\"iteration\":$iter,\"exit_code\":$exit_code,\"story_id\":\"$CURRENT_STORY_ID\",\"duration\":$duration}"
@@ -263,14 +292,14 @@ handle_crash() {
   consecutive_identical=$(echo "$death_loop_result" | jq -r '.consecutive_identical // 1')
   error_sig=$(echo "$death_loop_result" | jq -r '.error_signature // ""')
 
-  # Update counter in COUNTERS_JSON
+  # Update counter in COUNTERS_JSON: increment when signatures match, reset otherwise
   if [ "$is_death_loop" = "true" ] || [ "$consecutive_identical" -gt 1 ]; then
-    COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq --argjson ci "$consecutive_identical" '.consecutive_identical_error = $ci')
+    COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_identical_error = (.consecutive_identical_error // 0) + 1')
   else
     COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_identical_error = 1')
   fi
 
-  CONSECUTIVE_IDENTICAL_ERROR=$consecutive_identical
+  CONSECUTIVE_IDENTICAL_ERROR=$(echo "$COUNTERS_JSON" | jq -r '.consecutive_identical_error // 0')
   if [ "$CONSECUTIVE_IDENTICAL_ERROR" -ge "$MAX_CONSECUTIVE_IDENTICAL_ERROR" ]; then
     echo ""
     echo "CRITICAL: $CONSECUTIVE_IDENTICAL_ERROR iterations crashed with identical error signature — death-loop detected"
@@ -284,6 +313,28 @@ handle_crash() {
     state_mark_session_status "$STATE_FILE" "stopped_death_loop"
     rm -f "$HEARTBEAT_FILE"
     exit 1
+  fi
+
+  # --- Error experience crystallization (auto-learn from repeated failures) ---
+  if [ "$CONSECUTIVE_IDENTICAL_ERROR" -ge 2 ]; then
+    python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" crystallize_experience /dev/null \
+      --input "{\"state_dir\":\"$RALPH_RUNTIME_DIR\",\"error_signature\":\"$error_sig\",\"failure_type\":\"crash\",\"story_context\":\"$CURRENT_STORY_ID: $CURRENT_STORY_TITLE\",\"wiki_dir\":\"${WORKSPACE_ROOT:-}/wiki\"}" \
+      > /dev/null 2>&1 || true
+  fi
+
+  # --- Opt A: Record recovery outcome (wasted) on crash after recovery ---
+  if [ "${RALPH_RECOVERY_TRACKING:-true}" = "true" ]; then
+    _REC_FILE="$RALPH_RUNTIME_DIR/diagnostics/recovery-config.json"
+    if [ -f "$_REC_FILE" ]; then
+      _LAST_REC=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" recovery_get_last_info "$_REC_FILE" 2>/dev/null || echo '{"failure_type":"","action":""}')
+      _LAST_REC_ACT=$(echo "$_LAST_REC" | jq -r '.action // ""')
+      _LAST_REC_FT=$(echo "$_LAST_REC" | jq -r '.failure_type // ""')
+      if [ -n "$_LAST_REC_ACT" ] && [ "$_LAST_REC_ACT" != "retry_as_is" ]; then
+        python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" recovery_record_outcome "$_REC_FILE" \
+          --input "{\"failure_type\":\"$_LAST_REC_FT\",\"action\":\"$_LAST_REC_ACT\",\"success\":false}" \
+          > /dev/null 2>&1 || true
+      fi
+    fi
   fi
 
   if echo "$OUTPUT" | grep -qi "command not found\|no such file\|cannot find module"; then
@@ -394,6 +445,87 @@ handle_no_changes() {
 }
 
 # ---------------------------------------------------------------------------
+# viability_gate — pre-execution feasibility check before each iteration
+# Returns: 0=proceed, 1=abort (sleep+continue), 2=skip (move to next story)
+# Sets GATE_HINTS_FILE content on adapt verdict
+# ---------------------------------------------------------------------------
+viability_gate() {
+  [ -z "$CURRENT_STORY_ID" ] && return 0
+
+  local constraints_file=""
+  if [ -f "$RALPH_TEMPLATES_DIR/constraints.yaml" ]; then
+    constraints_file="$RALPH_TEMPLATES_DIR/constraints.yaml"
+  fi
+
+  local concurrent_claude
+  concurrent_claude=$(pgrep -f "claude --dangerously" 2>/dev/null | wc -l | tr -d ' ')
+
+  local free_mb
+  free_mb=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" get_memory_free_mb /dev/null 2>/dev/null | jq -r '.free_mb // 4096' || echo "4096")
+
+  local gate_result
+  gate_result=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" viability_check "$STATE_FILE" \
+    --input "{\"story_id\":\"$CURRENT_STORY_ID\",\"story_title\":\"$CURRENT_STORY_TITLE\",\"iteration\":$i,\"project_dir\":\"$PROJECT_DIR\",\"prd_file\":\"$PRD_FILE\",\"state_file\":\"$STATE_FILE\",\"constraints_file\":\"$constraints_file\",\"concurrent_claude\":$concurrent_claude,\"free_mb\":$free_mb,\"counters\":$COUNTERS_JSON,\"prev_hash\":\"$ITERATION_START_HASH\"}" 2>/dev/null || echo '{"verdict":"proceed","gate":"error"}' )
+
+  local verdict gate reason retry_after hints timeout_override
+  verdict=$(echo "$gate_result" | jq -r '.verdict // "proceed"')
+  gate=$(echo "$gate_result" | jq -r '.gate // "unknown"')
+  reason=$(echo "$gate_result" | jq -r '.reason // ""')
+
+  case "$verdict" in
+    proceed)
+      return 0
+      ;;
+    abort)
+      retry_after=$(echo "$gate_result" | jq -r '.retry_after // 60')
+      echo ""
+      echo "[gate:$gate] ABORT: $reason — sleeping ${retry_after}s"
+      _log_event "WARN" "ralph" "viability_abort" "{\"gate\":\"$gate\",\"reason\":\"$reason\",\"retry_after\":$retry_after}"
+      sleep "$retry_after"
+      return 1
+      ;;
+    skip)
+      echo ""
+      echo "[gate:$gate] SKIP: $reason"
+      _log_event "WARN" "ralph" "viability_skip" "{\"gate\":\"$gate\",\"reason\":\"$reason\",\"story_id\":\"$CURRENT_STORY_ID\"}"
+
+      state_record_failure "$RALPH_RUNTIME_DIR/diagnostics/failure-snapshot.json" "$STATE_FILE" \
+        "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$i" 1 0 0 "" "$PROGRESS_FILE" "budget_exhausted"
+
+      # Move to next story
+      CURRENT_STORY_ID=$(jq -r '.userStories[] | select(.passes == false) | .id' "$PRD_FILE" 2>/dev/null | head -1 || echo "")
+      CURRENT_STORY_TITLE=$(jq -r --arg sid "$CURRENT_STORY_ID" '.userStories[] | select(.id == $sid) | .title' "$PRD_FILE" 2>/dev/null || echo "")
+      if [ -z "$CURRENT_STORY_ID" ]; then
+        echo "No more stories after gate skip — exiting"
+        state_mark_session_status "$STATE_FILE" "complete"
+        rm -f "$HEARTBEAT_FILE"
+        exit 0
+      fi
+      return 2
+      ;;
+    adapt)
+      hints=$(echo "$gate_result" | jq -r '.hints // [] | .[]')
+      timeout_override=$(echo "$gate_result" | jq -r '.timeout_override // 0')
+      echo "[gate:$gate] ADAPT: $reason"
+      _log_event "INFO" "ralph" "viability_adapt" "{\"gate\":\"$gate\",\"reason\":\"$reason\"}"
+
+      # Write hints to file for prompt injection
+      local gate_hints_file="$RALPH_RUNTIME_DIR/state/.gate-hints"
+      echo "$hints" > "$gate_hints_file"
+
+      if [ "$timeout_override" -gt 0 ] 2>/dev/null; then
+        CURRENT_TIMEOUT=$timeout_override
+        echo "  Timeout override: ${CURRENT_TIMEOUT}s"
+      fi
+      return 0
+      ;;
+    *)
+      return 0
+      ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
 # handle_story_budget — skip story if it consumed its per-story iteration budget
 # Uses STORY_ITER_BUDGET (computed per-story from MAX_ITERATIONS / total_stories)
 # instead of sharing the global iteration pool. This prevents early stories from
@@ -409,8 +541,8 @@ handle_story_budget() {
   # Use per-story budget (set in ralph.sh) instead of shared pool
   local story_max_iter="${STORY_ITER_BUDGET:-$(( (MAX_ITERATIONS * 4 + 9) / 10 ))}"
   local story_iter_count
-  story_iter_count=$(jq --arg sid "$CURRENT_STORY_ID" \
-    '[.failureHistory[] | select(.storyId == $sid)] | length' "$STATE_FILE" 2>/dev/null || echo "0")
+  story_iter_count=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" get_story_attempt_count "$STATE_FILE" \
+    --input "{\"story_id\":\"$CURRENT_STORY_ID\"}" 2>/dev/null | jq -r '.count // 0' || echo "0")
 
   [ "$story_iter_count" -lt "$story_max_iter" ] && return 0
 
@@ -435,6 +567,139 @@ handle_story_budget() {
     rm -f "$HEARTBEAT_FILE"
     exit 0
   fi
+}
+
+# ---------------------------------------------------------------------------
+# self_heal_state — restore session-state.json if lost after git stash
+# ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# request_story_approval — request human approval before starting a story
+# Args: $1=story_id $2=story_title
+# Returns: 0=approved, 1=rejected
+# Env: RALPH_RUNTIME_DIR, PRD_FILE, APPROVAL_TIMEOUT
+# ---------------------------------------------------------------------------
+request_story_approval() {
+  local story_id="$1" story_title="$2"
+  local marker="$RALPH_RUNTIME_DIR/state/.story-approval"
+
+  local criteria_json
+  criteria_json=$(jq -r --arg sid "$story_id" '.userStories[] | select(.id == $sid) | .acceptanceCriteria // []' "$PRD_FILE" 2>/dev/null || echo '[]')
+
+  jq -n \
+    --arg type "story_approval" \
+    --arg sid "$story_id" \
+    --arg title "$story_title" \
+    --argjson criteria "$criteria_json" \
+    --arg now "$(date -u +%Y-%m-%dT%H:%M:%S+08:00)" \
+    '{type: $type, story_id: $sid, title: $title, acceptance_criteria: $criteria, requested_at: $now, status: "pending"}' \
+    > "$marker"
+
+  echo "[approval] Story approval requested: $story_id ($story_title)"
+  _log_event "INFO" "ralph" "approval_requested" "{\"type\":\"story\",\"story_id\":\"$story_id\"}"
+
+  local timeout="${APPROVAL_TIMEOUT:-0}"
+  local waited=0
+  local interval=3
+
+  while true; do
+    if [ -f "$marker" ]; then
+      local status
+      status=$(jq -r '.status // "pending"' "$marker" 2>/dev/null || echo "pending")
+      if [ "$status" = "approved" ]; then
+        echo "[approval] Story $story_id APPROVED"
+        _log_event "INFO" "ralph" "approval_decision" "{\"type\":\"story\",\"story_id\":\"$story_id\",\"decision\":\"approved\"}"
+        rm -f "$marker"
+        return 0
+      elif [ "$status" = "rejected" ]; then
+        local reason
+        reason=$(jq -r '.reason // "No reason provided"' "$marker" 2>/dev/null || echo "No reason provided")
+        echo "[approval] Story $story_id REJECTED: $reason"
+        _log_event "WARN" "ralph" "approval_decision" "{\"type\":\"story\",\"story_id\":\"$story_id\",\"decision\":\"rejected\",\"reason\":\"$reason\"}"
+        rm -f "$marker"
+        return 1
+      fi
+    else
+      echo "[approval] Story $story_id marker removed — treating as rejected"
+      return 1
+    fi
+
+    if [ "$timeout" -gt 0 ] && [ "$waited" -ge "$timeout" ]; then
+      echo "[approval] Approval timeout (${timeout}s) — auto-approving"
+      _log_event "WARN" "ralph" "approval_timeout" "{\"type\":\"story\",\"story_id\":\"$story_id\",\"timeout\":$timeout}"
+      rm -f "$marker"
+      return 0
+    fi
+
+    sleep "$interval"
+    waited=$((waited + interval))
+  done
+}
+
+# ---------------------------------------------------------------------------
+# request_commit_approval — request human approval before committing
+# Args: $1=story_id $2=story_title
+# Returns: 0=approved, 1=rejected
+# Env: RALPH_RUNTIME_DIR, PROJECT_DIR, APPROVAL_TIMEOUT
+# ---------------------------------------------------------------------------
+request_commit_approval() {
+  local story_id="$1" story_title="$2"
+  local marker="$RALPH_RUNTIME_DIR/state/.commit-approval"
+
+  local diff_stat="" changed_files_json="[]"
+  if [ -d "$PROJECT_DIR/.git" ]; then
+    diff_stat=$(cd "$PROJECT_DIR" && git diff --stat HEAD 2>/dev/null || echo "")
+    changed_files_json=$(cd "$PROJECT_DIR" && git diff --name-only HEAD 2>/dev/null | jq -R -s 'split("\n") | map(select(length > 0))' || echo '[]')
+  fi
+
+  jq -n \
+    --arg type "commit_approval" \
+    --arg sid "$story_id" \
+    --arg title "$story_title" \
+    --arg diff_stat "$diff_stat" \
+    --argjson files "$changed_files_json" \
+    --arg now "$(date -u +%Y-%m-%dT%H:%M:%S+08:00)" \
+    '{type: $type, story_id: $sid, title: $title, diff_stat: $diff_stat, changed_files: $files, requested_at: $now, status: "pending"}' \
+    > "$marker"
+
+  echo "[approval] Commit approval requested: $story_id ($story_title)"
+  _log_event "INFO" "ralph" "approval_requested" "{\"type\":\"commit\",\"story_id\":\"$story_id\"}"
+
+  local timeout="${APPROVAL_TIMEOUT:-0}"
+  local waited=0
+  local interval=3
+
+  while true; do
+    if [ -f "$marker" ]; then
+      local status
+      status=$(jq -r '.status // "pending"' "$marker" 2>/dev/null || echo "pending")
+      if [ "$status" = "approved" ]; then
+        echo "[approval] Commit for $story_id APPROVED"
+        _log_event "INFO" "ralph" "approval_decision" "{\"type\":\"commit\",\"story_id\":\"$story_id\",\"decision\":\"approved\"}"
+        rm -f "$marker"
+        return 0
+      elif [ "$status" = "rejected" ]; then
+        local reason
+        reason=$(jq -r '.reason // "No reason provided"' "$marker" 2>/dev/null || echo "No reason provided")
+        echo "[approval] Commit for $story_id REJECTED: $reason"
+        _log_event "WARN" "ralph" "approval_decision" "{\"type\":\"commit\",\"story_id\":\"$story_id\",\"decision\":\"rejected\",\"reason\":\"$reason\"}"
+        rm -f "$marker"
+        return 1
+      fi
+    else
+      echo "[approval] Commit marker removed — treating as rejected"
+      return 1
+    fi
+
+    if [ "$timeout" -gt 0 ] && [ "$waited" -ge "$timeout" ]; then
+      echo "[approval] Commit approval timeout (${timeout}s) — auto-approving"
+      _log_event "WARN" "ralph" "approval_timeout" "{\"type\":\"commit\",\"story_id\":\"$story_id\",\"timeout\":$timeout}"
+      rm -f "$marker"
+      return 0
+    fi
+
+    sleep "$interval"
+    waited=$((waited + interval))
+  done
 }
 
 # ---------------------------------------------------------------------------

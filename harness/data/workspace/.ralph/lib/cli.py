@@ -125,6 +125,39 @@ CMD_MAP = {
     "sandbox_setup",
     "sandbox_teardown",
     "plugins_workdir",
+    # Tracing
+    "trace_start",
+    "trace_end",
+    "trace_read",
+    "trace_summary",
+    # Story attempt tracking
+    "increment_story_attempt",
+    "get_story_attempt_count",
+    # Viability gate
+    "viability_check",
+    # Experience crystallization
+    "crystallize_experience",
+    "crystallize_batch",
+    # Layer guard
+    "layer_check",
+    # Quality gate
+    "quality_check",
+    # Recovery outcome tracking
+    "recovery_record_outcome",
+    "recovery_get_last_info",
+    # Entropy trend
+    "entropy_compute_trend",
+    # Cross-story entropy
+    "entropy_init",
+    "entropy_update",
+    "entropy_check",
+    "entropy_adjusted_budget",
+    # Constraint decay
+    "constraint_record_hit",
+    "constraint_decay",
+    # Proactive prediction
+    "overseer_predict_memory",
+    "overseer_predict_story_risk",
 }
 
 # ---------------------------------------------------------------------------
@@ -464,6 +497,241 @@ def _cmd_plugins_workdir(path: Path | None, data: dict) -> object:
     return {"workdir": str(workdir) if workdir else None}
 
 
+@register("increment_story_attempt")
+def _cmd_increment_story_attempt(path: Path | None, data: dict) -> object:
+    return {"count": st.increment_story_attempt(path, data["story_id"])}
+
+
+@register("get_story_attempt_count")
+def _cmd_get_story_attempt_count(path: Path | None, data: dict) -> object:
+    return {"count": st.get_story_attempt_count(path, data["story_id"])}
+
+
+@register("viability_check")
+def _cmd_viability_check(path: Path | None, data: dict) -> object:
+    from lib.viability import GateContext, check_all
+    ctx = GateContext(
+        story_id=data.get("story_id", ""),
+        story_title=data.get("story_title", ""),
+        iteration=data.get("iteration", 0),
+        project_dir=Path(data.get("project_dir", ".")),
+        prd_file=Path(data.get("prd_file", "")),
+        state_file=Path(data.get("state_file", str(path))) if path else Path("."),
+        constraints_file=Path(data.get("constraints_file", "")) if data.get("constraints_file") else None,
+        concurrent_claude=data.get("concurrent_claude", 0),
+        free_mb=data.get("free_mb", 4096),
+        counters=data.get("counters", {}),
+        prev_hash=data.get("prev_hash", ""),
+    )
+    result = check_all(ctx)
+    return result.to_dict()
+
+
+@register("crystallize_experience")
+def _cmd_crystallize_experience(path: Path | None, data: dict) -> object:
+    from lib.experience import crystallize_error
+    wiki_dir = Path(data["wiki_dir"]) if data.get("wiki_dir") else None
+    added = crystallize_error(
+        state_dir=Path(data.get("state_dir", "")),
+        error_signature=data.get("error_signature", ""),
+        failure_type=data.get("failure_type", ""),
+        story_context=data.get("story_context", ""),
+        wiki_dir=wiki_dir,
+    )
+    return {"crystallized": added}
+
+
+@register("crystallize_batch")
+def _cmd_crystallize_batch(path: Path | None, data: dict) -> object:
+    from lib.experience import crystallize_batch
+    wiki_dir = Path(data["wiki_dir"]) if data.get("wiki_dir") else None
+    count = crystallize_batch(Path(data.get("state_dir", "")), wiki_dir=wiki_dir)
+    return {"new_rules": count}
+
+
+@register("layer_check")
+def _cmd_layer_check(path: Path | None, data: dict) -> object:
+    from lib.layer_guard import check_layer_violations
+    from lib.schemas import LayerRule
+    from lib.constraints import discover_constraints_path, load_constraints
+
+    project_dir = Path(data.get("project_dir", "."))
+    changed_files = data.get("changed_files", [])
+
+    constraints_path = discover_constraints_path(
+        Path(data.get("templates_dir", "")) if data.get("templates_dir") else None
+    )
+    layer_rules: list[LayerRule] = []
+    if constraints_path:
+        try:
+            config = load_constraints(constraints_path)
+            layer_rules = config.layer_rules or []
+        except Exception:
+            pass
+
+    result = check_layer_violations(project_dir, changed_files, layer_rules)
+    return json.loads(result.model_dump_json())
+
+
+@register("quality_check")
+def _cmd_quality_check(path: Path | None, data: dict) -> object:
+    from lib.quality_gate import detect_quality_commands, run_quality_check
+    from lib.schemas import QualityCheckResult as _QCR
+
+    project_dir = Path(data.get("project_dir", "."))
+
+    override = data.get("quality_commands")
+    commands = override if override else detect_quality_commands(project_dir)
+
+    if not commands:
+        return json.loads(_QCR(passed=True, summary="No quality commands detected").model_dump_json())
+
+    result = run_quality_check(project_dir, commands)
+    return json.loads(result.model_dump_json())
+
+
+# ---------------------------------------------------------------------------
+# Recovery outcome tracking (Opt A)
+# ---------------------------------------------------------------------------
+
+
+@register("recovery_record_outcome")
+def _cmd_recovery_record_outcome(path: Path | None, data: dict) -> object:
+    from lib.recovery import record_recovery_outcome
+    config = record_recovery_outcome(
+        path,
+        data.get("failure_type", ""),
+        data.get("action", ""),
+        data.get("success", False),
+    )
+    return json.loads(config.model_dump_json())
+
+
+@register("recovery_get_last_info")
+def _cmd_recovery_get_last_info(path: Path | None, data: dict) -> object:
+    from lib.recovery import get_last_recovery_info
+    return get_last_recovery_info(path)
+
+
+# ---------------------------------------------------------------------------
+# Entropy trend (Opt B)
+# ---------------------------------------------------------------------------
+
+
+@register("entropy_compute_trend")
+def _cmd_entropy_compute_trend(path: Path | None, data: dict) -> object:
+    from lib.iteration import compute_entropy_trend
+    trend = compute_entropy_trend(data.get("counters", {}))
+    return json.loads(trend.model_dump_json())
+
+
+# ---------------------------------------------------------------------------
+# Cross-story entropy (Opt C)
+# ---------------------------------------------------------------------------
+
+
+@register("entropy_init")
+def _cmd_entropy_init(path: Path | None, data: dict) -> object:
+    from lib.entropy import init_entropy_state
+    state = init_entropy_state(path)
+    return json.loads(state.model_dump_json())
+
+
+@register("entropy_update")
+def _cmd_entropy_update(path: Path | None, data: dict) -> object:
+    from lib.entropy import init_entropy_state, update_entropy_on_iteration, save_entropy_state
+    state = init_entropy_state(path)
+    state = update_entropy_on_iteration(
+        state,
+        data.get("exit_code", 0),
+        data.get("duration", 0),
+        data.get("memory_mb", 0),
+    )
+    save_entropy_state(state, path)
+    return json.loads(state.model_dump_json())
+
+
+@register("entropy_check")
+def _cmd_entropy_check(path: Path | None, data: dict) -> object:
+    from lib.entropy import init_entropy_state, should_throttle
+    state = init_entropy_state(path)
+    return {
+        "should_throttle": should_throttle(state),
+        "project_health": state.project_health,
+        "total_timeouts": state.total_timeouts,
+        "total_crashes": state.total_crashes,
+        "avg_memory_free_mb": state.avg_memory_free_mb,
+    }
+
+
+@register("entropy_adjusted_budget")
+def _cmd_entropy_adjusted_budget(path: Path | None, data: dict) -> object:
+    from lib.entropy import init_entropy_state, entropy_adjusted_budget
+    state = init_entropy_state(path)
+    adjusted = entropy_adjusted_budget(
+        data.get("max_iterations", 10),
+        data.get("pending_stories", 1),
+        state,
+    )
+    return {"adjusted_budget": adjusted, "original_budget": data.get("max_iterations", 10)}
+
+
+# ---------------------------------------------------------------------------
+# Constraint decay (Opt D)
+# ---------------------------------------------------------------------------
+
+
+@register("constraint_record_hit")
+def _cmd_constraint_record_hit(path: Path | None, data: dict) -> object:
+    from lib.constraints import discover_constraints_path, record_constraint_hit
+    constraints_path = discover_constraints_path(path)
+    if not constraints_path:
+        return {"ok": False, "error": "constraints.yaml not found"}
+    record_constraint_hit(constraints_path, data["rule_id"])
+    return {"ok": True}
+
+
+@register("constraint_decay")
+def _cmd_constraint_decay(path: Path | None, data: dict) -> object:
+    from lib.constraints import decay_constraints, discover_constraints_path
+    constraints_path = discover_constraints_path(path)
+    if not constraints_path:
+        return {"decayed": 0, "stale": 0}
+    return decay_constraints(constraints_path)
+
+
+# ---------------------------------------------------------------------------
+# Proactive prediction (Opt E)
+# ---------------------------------------------------------------------------
+
+
+@register("overseer_predict_memory")
+def _cmd_overseer_predict_memory(path: Path | None, data: dict) -> object:
+    from lib.overseer import predict_memory_trend
+    from datetime import datetime as _dt
+    readings = []
+    for r in data.get("readings", []):
+        ts = _dt.fromisoformat(r["ts"]) if isinstance(r["ts"], str) else r["ts"]
+        readings.append((ts, int(r["free_mb"])))
+    result = predict_memory_trend(readings, data.get("danger_threshold_mb", 200))
+    return json.loads(result.model_dump_json())
+
+
+@register("overseer_predict_story_risk")
+def _cmd_overseer_predict_story_risk(path: Path | None, data: dict) -> object:
+    from lib.overseer import predict_story_risk
+    history = data.get("context_history", [])
+    state = None
+    if path and path.exists():
+        try:
+            from lib.schemas import SessionState
+            state = SessionState.from_file(path)
+        except Exception:
+            pass
+    result = predict_story_risk(history, data.get("story_id", ""), state)
+    return json.loads(result.model_dump_json())
+
+
 def _dispatch(command: str, path: Path | None, data: dict) -> object:
     """Route command to the appropriate function.
 
@@ -571,6 +839,8 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
             data.get("prev_pending_count", None),
             data.get("spin_count", 0),
             data.get("max_spin_iterations", 3),
+            data.get("prev_head_hash", ""),
+            data.get("current_head_hash", ""),
         )
         return {"alert": json.loads(alert.model_dump_json()) if alert else None, "spin_count": spin_count}
 
@@ -758,6 +1028,8 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
             Path(data.get("project_dir", ".")),
             data.get("workspace_root", ""),
             agent=data.get("agent", "coding"),
+            story_id=data.get("story_id", ""),
+            prd_file=Path(data["prd_file"]) if data.get("prd_file") else None,
         )
         return prompt
 
@@ -925,13 +1197,17 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
 
     # Iteration commands
     if command == "iteration_resolve_timeout":
+        from pathlib import Path as _P
         from lib import iteration as it
+        runtime_dir = data.get("runtime_dir", "")
         result = it.resolve_timeout(
             path,
             data.get("story_id", ""),
             data.get("story_title", ""),
             data.get("default_timeout", 900),
             data.get("long_timeout", 1200),
+            runtime_dir=_P(runtime_dir) if runtime_dir else None,
+            counters=data.get("counters"),
         )
         return json.loads(result.model_dump_json())
 
@@ -956,6 +1232,7 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
         counters = CounterState.model_validate(data.get("counters", {}))
         updated, should_halt = it.update_counter_on_timeout(
             counters, data.get("max_consecutive", 3),
+            duration=data.get("duration", 0),
         )
         return json.loads(updated.model_dump_json()) | {"should_halt": should_halt}
 
@@ -1000,6 +1277,7 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
         return go.auto_commit_story(
             Path(data["project_dir"]),
             data["story_id"], data["story_title"],
+            prev_hash=data.get("prev_hash", ""),
         )
 
     if command == "git_ensure_gitignore":
@@ -1107,6 +1385,49 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
             path,
             Path(data["manifest_path"]) if data.get("manifest_path") else None,
         )
+
+    # -----------------------------------------------------------------------
+    # Tracing
+    # -----------------------------------------------------------------------
+
+    if command == "trace_start":
+        from lib.tracing import start_span
+        span = start_span(
+            trace_id=data["trace_id"],
+            span_id=data["span_id"],
+            parent_id=data.get("parent_id"),
+            name=data["name"],
+            attributes=data.get("attributes"),
+        )
+        return {"started": True, "span_id": span.span_id, "start_ts": span.start_ts}
+
+    if command == "trace_end":
+        from lib.tracing import end_span
+        span = end_span(
+            trace_id=data["trace_id"],
+            span_id=data["span_id"],
+            attributes=data.get("attributes"),
+            trace_file=path,
+        )
+        if span is None:
+            return {"ended": False, "error": "span_not_found"}
+        return {
+            "ended": True,
+            "span_id": span.span_id,
+            "duration_ms": span.duration_ms,
+            "end_ts": span.end_ts,
+        }
+
+    if command == "trace_read":
+        from lib.tracing import read_spans, build_trace_tree
+        spans = read_spans(path, data.get("trace_id"))
+        if data.get("tree"):
+            return build_trace_tree(spans)
+        return {"spans": spans, "count": len(spans)}
+
+    if command == "trace_summary":
+        from lib.tracing import get_story_trace_summary
+        return get_story_trace_summary(path, data.get("story_id", ""))
 
     raise ValueError(f"Unknown command: {command}")
 

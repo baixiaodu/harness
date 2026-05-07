@@ -389,6 +389,22 @@ def mark_session_status(path: Path, status: str) -> schemas.SessionState:
     return state
 
 
+def increment_story_attempt(path: Path, story_id: str) -> int:
+    """Increment the per-story attempt counter. Returns new count."""
+    state = load_state(path)
+    current = state.story_attempts.get(story_id, 0)
+    current += 1
+    state.story_attempts[story_id] = current
+    save_state(path, state)
+    return current
+
+
+def get_story_attempt_count(path: Path, story_id: str) -> int:
+    """Read the per-story attempt counter without modifying it."""
+    state = load_state(path)
+    return state.story_attempts.get(story_id, 0)
+
+
 def set_phase(
     path: Path, phase_num: int, total_phases: int, phase_title: str
 ) -> schemas.SessionState:

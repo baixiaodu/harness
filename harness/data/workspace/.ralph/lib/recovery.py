@@ -118,6 +118,7 @@ def resolve_recovery_action(
     failure_type: str,
     state_path: Path,
     story_id: str,
+    recovery_path: Path | None = None,
 ) -> str:
     """Resolve recovery action using the fallback chain based on attempt count.
 
@@ -125,11 +126,43 @@ def resolve_recovery_action(
     Secondary     = chain[1] (first retry).
     Tertiary      = chain[2] (last attempt before skip).
 
+    When RALPH_RECOVERY_TRACKING is enabled and outcomes exist, filters out
+    consistently wasteful actions and prefers high-success-rate ones.
+
     Returns one of: increased_timeout, clear_build_cache, reinstall_deps,
                     clean_artifacts, kill_port_holder, fix_permissions,
                     simplify_and_commit, retry_as_is, skip_story
     """
     chain = _FALLBACK_CHAINS.get(failure_type, _DEFAULT_CHAIN)
+
+    # Outcome-aware chain adjustment
+    outcomes: dict[str, schemas.RecoveryOutcome] = {}
+    if recovery_path and recovery_path.exists():
+        if os.environ.get("RALPH_RECOVERY_TRACKING", "true").lower() not in ("false", "0", "no"):
+            try:
+                config = schemas.RecoveryConfig.from_file(recovery_path)
+                outcomes = config.recovery_outcomes
+            except Exception:
+                pass
+
+    if outcomes:
+        filtered = []
+        for action in chain:
+            key = f"{failure_type}:{action}"
+            outcome = outcomes.get(key)
+            if outcome and outcome.applied >= 3 and outcome.wasted > outcome.applied * 0.6:
+                continue
+            filtered.append(action)
+        chain = filtered if filtered else _FALLBACK_CHAINS.get(failure_type, _DEFAULT_CHAIN)
+
+        if len(chain) > 1:
+            def _success_rate(action: str) -> float:
+                o = outcomes.get(f"{failure_type}:{action}")
+                if not o or o.applied == 0:
+                    return 0.5
+                return o.resolved / o.applied
+            chain = sorted(chain, key=_success_rate, reverse=True)
+
     prev_count = _count_failures_for_story(state_path, story_id)
 
     # Index into the chain by previous attempt count (capped at last entry)
@@ -380,6 +413,7 @@ def handle_failure(failure_path: Path, state_path: Path,
     )
     action = resolve_recovery_action(
         failure_type, state_path, failure.story_id,
+        recovery_path=ralph_dir / "diagnostics" / "recovery-config.json",
     )
 
     # --- skip_story is a terminal recovery action, not a retry ---
@@ -465,7 +499,7 @@ def check_resume_backoff(recovery_path: Path) -> dict[str, Any]:
     except (json.JSONDecodeError, FileNotFoundError):
         return {"consecutive": 0, "delay_seconds": 0, "next_attempt": "now"}
 
-    consecutive = data.get("resume_backoff_consecutive", 0)
+    consecutive = data.get("resumeBackoff", {}).get("consecutiveResumes", 0)
     idx = min(consecutive, len(_BACKOFF_DELAYS) - 1)
     delay = _BACKOFF_DELAYS[idx]
 
@@ -476,13 +510,29 @@ def check_resume_backoff(recovery_path: Path) -> dict[str, Any]:
     }
 
 
-def update_resume_backoff(recovery_path: Path, consecutive: int) -> dict[str, Any]:
+def update_resume_backoff(
+    recovery_path: Path,
+    consecutive: int,
+    max_consecutive_resumes: int = 5,
+) -> dict[str, Any]:
     """Update backoff counter in recovery-config.json.
 
-    Returns {"consecutive": int, "delay_seconds": int}.
+    Returns {
+        "consecutive": int,
+        "delay_seconds": int,
+        "last_resume_at": str,
+        "next_allowed_at": str,
+        "max_consecutive_resumes": int,
+    }.
     """
     if not recovery_path:
-        return {"consecutive": 0, "delay_seconds": 0}
+        return {
+            "consecutive": 0,
+            "delay_seconds": 0,
+            "last_resume_at": "",
+            "next_allowed_at": "",
+            "max_consecutive_resumes": max_consecutive_resumes,
+        }
 
     data = {}
     if recovery_path.exists():
@@ -491,9 +541,26 @@ def update_resume_backoff(recovery_path: Path, consecutive: int) -> dict[str, An
         except (json.JSONDecodeError, FileNotFoundError):
             data = {}
 
-    data["resume_backoff_consecutive"] = consecutive
     idx = min(consecutive, len(_BACKOFF_DELAYS) - 1)
     delay = _BACKOFF_DELAYS[idx]
+
+    # Use CST+8 to match existing bash behavior
+    from datetime import datetime, timedelta, timezone
+
+    cst8 = timezone(timedelta(hours=8))
+    now = datetime.now(cst8)
+    next_allowed = now + timedelta(seconds=delay)
+    now_str = now.strftime("%Y-%m-%dT%H:%M:%S+08:00")
+    next_str = next_allowed.strftime("%Y-%m-%dT%H:%M:%S+08:00")
+
+    data["resumeBackoff"] = {
+        "consecutiveResumes": consecutive,
+        "lastResumeAt": now_str,
+        "nextAllowedAt": next_str,
+        "maxConsecutiveResumes": max_consecutive_resumes,
+    }
+    # Remove legacy key to prevent drift
+    data.pop("resume_backoff_consecutive", None)
 
     # Atomic write
     tmp = recovery_path.with_suffix(recovery_path.suffix + ".tmp")
@@ -504,4 +571,60 @@ def update_resume_backoff(recovery_path: Path, consecutive: int) -> dict[str, An
         tmp.unlink(missing_ok=True)
         raise
 
-    return {"consecutive": consecutive, "delay_seconds": delay}
+    return {
+        "consecutive": consecutive,
+        "delay_seconds": delay,
+        "last_resume_at": now_str,
+        "next_allowed_at": next_str,
+        "max_consecutive_resumes": max_consecutive_resumes,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Recovery outcome tracking
+# ---------------------------------------------------------------------------
+
+
+def record_recovery_outcome(
+    recovery_path: Path,
+    failure_type: str,
+    action: str,
+    success: bool,
+) -> schemas.RecoveryConfig:
+    """Record whether a recovery action resolved the failure.
+
+    Called post-iteration: success=True if next iteration succeeds.
+    """
+    if os.environ.get("RALPH_RECOVERY_TRACKING", "true").lower() in ("false", "0", "no"):
+        if recovery_path.exists():
+            return schemas.RecoveryConfig.from_file(recovery_path)
+        return schemas.RecoveryConfig()
+
+    key = f"{failure_type}:{action}"
+    if recovery_path.exists():
+        config = schemas.RecoveryConfig.from_file(recovery_path)
+    else:
+        config = schemas.RecoveryConfig(project=recovery_path.parent.name)
+
+    outcome = config.recovery_outcomes.get(key, schemas.RecoveryOutcome())
+    outcome.applied += 1
+    if success:
+        outcome.resolved += 1
+    else:
+        outcome.wasted += 1
+    config.recovery_outcomes[key] = outcome
+    config.to_file(recovery_path)
+    return config
+
+
+def get_last_recovery_info(recovery_path: Path) -> dict[str, Any]:
+    """Return failure_type and action from the most recent recovery."""
+    if not recovery_path.exists():
+        return {"failure_type": "", "action": ""}
+    try:
+        config = schemas.RecoveryConfig.from_file(recovery_path)
+        if config.last_recovery:
+            return {"action": config.last_recovery.action}
+    except Exception:
+        pass
+    return {"failure_type": "", "action": ""}

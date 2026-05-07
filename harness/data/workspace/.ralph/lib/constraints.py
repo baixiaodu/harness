@@ -6,10 +6,13 @@ This module provides:
 - Filtering by agent type
 - Rendering to markdown for prompt injection
 - Exporting audit rules for tool_audit.py
+- Decay management for crystallized (learned:) rules
 """
 
 from __future__ import annotations
 
+import os
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -124,6 +127,15 @@ def render_constraint_markdown(
             lines.append("")
 
         for c in domain_constraints:
+            # Skip stale rules entirely
+            if c.decay_status == "stale":
+                continue
+            # Render decayed rules with reduced emphasis
+            if c.decay_status == "decayed":
+                lines.append(f"- ~~**DON'T:** {c.forbidden}~~ (rule aging)")
+                lines.append(f"- ~~**DO:** {c.required}~~")
+                lines.append("")
+                continue
             marker = " **(CRITICAL)**" if c.critical else ""
             lines.append(f"- **DON'T:** {c.forbidden}{marker}")
             lines.append(f"- **DO:** {c.required}")
@@ -299,3 +311,82 @@ def discover_constraints_path(templates_dir: Path | None = None) -> Path | None:
             return p
 
     return None
+
+
+# ---------------------------------------------------------------------------
+# Constraint decay management
+# ---------------------------------------------------------------------------
+
+
+def _estimate_rule_age_days(rule_id: str) -> int:
+    """Estimate age from rule ID containing date (e.g., learned-import_error-20260401)."""
+    parts = rule_id.split("-")
+    for part in parts:
+        if len(part) == 8 and part.isdigit():
+            try:
+                created = datetime.strptime(part, "%Y%m%d")
+                return (datetime.now() - created).days
+            except ValueError:
+                continue
+    return 999
+
+
+def record_constraint_hit(constraints_path: Path, rule_id: str) -> None:
+    """Increment hit_count and update last_hit for a crystallized rule."""
+    if os.environ.get("RALPH_CONSTRAINT_DECAY", "true").lower() in ("false", "0", "no"):
+        return
+
+    config = load_constraints(constraints_path)
+    now_iso = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+
+    for c in config.constraints:
+        if c.id == rule_id:
+            c.hit_count += 1
+            c.last_hit = now_iso
+            break
+
+    config.to_file(constraints_path)
+
+
+def decay_constraints(constraints_path: Path) -> dict[str, int]:
+    """Apply decay logic to crystallized rules in constraints.yaml.
+
+    Rules >30 days since last_hit get decay_status='decayed'.
+    Rules >90 days since last_hit get decay_status='stale'.
+
+    Returns counts: {"decayed": N, "stale": M}.
+    """
+    if os.environ.get("RALPH_CONSTRAINT_DECAY", "true").lower() in ("false", "0", "no"):
+        return {"decayed": 0, "stale": 0}
+
+    config = load_constraints(constraints_path)
+    now = datetime.now()
+    decayed_count = 0
+    stale_count = 0
+
+    for c in config.constraints:
+        if not c.domain.startswith("learned:"):
+            continue
+
+        if c.last_hit:
+            try:
+                last_hit_dt = datetime.fromisoformat(c.last_hit)
+                age_days = (now - last_hit_dt).days
+            except (ValueError, TypeError):
+                age_days = 999
+        else:
+            age_days = _estimate_rule_age_days(c.id)
+
+        if age_days > 90:
+            if c.decay_status != "stale":
+                c.decay_status = "stale"
+                stale_count += 1
+        elif age_days > 30:
+            if c.decay_status != "decayed":
+                c.decay_status = "decayed"
+                decayed_count += 1
+
+    if decayed_count > 0 or stale_count > 0:
+        config.to_file(constraints_path)
+
+    return {"decayed": decayed_count, "stale": stale_count}

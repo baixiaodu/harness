@@ -87,12 +87,14 @@ python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" overseer_init_status "$OVERSEER_STATUS
   "{\"project\":\"$PROJECT_NAME\",\"auto_heal\":$AUTO_HEAL}" >/dev/null 2>&1
 
 OVERSEER_START=$(date +%s)
-OVERSEER_MAX_SECONDS=7200
+OVERSEER_MAX_SECONDS=14400
 CHECK_COUNT=0
 PREV_PENDING_COUNT=0
 SPIN_COUNT=0
+_OVERSEER_LAST_HASH=""
 MEMORY_LOW_COUNT=0
 MEMORY_LOW_THRESHOLD=3  # consecutive checks below 200MB before writing .pause
+MEMORY_READINGS_JSON="[]"  # Opt E: memory trend prediction
 
 while true; do
   NOW=$(date +%s)
@@ -143,20 +145,14 @@ while true; do
 
       # --- State correction: mark session-state as crashed ---
       if [ -f "$STATE_FILE" ]; then
-        local tmp_state="${STATE_FILE}.tmp"
-        (
-          _flock_x 200
-          jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%S+08:00)" \
-            '.session.status = "crashed" | .session.lastIterationEnd = $now' \
-            "$STATE_FILE" > "$tmp_state" 2>/dev/null && mv "$tmp_state" "$STATE_FILE"
-        ) 200>"${STATE_FILE}.lock"
+        state_mark_session_status "$STATE_FILE" "crashed"
         log "  State corrected: status → crashed"
         _log_event "INFO" "overseer" "state_corrected" "{\"project\":\"$PROJECT_NAME\",\"new_status\":\"crashed\"}"
       fi
 
       # --- Kill orphan processes ---
       if [ -f "$RALPH_DIR/state/.ralph-shell.pid" ]; then
-        ORPHAN_SHELL=$(cat "$RALPH_DIR/.ralph-shell.pid" 2>/dev/null || echo "")
+        ORPHAN_SHELL=$(cat "$RALPH_DIR/state/.ralph-shell.pid" 2>/dev/null || echo "")
         if [ -n "$ORPHAN_SHELL" ] && kill -0 "$ORPHAN_SHELL" 2>/dev/null; then
           log "  Killing orphan shell (PID: $ORPHAN_SHELL) and its children"
           pkill -P "$ORPHAN_SHELL" 2>/dev/null || true
@@ -191,8 +187,13 @@ while true; do
   fi
 
   # Spinning
+  _OVERSEER_CUR_HASH=""
+  if [ -d "$PROJECT_DIR/.git" ]; then
+    _OVERSEER_CUR_HASH=$(cd "$PROJECT_DIR" && git rev-parse HEAD 2>/dev/null || echo "")
+  fi
   spin_result=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" overseer_detect_spinning "$STATE_FILE" \
-    --input "{\"prev_pending_count\":$PREV_PENDING_COUNT,\"spin_count\":$SPIN_COUNT}" 2>/dev/null)
+    --input "{\"prev_pending_count\":$PREV_PENDING_COUNT,\"spin_count\":$SPIN_COUNT,\"prev_head_hash\":\"$_OVERSEER_LAST_HASH\",\"current_head_hash\":\"$_OVERSEER_CUR_HASH\"}" 2>/dev/null)
+  _OVERSEER_LAST_HASH="$_OVERSEER_CUR_HASH"
   if [ -n "$spin_result" ]; then
     SPIN_COUNT=$(echo "$spin_result" | python3 -c "import sys,json; print(json.load(sys.stdin).get('spin_count',0))" 2>/dev/null || echo "$SPIN_COUNT")
     spin_alert=$(echo "$spin_result" | python3 -c "import sys,json; print(json.load(sys.stdin).get('alert'))" 2>/dev/null || echo "null")
@@ -201,7 +202,7 @@ while true; do
       _log_event "WARN" "overseer" "spinning_alert" "{\"spin_count\":$SPIN_COUNT}"
       ITERATION_ALERTS=$((ITERATION_ALERTS + 1))
       # Auto-heal: if spinning persists, skip the current story
-      if [ "$AUTO_HEAL" = true ] && [ "$SPIN_COUNT" -ge 20 ] 2>/dev/null; then
+      if [ "$AUTO_HEAL" = true ] && [ "$SPIN_COUNT" -ge 10 ] 2>/dev/null; then
         spin_story_id=$(jq -r '.currentStory.id // ""' "$STATE_FILE" 2>/dev/null || echo "")
         if [ -n "$spin_story_id" ]; then
           _ralph_write_signal "$ACTION_SIGNAL" "SKIP_STORY|$spin_story_id|Spinning detected ($SPIN_COUNT consecutive checks)"
@@ -240,6 +241,29 @@ while true; do
   # Memory pressure
   mem_result=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" overseer_detect_memory_pressure 2>/dev/null || echo '{"free_mb":-1}')
   FREE_MB=$(echo "$mem_result" | python3 -c "import sys,json; print(json.load(sys.stdin).get('free_mb',-1))" 2>/dev/null || echo "-1")
+
+  # --- Opt E: Proactive memory trend prediction ---
+  if [ "${RALPH_PROACTIVE_PREDICTION:-true}" = "true" ] && [ "$FREE_MB" != "-1" ] && [ -n "$FREE_MB" ]; then
+    _NOW_ISO=$(date -u +%Y-%m-%dT%H:%M:%S)
+    MEMORY_READINGS_JSON=$(echo "$MEMORY_READINGS_JSON" | jq --arg ts "$_NOW_ISO" --argjson mb "$FREE_MB" '. + [{"ts": $ts, "free_mb": $mb}] | .[-10:]')
+
+    if [ "$((CHECK_COUNT % 5))" -eq 0 ]; then
+      _MEM_PREDICT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" overseer_predict_memory /dev/null \
+        --input "{\"readings\":$MEMORY_READINGS_JSON}" 2>/dev/null || echo '{"trend":"stable","minutes_to_threshold":9999}')
+      _MEM_TREND=$(echo "$_MEM_PREDICT" | jq -r '.trend // "stable"')
+      _MEM_TTT=$(echo "$_MEM_PREDICT" | jq -r '.minutes_to_threshold // 9999')
+      if [ "$_MEM_TREND" = "falling" ] && [ "$_MEM_TTT" != "null" ]; then
+        _MEM_TTT_INT=$(echo "$_MEM_TTT" | awk '{printf "%d", $1}')
+        if [ "$_MEM_TTT_INT" -lt 5 ] 2>/dev/null && [ "$AUTO_HEAL" = true ]; then
+          log "  PREDICT: Memory exhaustion in ~${_MEM_TTT_INT}min — proactive cleanup"
+          _log_event "WARN" "overseer" "proactive_memory_cleanup" "{\"minutes_to_threshold\":$_MEM_TTT_INT,\"free_mb\":$FREE_MB}"
+          rm -rf "$PROJECT_DIR/backend/dist" "$PROJECT_DIR/frontend/.vite" "$PROJECT_DIR/frontend/dist" 2>/dev/null || true
+          MEMORY_READINGS_JSON="[]"
+        fi
+      fi
+    fi
+  fi
+
   if [ "$FREE_MB" != "-1" ] && [ -n "$FREE_MB" ] && [ "$AUTO_HEAL" = true ]; then
     if [ "$FREE_MB" -lt 100 ] 2>/dev/null; then
       log "  AUTO: Emergency memory cleanup (${FREE_MB}MB free)"

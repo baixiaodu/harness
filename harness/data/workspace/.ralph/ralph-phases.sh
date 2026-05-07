@@ -304,6 +304,7 @@ CIRCUIT_HALT=false
 
 # Use while-loop so dynamically added sub-phases (from auto-split) are visited
 while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
+  PHASE_START_TIME=$(date -u +"%Y-%m-%dT%H:%M:%S" 2>/dev/null || date +%s)
   PHASE_PRD="$RALPH_RUNTIME_DIR/phases/phase-${PHASE_NUM}-prd.json"
   PHASE_PLAN="$RALPH_RUNTIME_DIR/phases/phase-${PHASE_NUM}-plan.md"
   # Fallback: subdirectory format
@@ -793,12 +794,22 @@ PHASE_EOF
   else
     echo "  [manifest] Phase $PHASE_NUM has $PENDING_NON_FINAL pending non-US-FINAL stories"
 
+    # --- Check if phase made progress (has commits) despite incomplete stories ---
+    PHASE_PROGRESS="failed-forward"
+    if [ -d "$PROJECT_DIR/.git" ]; then
+      PHASE_COMMIT_COUNT=$(cd "$PROJECT_DIR" && git log --oneline --since="$PHASE_START_TIME" 2>/dev/null | wc -l | tr -d ' ')
+      if [ "$PHASE_COMMIT_COUNT" -gt 0 ] 2>/dev/null; then
+        PHASE_PROGRESS="partial-complete"
+        echo "  [manifest] Phase $PHASE_NUM has $PHASE_COMMIT_COUNT commits — marking as partial-complete (not failed-forward)"
+      fi
+    fi
+
     # --- CRITICAL FIX: Always advance manifest even on failure ---
     # Without this, process restart reads lastCompletedPhase=0 and re-runs
     # Phase 1, overwriting Phase 2/3's prd.json → cross-phase contamination.
     # Archive failed phase artifacts, then advance.
     ARCHIVE_DATE=$(date +%Y-%m-%d)
-    ARCHIVE_FOLDER="$RALPH_RUNTIME_DIR/archives/$ARCHIVE_DATE/phase-${PHASE_NUM}-failed-$(echo "$PHASE_BRANCH" | sed 's|feat/||; s|/|-|g')"
+    ARCHIVE_FOLDER="$RALPH_RUNTIME_DIR/archives/$ARCHIVE_DATE/phase-${PHASE_NUM}-${PHASE_PROGRESS}-$(echo "$PHASE_BRANCH" | sed 's|feat/||; s|/|-|g')"
     if [ -f "$PRD_FILE" ] && [ -f "$PROGRESS_FILE" ]; then
       mkdir -p "$ARCHIVE_FOLDER"
       cp "$PRD_FILE" "$ARCHIVE_FOLDER/prd.json"
@@ -811,7 +822,7 @@ PHASE_EOF
     TMP_MANIFEST="${MANIFEST}.tmp"
     jq --argjson num "$PHASE_NUM" '.currentPhase = ($num + 1) | .lastCompletedPhase = $num' \
       "$MANIFEST" > "$TMP_MANIFEST" && mv "${TMP_MANIFEST}" "$MANIFEST"
-    echo "  [manifest] Phase $PHASE_NUM marked as failed-forward — advancing to phase $((PHASE_NUM + 1))"
+    echo "  [manifest] Phase $PHASE_NUM marked as $PHASE_PROGRESS — advancing to phase $((PHASE_NUM + 1))"
 
     # --- Generate wiki PRD source even for failed phases ---
     if [ -n "$WORKSPACE_ROOT" ] && [ -d "$WORKSPACE_ROOT/wiki" ] && [ -f "$PRD_FILE" ]; then

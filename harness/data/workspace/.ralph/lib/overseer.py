@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import schemas
+from . import health, schemas
 from .schemas import AlertEntry, atomic_write_json
 from .tz import CST8, now_iso, now_dt
 
@@ -105,11 +105,17 @@ def detect_stuck_story(state: schemas.SessionState, prd: dict | None,
 def detect_spinning(state: schemas.SessionState,
                     prev_pending_count: int | None,
                     spin_count: int,
-                    max_spin_iterations: int = 3) -> tuple[AlertEntry | None, int]:
+                    max_spin_iterations: int = 3,
+                    prev_head_hash: str = "",
+                    current_head_hash: str = "") -> tuple[AlertEntry | None, int]:
     """Detect if agent is spinning (no story completions across iterations).
 
     Returns (alert_or_none, updated_spin_count).
     """
+    # If git HEAD advanced, the agent is making progress — not spinning
+    if prev_head_hash and current_head_hash and prev_head_hash != current_head_hash:
+        return (None, 0)
+
     last_exit = state.session.last_exit_code
     pending_count = len(state.pending_stories)
 
@@ -217,50 +223,7 @@ def detect_phase_issue(state: schemas.SessionState,
 
 def detect_memory_pressure() -> tuple[schemas.AlertEntry | None, int]:
     """Check system memory availability. Returns (alert, free_mb)."""
-    import platform
-
-    free_mb = -1  # unknown
-
-    if platform.system() == "Darwin":
-        try:
-            result = subprocess.run(
-                ["vm_stat"], capture_output=True, text=True,
-            )
-            page_size = 4096  # default
-            for line in result.stdout.splitlines():
-                if "page size" in line:
-                    page_size = int(line.split()[-2])
-                    break
-
-            pages = {}
-            for line in result.stdout.splitlines():
-                if ":" in line and not line.startswith('"'):
-                    key = line.split(":")[0].strip()
-                    try:
-                        pages[key] = int(line.split(":")[1].strip().rstrip("."))
-                    except ValueError:
-                        pass
-            # macOS caches aggressively into inactive+speculative pages;
-            # these are reclaimable by the OS on demand. Without them,
-            # free_mb is drastically under-reported (e.g. 95MB vs 3500MB
-            # on a 16GB system with 43% actually available).
-            free_pages = pages.get("Pages free", 0)
-            purgeable = pages.get("Pages purgeable", 0)
-            speculative = pages.get("Pages speculative", 0)
-            inactive = pages.get("Pages inactive", 0)
-            free_mb = (free_pages + purgeable + speculative + inactive) * page_size // (1024 * 1024)
-        except (subprocess.SubprocessError, ValueError, IndexError):
-            pass
-
-    elif platform.system() == "Linux":
-        try:
-            with open("/proc/meminfo") as f:
-                for line in f:
-                    if line.startswith("MemAvailable:"):
-                        free_mb = int(line.split()[1]) // 1024
-                        break
-        except (FileNotFoundError, ValueError, KeyError):
-            pass
+    free_mb = health.get_memory_free_mb()
 
     pause_mb = 150     # Pause iteration, require manual resume
     danger_mb = 100    # Emergency cleanup + warn
@@ -618,3 +581,103 @@ def run_auto_heal(
                           f"killed {killed} orphan process(es)")
 
     return schemas.OverseerStatus.from_file(status_path)
+
+
+# ---------------------------------------------------------------------------
+# Proactive prediction
+# ---------------------------------------------------------------------------
+
+
+def predict_memory_trend(
+    memory_readings: list[tuple[datetime, int]],
+    danger_threshold_mb: int = 200,
+) -> schemas.MemoryPrediction:
+    """Predict memory exhaustion time from recent readings via linear regression."""
+    if len(memory_readings) < 3:
+        return schemas.MemoryPrediction(
+            trend="stable",
+            mb_per_min=0.0,
+            minutes_to_threshold=9999.0,
+            current_free_mb=memory_readings[-1][1] if memory_readings else 4096,
+        )
+
+    n = len(memory_readings)
+    timestamps = [(r[0] - memory_readings[0][0]).total_seconds() / 60.0 for r in memory_readings]
+    values = [r[1] for r in memory_readings]
+
+    sum_x = sum(timestamps)
+    sum_y = sum(values)
+    sum_xy = sum(x * y for x, y in zip(timestamps, values))
+    sum_x2 = sum(x * x for x in timestamps)
+
+    denom = n * sum_x2 - sum_x * sum_x
+    if abs(denom) < 1e-10:
+        return schemas.MemoryPrediction(
+            trend="stable", mb_per_min=0.0, minutes_to_threshold=9999.0,
+            current_free_mb=int(values[-1]),
+        )
+
+    slope = (n * sum_xy - sum_x * sum_y) / denom
+    current_free = values[-1]
+
+    if slope < -1.0:
+        minutes_to = current_free / abs(slope) if abs(slope) > 0.01 else 9999.0
+        return schemas.MemoryPrediction(
+            trend="falling", mb_per_min=round(slope, 2),
+            minutes_to_threshold=min(minutes_to, 9999.0),
+            current_free_mb=int(current_free),
+        )
+    elif slope > 1.0:
+        return schemas.MemoryPrediction(
+            trend="rising", mb_per_min=round(slope, 2),
+            minutes_to_threshold=9999.0,
+            current_free_mb=int(current_free),
+        )
+    return schemas.MemoryPrediction(
+        trend="stable", mb_per_min=round(slope, 2),
+        minutes_to_threshold=9999.0,
+        current_free_mb=int(current_free),
+    )
+
+
+def predict_story_risk(
+    context_history: list[dict],
+    story_id: str,
+    state: schemas.SessionState | None = None,
+) -> schemas.StoryRisk:
+    """Predict risk level for a story based on history and current state."""
+    import os as _os
+    if _os.environ.get("RALPH_PROACTIVE_PREDICTION", "true").lower() in ("false", "0", "no"):
+        return schemas.StoryRisk(risk_level="low", factors=[])
+
+    factors: list[str] = []
+    risk_score = 0.0
+
+    story_entries = [e for e in context_history[-50:] if e.get("story_id") == story_id]
+    story_failures = [e for e in story_entries if e.get("exit_code", 0) != 0]
+    if len(story_failures) >= 3:
+        factors.append(f"{len(story_failures)} previous failures on this story")
+        risk_score += 0.4
+    elif len(story_failures) >= 1:
+        factors.append(f"{len(story_failures)} previous failure(s)")
+        risk_score += 0.15
+
+    recent_timeouts = sum(
+        1 for e in context_history[-20:]
+        if e.get("exit_code") == 124
+    )
+    if recent_timeouts >= 3:
+        factors.append(f"{recent_timeouts} recent timeouts across stories")
+        risk_score += 0.25
+
+    if state:
+        state_failures = sum(1 for f in state.failure_history if f.story_id == story_id)
+        if state_failures >= 2:
+            factors.append(f"{state_failures} failures in session state")
+            risk_score += 0.2
+
+    if risk_score >= 0.5:
+        return schemas.StoryRisk(risk_level="high", factors=factors)
+    elif risk_score >= 0.2:
+        return schemas.StoryRisk(risk_level="medium", factors=factors)
+    return schemas.StoryRisk(risk_level="low", factors=factors)

@@ -77,8 +77,59 @@ def _macos_memory_free_mb() -> int:
         return -1
 
 
+def _container_memory_free_mb() -> int | None:
+    """Return free memory in MB from cgroup limits (v2 or v1), or None if not containerised."""
+    # cgroup v2
+    cg2_max = Path("/sys/fs/cgroup/memory.max")
+    cg2_current = Path("/sys/fs/cgroup/memory.current")
+    if cg2_max.exists() and cg2_current.exists():
+        try:
+            max_raw = cg2_max.read_text(encoding="utf-8").strip()
+            if max_raw == "max":
+                return None  # no cgroup limit; fall back to /proc/meminfo
+            limit = int(max_raw)
+            usage = int(cg2_current.read_text(encoding="utf-8").strip())
+            # Subtract reclaimable page cache if available
+            inactive_file = 0
+            stat_path = Path("/sys/fs/cgroup/memory.stat")
+            if stat_path.exists():
+                for line in stat_path.read_text(encoding="utf-8").splitlines():
+                    if line.startswith("inactive_file "):
+                        try:
+                            inactive_file = int(line.split()[1])
+                        except (IndexError, ValueError):
+                            pass
+                        break
+            free_bytes = limit - usage + inactive_file
+            return max(free_bytes // (1024 * 1024), 0)
+        except (ValueError, OSError):
+            pass
+
+    # cgroup v1
+    cg1_limit = Path("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+    cg1_usage = Path("/sys/fs/cgroup/memory/memory.usage_in_bytes")
+    if cg1_limit.exists() and cg1_usage.exists():
+        try:
+            limit = int(cg1_limit.read_text(encoding="utf-8").strip())
+            usage = int(cg1_usage.read_text(encoding="utf-8").strip())
+            # Heuristic: if limit is absurdly large (e.g. 2^63-1 on host), treat as no limit
+            if limit > 1 << 60:
+                return None
+            free_bytes = limit - usage
+            return max(free_bytes // (1024 * 1024), 0)
+        except (ValueError, OSError):
+            pass
+
+    return None
+
+
 def _linux_memory_free_mb() -> int:
     """Read /proc/meminfo for Linux memory info."""
+    # Prefer cgroup limits when running inside a container
+    container_free = _container_memory_free_mb()
+    if container_free is not None:
+        return container_free
+
     try:
         with open("/proc/meminfo") as f:
             for line in f:

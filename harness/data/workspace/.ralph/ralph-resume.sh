@@ -53,8 +53,7 @@ check_backoff() {
     # Update session state so Guardian doesn't retry
     local state_file="$ralph_dir/state/session-state.json"
     if [ -f "$state_file" ]; then
-      local tmp="${state_file}.tmp"
-      jq '.session.status = "unrecoverable"' "$state_file" > "$tmp" 2>/dev/null && mv "$tmp" "$state_file"
+      state_mark_session_status "$state_file" "unrecoverable" 2>/dev/null || true
     fi
     return 1
   fi
@@ -76,30 +75,14 @@ check_backoff() {
 
 # Update backoff after a resume attempt.
 # Usage: update_backoff "$RALPH_DIR" "$consecutive_count"
+# Delegates to Python lib so _BACKOFF_DELAYS lives in a single source of truth.
 update_backoff() {
   local ralph_dir="$1"
   local consecutive="$2"
   local recovery_file="$ralph_dir/diagnostics/recovery-config.json"
 
-  # Backoff sequence: 0s → 300s → 900s → 1800s → 3600s
-  local wait_times=(0 300 900 1800 3600)
-  local idx=$consecutive
-  [ "$idx" -ge "${#wait_times[@]}" ] && idx=$((${#wait_times[@]} - 1))
-  local wait=${wait_times[$idx]}
-  local next_at
-  next_at=$(_ralph_date_add_seconds "$wait")
-
-  local tmp="${recovery_file}.tmp"
-  jq \
-    --argjson c "$((consecutive + 1))" \
-    --arg next "$next_at" \
-    --arg now "$(date -u +"%Y-%m-%dT%H:%M:%S+08:00")" \
-    '.resumeBackoff = {
-      consecutiveResumes: $c,
-      lastResumeAt: $now,
-      nextAllowedAt: $next,
-      maxConsecutiveResumes: 5
-    }' "$recovery_file" > "$tmp" 2>/dev/null && mv "$tmp" "$recovery_file"
+  python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" update_resume_backoff "$recovery_file" \
+    --input "{\"consecutive\":$((consecutive + 1))}" >/dev/null 2>&1 || true
 }
 
 # --- Resume single project ---

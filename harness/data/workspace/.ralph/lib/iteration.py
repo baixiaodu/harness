@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from typing import Any
 from lib.schemas import (
     CounterState,
     DeathLoopCheck,
+    EntropyTrend,
     PauseCheckResult,
     StoryCompletionResult,
     TimeoutResolution,
@@ -22,8 +24,154 @@ from lib.schemas import (
 
 
 # ---------------------------------------------------------------------------
+# Error pattern extraction for stable death-loop detection
+# ---------------------------------------------------------------------------
+
+# Common error patterns that indicate the root cause regardless of
+# timestamps, PIDs, or file paths (which create hash noise)
+_ERROR_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("import_error", re.compile(r"(?:ModuleNotFoundError|ImportError).*")),
+    ("syntax_error", re.compile(r"(?:SyntaxError|ParseError).*")),
+    ("type_error", re.compile(r"(?:TypeError|ArgumentError).*")),
+    ("port_in_use", re.compile(r"(?:EADDRINUSE|port.*already.*in\s*use|listen\s+EADDRINUSE).*", re.I)),
+    ("permission_denied", re.compile(r"(?:EACCES|PermissionError|permission\s+denied).*", re.I)),
+    ("file_not_found", re.compile(r"(?:FileNotFoundError|ENOENT).*")),
+    ("assertion_failed", re.compile(r"(?:AssertionError|assert\s+failed).*", re.I)),
+    ("undefined_reference", re.compile(r"(?:ReferenceError|undefined|is\s+not\s+defined).*", re.I)),
+    ("missing_dependency", re.compile(r"(?:cannot\s+find|not\s+found|missing).*", re.I)),
+    ("build_failure", re.compile(r"(?:BuildError|CompilationError|failed\s+to\s+compile).*", re.I)),
+    ("timeout_error", re.compile(r"(?:TimeoutError|timed\s+out).*", re.I)),
+    ("memory_error", re.compile(r"(?:MemoryError|out\s+of\s+memory|OOM).*", re.I)),
+    ("network_error", re.compile(r"(?:ConnectionError|NetworkError|ECONNREFUSED).*", re.I)),
+]
+
+
+def _extract_error_signature(exit_code: int, output: str) -> str:
+    """Extract a stable error signature from output.
+
+    Uses structured error patterns instead of raw text to avoid
+    hash drift from timestamps, PIDs, and random IDs.
+    """
+    if not output:
+        return f"{exit_code}|no_output"
+
+    lines = output.splitlines()
+    matched_patterns: list[str] = []
+
+    for line in lines:
+        line_lower = line.lower()
+        for pattern_name, pattern in _ERROR_PATTERNS:
+            if pattern.search(line):
+                matched_patterns.append(pattern_name)
+
+    if matched_patterns:
+        # Deduplicate while preserving order
+        seen: set[str] = set()
+        unique = [p for p in matched_patterns if not (p in seen or seen.add(p))]
+        return f"{exit_code}|" + "|".join(unique)
+
+    # Fallback: hash denoised last 3 non-empty lines to avoid drift from
+    # timestamps, PIDs, memory addresses, UUIDs, and temp paths.
+    _NOISE_PATTERNS: list[re.Pattern[str]] = [
+        re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?"),
+        re.compile(r"\d{2}:\d{2}:\d{2}(?:\.\d+)?"),
+        re.compile(r"0x[0-9a-fA-F]+"),
+        re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"),
+        re.compile(r"\b[0-9a-fA-F]{16,}\b"),
+        re.compile(r"\b\d{5,}\b"),
+        re.compile(r"/tmp/[^/\s]+"),
+        re.compile(r"/var/tmp/[^/\s]+"),
+    ]
+
+    def _denoise(line: str) -> str:
+        for pat in _NOISE_PATTERNS:
+            line = pat.sub("", line)
+        return line.strip()
+
+    last_lines = [_denoise(l) for l in lines if l.strip()][-3:]
+    last_lines = [l for l in last_lines if l]  # drop fully-empty after denoise
+    if not last_lines:
+        return f"{exit_code}|fallback|empty"
+    return f"{exit_code}|fallback|" + hashlib.md5(
+        ("|".join(last_lines)).encode()
+    ).hexdigest()[:10]
+
+
+# ---------------------------------------------------------------------------
 # Timeout resolution
 # ---------------------------------------------------------------------------
+
+
+def _compute_complexity_score(
+    prd_file: Path,
+    story_id: str,
+    runtime_dir: Path,
+) -> float:
+    """Compute a complexity score (0.0 to 2.0) for a story.
+
+    Factors: AC count, description length, historical duration for similar stories.
+    """
+    score = 1.0
+
+    if not story_id or not prd_file.exists():
+        return score
+
+    try:
+        data = json.loads(prd_file.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return score
+
+    for story in data.get("userStories", []):
+        if story.get("id") == story_id:
+            ac_count = len(story.get("acceptanceCriteria", []))
+            desc_len = len(story.get("description", ""))
+
+            if ac_count > 10:
+                score += 1.0
+            elif ac_count > 5:
+                score += 0.5
+
+            if desc_len > 500:
+                score += 0.3
+
+            break
+
+    # Historical duration adjustment
+    avg_duration = _avg_duration_for_similar_stories(runtime_dir, ac_count if 'ac_count' in dir() else 0)
+    if avg_duration and avg_duration > 900:
+        score += 0.3
+
+    return min(score, 2.0)
+
+
+def _avg_duration_for_similar_stories(
+    runtime_dir: Path,
+    ac_count: int,
+) -> int | None:
+    """Look up average duration from context-history for similar stories."""
+    history_path = runtime_dir / "diagnostics" / "context-history.jsonl"
+    if not history_path.exists():
+        return None
+
+    durations: list[int] = []
+    try:
+        lines = history_path.read_text(encoding="utf-8").strip().splitlines()
+        for line in lines[-100:]:  # last 100 entries
+            try:
+                entry = json.loads(line)
+                dur = entry.get("duration_seconds", 0)
+                if dur > 0:
+                    durations.append(dur)
+            except json.JSONDecodeError:
+                continue
+    except OSError:
+        return None
+
+    if len(durations) < 3:
+        return None
+
+    return int(sum(durations) / len(durations))
+
 
 _SCAFFOLD_KEYWORDS = re.compile(
     r"初始化|init|scaffold|骨架|npm install|migrate|migration|prisma|"
@@ -38,14 +186,17 @@ def resolve_timeout(
     story_title: str,
     default_timeout: int = 900,
     long_timeout: int = 1200,
+    runtime_dir: Path | None = None,
+    counters: dict | None = None,
 ) -> TimeoutResolution:
     """Calculate per-story timeout.
 
-    Priority: per-story .timeout field > scaffold/auto-detect > US-FINAL > default
+    Priority: per-story .timeout field > complexity > scaffold/auto-detect > US-FINAL > default
     """
     original = default_timeout
     timeout = default_timeout
     reason = "default"
+    complexity_score = 0.0
 
     # Per-story .timeout field
     if story_id and prd_file.exists():
@@ -61,6 +212,18 @@ def resolve_timeout(
         except (json.JSONDecodeError, UnicodeDecodeError):
             pass
 
+    # Complexity-based adjustment (before scaffold detection)
+    adaptive = os.environ.get("RALPH_ADAPTIVE_TIMEOUT", "true").lower() not in ("false", "0", "no")
+    if adaptive and runtime_dir and timeout <= default_timeout:
+        complexity_score = _compute_complexity_score(prd_file, story_id, runtime_dir)
+        if complexity_score > 1.5:
+            timeout = int(default_timeout * 1.5)
+            reason = "high_complexity"
+        elif complexity_score < 0.5:
+            timeout = int(default_timeout * 0.7)
+            reason = "low_complexity"
+        timeout = min(timeout, default_timeout * 2)
+
     # Scaffold/init auto-detection (only if still at default)
     if timeout <= default_timeout and story_title:
         if _SCAFFOLD_KEYWORDS.search(story_title):
@@ -72,10 +235,21 @@ def resolve_timeout(
         timeout = long_timeout
         reason = "us_final"
 
+    # Entropy trend adjustment
+    if counters and os.environ.get("RALPH_ENTROPY_TREND", "true").lower() not in ("false", "0", "no"):
+        trend = compute_entropy_trend(counters)
+        if trend.direction == "converging" and trend.confidence > 0.3:
+            timeout = int(timeout * 1.2)
+            reason = reason + "+converging" if reason != "default" else "converging_trend"
+        elif trend.direction == "diverging" and trend.confidence > 0.3:
+            timeout = int(timeout * 0.8)
+            reason = reason + "+diverging" if reason != "default" else "diverging_trend"
+
     return TimeoutResolution(
         timeout_seconds=timeout,
         reason=reason,
         original_timeout=original,
+        complexity_score=complexity_score,
     )
 
 
@@ -118,6 +292,42 @@ def detect_story_completions(
 # ---------------------------------------------------------------------------
 
 
+def _is_converging(durations: list[int]) -> tuple[str, float]:
+    """Determine if durations show converging (increasing) or diverging trend."""
+    if len(durations) < 3:
+        return ("stable", 0.0)
+    mid = len(durations) // 2
+    first_avg = sum(durations[:mid]) / mid
+    second_avg = sum(durations[mid:]) / (len(durations) - mid)
+    if first_avg == 0:
+        return ("stable", 0.0)
+    ratio = second_avg / first_avg
+    if ratio > 1.2:
+        return ("converging", min((ratio - 1.0) * 2, 1.0))
+    elif ratio < 0.8:
+        return ("diverging", min((1.0 - ratio) * 2, 1.0))
+    return ("stable", abs(ratio - 1.0))
+
+
+def compute_entropy_trend(counters: CounterState | dict) -> EntropyTrend:
+    """Compute overall entropy trend from counter state."""
+    if isinstance(counters, dict):
+        counters = CounterState.model_validate(counters)
+
+    if os.environ.get("RALPH_ENTROPY_TREND", "true").lower() in ("false", "0", "no"):
+        return EntropyTrend(direction="stable", confidence=0.0)
+
+    t_dir, t_conf = _is_converging(counters.timeout_durations)
+    i_dir, i_conf = _is_converging(counters.idle_durations)
+
+    if t_conf > i_conf:
+        return EntropyTrend(direction=t_dir, confidence=t_conf)
+    if i_conf > 0:
+        weight = 0.7
+        return EntropyTrend(direction=i_dir, confidence=i_conf * weight)
+    return EntropyTrend(direction="stable", confidence=0.0)
+
+
 def update_counter_on_success(counters: CounterState) -> CounterState:
     """Reset failure counters on successful iteration."""
     return CounterState(
@@ -125,6 +335,7 @@ def update_counter_on_success(counters: CounterState) -> CounterState:
         consecutive_idle=0,
         consecutive_no_changes=0,
         consecutive_identical_error=0,
+        consecutive_api_errors=0,
         pause_cycles=counters.pause_cycles,
     )
 
@@ -132,17 +343,26 @@ def update_counter_on_success(counters: CounterState) -> CounterState:
 def update_counter_on_timeout(
     counters: CounterState,
     max_consecutive: int = 3,
+    duration: int = 0,
 ) -> tuple[CounterState, bool]:
-    """Increment timeout counter, return (updated_counters, should_halt)."""
+    """Increment timeout counter, record duration for trend analysis."""
     new_val = counters.consecutive_timeouts + 1
     should_halt = new_val >= max_consecutive
+
+    timeout_durations = list(counters.timeout_durations[-4:])
+    if duration > 0:
+        timeout_durations.append(duration)
+
     return (
         CounterState(
             consecutive_timeouts=new_val,
             consecutive_idle=counters.consecutive_idle,
             consecutive_no_changes=counters.consecutive_no_changes,
             consecutive_identical_error=counters.consecutive_identical_error,
+            consecutive_api_errors=counters.consecutive_api_errors,
             pause_cycles=counters.pause_cycles,
+            timeout_durations=timeout_durations,
+            idle_durations=counters.idle_durations,
         ),
         should_halt,
     )
@@ -155,7 +375,7 @@ def update_counter_on_idle(
     idle_threshold: int = 60,
     max_consecutive: int = 3,
 ) -> tuple[CounterState, bool]:
-    """Increment idle counter, return (updated_counters, should_recover)."""
+    """Increment idle counter, record duration for trend analysis."""
     if exit_code == 0 and duration < idle_threshold:
         new_val = counters.consecutive_idle + 1
         should_recover = new_val >= max_consecutive
@@ -163,13 +383,20 @@ def update_counter_on_idle(
         new_val = 0
         should_recover = False
 
+    idle_durations = list(counters.idle_durations[-4:])
+    if exit_code == 0 and duration > 0:
+        idle_durations.append(duration)
+
     return (
         CounterState(
             consecutive_timeouts=counters.consecutive_timeouts,
             consecutive_idle=new_val,
             consecutive_no_changes=counters.consecutive_no_changes,
             consecutive_identical_error=counters.consecutive_identical_error,
+            consecutive_api_errors=counters.consecutive_api_errors,
             pause_cycles=counters.pause_cycles,
+            timeout_durations=counters.timeout_durations,
+            idle_durations=idle_durations,
         ),
         should_recover,
     )
@@ -186,14 +413,15 @@ def check_death_loop(
     last_error_hash_file: Path | None = None,
     max_consecutive: int = 3,
 ) -> tuple[DeathLoopCheck, str]:
-    """Hash exit_code + last output lines, compare with previous.
+    """Extract stable error signature, compare with previous.
+
+    Uses structured error patterns (import_error, syntax_error, etc.)
+    instead of raw output text to avoid hash drift from timestamps,
+    PIDs, and random IDs.
 
     Returns (death_loop_check, new_hash).
     """
-    # Build error signature from exit_code + last 3 non-empty lines
-    lines = [l for l in output.splitlines() if l.strip()][-3:]
-    sig_input = f"{exit_code}|" + "|".join(lines)
-    new_hash = hashlib.md5(sig_input.encode()).hexdigest()[:10]
+    new_hash = _extract_error_signature(exit_code, output)
 
     prev_hash = ""
     if last_error_hash_file and last_error_hash_file.exists():
@@ -202,11 +430,12 @@ def check_death_loop(
         except Exception:
             pass
 
-    is_death_loop = False
     if prev_hash and prev_hash == new_hash:
         consecutive = 2  # at least this one + the previous
     else:
         consecutive = 1
+
+    is_death_loop = consecutive >= max_consecutive
 
     # Write new hash to file
     if last_error_hash_file:
@@ -215,8 +444,6 @@ def check_death_loop(
         except Exception:
             pass
 
-    # To properly track consecutive, we'd need the counter from session state.
-    # For now, delegate the final check to the caller using CounterState.
     return (
         DeathLoopCheck(
             is_death_loop=is_death_loop,

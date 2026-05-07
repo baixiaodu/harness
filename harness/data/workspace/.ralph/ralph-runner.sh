@@ -65,8 +65,9 @@ run_tool_iteration() {
   current_agent=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" get_current_agent "$RALPH_RUNTIME_DIR/state/session-state.json" 2>/dev/null || echo "coding")
 
   # Assemble prompt via Python (Lost-in-the-Middle optimization + context history + wiki hint + agent-specific prompt)
+  _trace_span_start "$SESSION_ID" "iter-${i}-prompt" "iter-${i}" "prompt_assembly" "{\"agent\":\"${current_agent}\"}"
   python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" assemble_prompt "$RALPH_RUNTIME_DIR" \
-    --input "{\"templates_dir\":\"$RALPH_TEMPLATES_DIR\",\"project_dir\":\"$PROJECT_DIR\",\"workspace_root\":\"$WORKSPACE_ROOT\",\"agent\":\"$current_agent\"}" \
+    --input "{\"templates_dir\":\"$RALPH_TEMPLATES_DIR\",\"project_dir\":\"$PROJECT_DIR\",\"workspace_root\":\"$WORKSPACE_ROOT\",\"agent\":\"$current_agent\",\"story_id\":\"$CURRENT_STORY_ID\",\"prd_file\":\"$PRD_FILE\"}" \
     > "$prompt_file" 2>/dev/null || {
     # Fallback to manual assembly if Python fails
     {
@@ -86,6 +87,7 @@ run_tool_iteration() {
       cat "$RALPH_TEMPLATES_DIR/prompt.md"
     } > "$prompt_file"
   }
+  _trace_span_end "$SESSION_ID" "iter-${i}-prompt"
 
   local out_file
   out_file=$(mktemp /tmp/ralph-iter.XXXXXX)
@@ -115,6 +117,7 @@ run_tool_iteration() {
     done
   fi
 
+  _trace_span_start "$SESSION_ID" "iter-${i}-tool" "iter-${i}" "tool_execution" "{\"tool\":\"${TOOL}\",\"timeout\":${CURRENT_TIMEOUT}}"
   if [ -n "$TIMEOUT_CMD" ]; then
     $TIMEOUT_CMD $CURRENT_TIMEOUT \
       "${_WRAPPER[@]}" claude --dangerously-skip-permissions --no-session-persistence \
@@ -123,6 +126,7 @@ run_tool_iteration() {
     "${_WRAPPER[@]}" claude --dangerously-skip-permissions --no-session-persistence \
       --print "$(< "$prompt_file")" > "$out_file" 2>&1 || EXIT_CODE=$?
   fi
+  _trace_span_end "$SESSION_ID" "iter-${i}-tool" "{\"exit_code\":${EXIT_CODE:-0}}"
 
   OUTPUT=$(cat "$out_file" 2>/dev/null || echo "")
   rm -f "$prompt_file" "$out_file"

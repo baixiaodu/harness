@@ -135,6 +135,26 @@ _log_event() {
     > /dev/null 2>&1 || true
 }
 
+# --- Lightweight tracing helpers ---
+# Trace file path (JSON Lines, one span per line)
+TRACE_FILE="${RALPH_RUNTIME_DIR:-/tmp}/logs/traces.jsonl"
+
+_trace_span_start() {
+  local trace_id="$1" span_id="$2" parent_id="${3:-}" name="$4"
+  local attrs="${5:-{}}"
+  python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" trace_start "" \
+    --input "{\"trace_id\":\"$trace_id\",\"span_id\":\"$span_id\",\"parent_id\":\"$parent_id\",\"name\":\"$name\",\"attributes\":$attrs}" \
+    > /dev/null 2>&1 || true
+}
+
+_trace_span_end() {
+  local trace_id="$1" span_id="$2"
+  local attrs="${3:-{}}"
+  python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" trace_end "$TRACE_FILE" \
+    --input "{\"trace_id\":\"$trace_id\",\"span_id\":\"$span_id\",\"attributes\":$attrs}" \
+    > /dev/null 2>&1 || true
+}
+
 # --- Pre-flight checks (via Python IPC) ---
 echo "=== Pre-flight checks ==="
 
@@ -185,8 +205,9 @@ echo ""
 # --- Session state initialization ---
 
 PROJECT_NAME=$(basename "$PROJECT_DIR" 2>/dev/null || echo "unknown")
-HEARTBEAT_FILE="/tmp/ralph-heartbeat-${PROJECT_NAME}"
 HEARTBEAT_PERSISTENT="$RALPH_RUNTIME_DIR/state/.heartbeat"
+# Backward-compat alias for ralph-loop-handlers.sh
+HEARTBEAT_FILE="$HEARTBEAT_PERSISTENT"
 
 # Generate a stable session ID for this run
 SESSION_ID="ralph-${PROJECT_NAME}-$(date +%Y%m%d-%H%M%S)"
@@ -199,10 +220,11 @@ _cleanup_children() {
 }
 
 # --- Plugin pipeline helpers ---
+PLUGIN_ERROR_LOG="${RALPH_RUNTIME_DIR:-/tmp}/logs/plugin-errors.log"
 _plugins_event() {
   # _plugins_event <event> [story_id] [story_title] [iteration]
-  # Fires a hook against the loaded plugin registry. Errors are swallowed —
-  # plugin failure must not kill the iteration.
+  # Fires a hook against the loaded plugin registry.
+  # Errors are logged to plugin-errors.log but do not kill the iteration.
   local event="$1"
   local story_id="${2:-}"
   local story_title="${3:-}"
@@ -216,16 +238,31 @@ _plugins_event() {
     --arg st "$story_title" \
     --argjson it "${iter:-0}" \
     '{event:$ev, ctx:{project_dir:$pd, runtime_dir:$rd, story_id:$sid, story_title:$st, iteration:$it}}' 2>/dev/null) || return 0
-  python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" plugins_event "" --input "$ctx_json" >/dev/null 2>&1 || true
+  mkdir -p "$(dirname "$PLUGIN_ERROR_LOG")"
+  if ! python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" plugins_event "" --input "$ctx_json" >>"$PLUGIN_ERROR_LOG" 2>&1; then
+    jq -nc \
+      --arg ts "$(date -u +%Y-%m-%dT%H:%M:%S+08:00)" \
+      --arg event "$event" \
+      --arg sid "${story_id:-}" \
+      '{ts:$ts,level:"ERROR",source:"plugin",event:$event,story_id:$sid}' \
+      >> "$PLUGIN_ERROR_LOG"
+  fi
 }
 
 cleanup_on_exit() {
   local exit_code=$?
   # Teardown plugins (worktree cleanup, etc.) before session_end
+  mkdir -p "$(dirname "$PLUGIN_ERROR_LOG")"
   python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" sandbox_teardown "" \
-    --input "{\"project_dir\":\"${PROJECT_DIR:-}\",\"runtime_dir\":\"${RALPH_TEMPLATES_DIR:-}\"}" >/dev/null 2>&1 || true
+    --input "{\"project_dir\":\"${PROJECT_DIR:-}\",\"runtime_dir\":\"${RALPH_TEMPLATES_DIR:-}\"}" >>"$PLUGIN_ERROR_LOG" 2>&1 || true
   # Fire session_end so plugins can flush before state is finalized
   _plugins_event session_end "" "" 0
+  # Batch crystallize error patterns before session ends
+  if [ -d "$RALPH_RUNTIME_DIR" ]; then
+    python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" crystallize_batch /dev/null \
+      --input "{\"state_dir\":\"$RALPH_RUNTIME_DIR\",\"wiki_dir\":\"${WORKSPACE_ROOT:-}/wiki\"}" \
+      > /dev/null 2>&1 || true
+  fi
   _cleanup_children
   if [ -f "$STATE_FILE" ]; then
     # Only update if still "running" — don't overwrite explicit terminal states
@@ -248,7 +285,7 @@ cleanup_on_exit() {
       ) 200>"${STATE_FILE}.lock"
     fi
   fi
-  rm -f "$HEARTBEAT_FILE" "$RALPH_PID_FILE"
+  rm -f "$HEARTBEAT_PERSISTENT" "$RALPH_PID_FILE"
 }
 trap cleanup_on_exit EXIT SIGTERM SIGINT
 
@@ -320,8 +357,8 @@ fi
 
 # --- Heartbeat monitoring ---
 # Write heartbeat every iteration; if file is older than 10min, previous run crashed
-if [ -f "$HEARTBEAT_FILE" ]; then
-  HEARTBEAT_AGE=$(( $(date +%s) - $(stat -f %m "$HEARTBEAT_FILE" 2>/dev/null || stat -c %Y "$HEARTBEAT_FILE" 2>/dev/null || echo "0") ))
+if [ -f "$HEARTBEAT_PERSISTENT" ]; then
+  HEARTBEAT_AGE=$(( $(date +%s) - $(stat -f %m "$HEARTBEAT_PERSISTENT" 2>/dev/null || stat -c %Y "$HEARTBEAT_PERSISTENT" 2>/dev/null || echo "0") ))
   if [ "$HEARTBEAT_AGE" -gt 600 ]; then
     echo "WARNING: Heartbeat is ${HEARTBEAT_AGE}s old — previous run may have crashed"
     echo "  Last iteration state may be incomplete. Check progress.txt for details."
@@ -435,7 +472,7 @@ if [ "$PENDING_CHECK" -eq 0 ]; then
       --workspace "$WORKSPACE_ROOT" \
       --mode single 2>/dev/null || true
   fi
-  rm -f "$HEARTBEAT_FILE"
+  rm -f "$HEARTBEAT_PERSISTENT"
   exit 0
 fi
 
@@ -450,6 +487,28 @@ STORY_ITER_BUDGET=$(( (MAX_ITERATIONS + TOTAL_STORIES - 1) / TOTAL_STORIES ))
 MAX_STORY_ATTEMPTS=3  # Max consecutive timeouts before auto-skip
 echo "  Story budget: $STORY_ITER_BUDGET iterations per story ($TOTAL_STORIES pending stories, $MAX_ITERATIONS total)"
 _log_event "INFO" "ralph" "story_budget" "{\"total_stories\":$TOTAL_STORIES,\"budget_per_story\":$STORY_ITER_BUDGET,\"max_iterations\":$MAX_ITERATIONS}"
+
+# --- Opt C: Entropy-adjusted story budget ---
+if [ "${RALPH_ENTROPY_CONDUCTION:-true}" = "true" ]; then
+  python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" entropy_init "$RALPH_RUNTIME_DIR" > /dev/null 2>&1 || true
+  _ENTROPY_BUDGET=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" entropy_adjusted_budget "$RALPH_RUNTIME_DIR" \
+    --input "{\"max_iterations\":$STORY_ITER_BUDGET,\"pending_stories\":$TOTAL_STORIES}" 2>/dev/null || echo "{\"adjusted_budget\":$STORY_ITER_BUDGET}")
+  _ADJUSTED_BUDGET=$(echo "$_ENTROPY_BUDGET" | jq -r '.adjusted_budget // empty')
+  if [ -n "$_ADJUSTED_BUDGET" ] && [ "$_ADJUSTED_BUDGET" -lt "$STORY_ITER_BUDGET" ] 2>/dev/null; then
+    echo "  [entropy] Story budget adjusted: $STORY_ITER_BUDGET -> $_ADJUSTED_BUDGET (project health degraded)"
+    STORY_ITER_BUDGET=$_ADJUSTED_BUDGET
+  fi
+fi
+
+# --- Opt D: Decay crystallized constraints ---
+if [ "${RALPH_CONSTRAINT_DECAY:-true}" = "true" ]; then
+  _DECAY_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" constraint_decay "$RALPH_TEMPLATES_DIR" 2>/dev/null || echo '{"decayed":0,"stale":0}')
+  _DECAYED=$(echo "$_DECAY_RESULT" | jq -r '.decayed // 0')
+  _STALE=$(echo "$_DECAY_RESULT" | jq -r '.stale // 0')
+  if [ "$_DECAYED" -gt 0 ] || [ "$_STALE" -gt 0 ]; then
+    echo "[decay] Constraint decay: $_DECAYED decayed, $_STALE stale"
+  fi
+fi
 
 # Timeout compatibility (macOS lacks GNU timeout)
 CUSTOM_TIMEOUT="/tmp/my-timeout.sh"
@@ -531,7 +590,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     echo "    3. Reduce MAX_ITERATIONS or split the PRD into smaller phases"
     _log_event "CRITICAL" "ralph" "memory_starvation" "{\"pause_cycles\":$_NEW_PAUSE_CYCLES,\"max\":$MAX_PAUSE_CYCLES,\"iteration\":$i,\"free_mb\":$_PAUSE_MEM_MB}"
     state_mark_session_status "$STATE_FILE" "stopped_memory_starvation"
-    rm -f "$HEARTBEAT_FILE"
+    rm -f "$HEARTBEAT_PERSISTENT"
     exit 1
   fi
 
@@ -570,16 +629,31 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   CURRENT_STORY_ID=$(jq -r '.userStories[] | select(.passes == false) | .id' "$PRD_FILE" 2>/dev/null | head -1 || echo "")
   CURRENT_STORY_TITLE=$(jq -r --arg sid "$CURRENT_STORY_ID" '.userStories[] | select(.id == $sid) | .title' "$PRD_FILE" 2>/dev/null || echo "")
 
+  # Start iteration span (outer span for this iteration)
+  _trace_span_start "$SESSION_ID" "iter-${i}" "" "iteration" "{\"iteration\":${i},\"story_id\":\"${CURRENT_STORY_ID}\",\"story_title\":\"${CURRENT_STORY_TITLE}\"}"
+
   # Remember which story this iteration started with (for post-iteration commit)
   ITERATION_STORY_ID="$CURRENT_STORY_ID"
   ITERATION_STORY_TITLE="$CURRENT_STORY_TITLE"
 
+  # Increment per-story attempt counter (used by handle_story_budget)
+  if [ -n "$CURRENT_STORY_ID" ]; then
+    python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" increment_story_attempt "$STATE_FILE" \
+      --input "{\"story_id\":\"$CURRENT_STORY_ID\"}" 2>/dev/null || true
+  fi
+
   # Capture currently completed stories before iteration (for detecting newly completed ones)
   BEFORE_STORY_COMPLETED_JSON=$(jq -c '[.userStories[] | select(.passes == true) | .id]' "$PRD_FILE" 2>/dev/null || echo '[]')
 
+  # Record HEAD hash before iteration so we can detect Claude's own commits
+  ITERATION_START_HASH=""
+  if [ -d "$PROJECT_DIR/.git" ]; then
+    ITERATION_START_HASH=$(cd "$PROJECT_DIR" && git rev-parse HEAD 2>/dev/null || echo "")
+  fi
+
   # --- Per-story timeout (via Python IPC) ---
   TIMEOUT_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" iteration_resolve_timeout "$PRD_FILE" \
-    --input "{\"story_id\":\"$CURRENT_STORY_ID\",\"story_title\":\"$CURRENT_STORY_TITLE\",\"default_timeout\":$DEFAULT_TIMEOUT,\"long_timeout\":$LONG_TIMEOUT}" 2>/dev/null || echo "{\"timeout_seconds\":$DEFAULT_TIMEOUT,\"reason\":\"default\"}")
+    --input "{\"story_id\":\"$CURRENT_STORY_ID\",\"story_title\":\"$CURRENT_STORY_TITLE\",\"default_timeout\":$DEFAULT_TIMEOUT,\"long_timeout\":$LONG_TIMEOUT,\"runtime_dir\":\"$RALPH_RUNTIME_DIR\",\"counters\":$COUNTERS_JSON}" 2>/dev/null || echo "{\"timeout_seconds\":$DEFAULT_TIMEOUT,\"reason\":\"default\"}")
   CURRENT_TIMEOUT=$(echo "$TIMEOUT_RESULT" | jq -r '.timeout_seconds // 900')
   TIMEOUT_REASON=$(echo "$TIMEOUT_RESULT" | jq -r '.reason // "default"')
   if [ "$TIMEOUT_REASON" != "default" ]; then
@@ -604,6 +678,48 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     fi
   fi
 
+  # --- Opt E: Proactive story risk assessment ---
+  if [ "${RALPH_PROACTIVE_PREDICTION:-true}" = "true" ] && [ -n "$CURRENT_STORY_ID" ]; then
+    _RISK_HISTORY=$(cat "$RALPH_RUNTIME_DIR/diagnostics/context-history.jsonl" 2>/dev/null | tail -50 | jq -s '.' 2>/dev/null || echo '[]')
+    _STORY_RISK=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" overseer_predict_story_risk "$STATE_FILE" \
+      --input "{\"context_history\":$_RISK_HISTORY,\"story_id\":\"$CURRENT_STORY_ID\"}" 2>/dev/null || echo '{"risk_level":"low","factors":[]}')
+    _RISK_LEVEL=$(echo "$_STORY_RISK" | jq -r '.risk_level // "low"')
+    if [ "$_RISK_LEVEL" = "high" ]; then
+      _RISK_FACTORS=$(echo "$_STORY_RISK" | jq -r '.factors | join(", ")')
+      echo "  [risk] HIGH risk story $CURRENT_STORY_ID: $_RISK_FACTORS"
+      _log_event "WARN" "ralph" "high_risk_story" "{\"story_id\":\"$CURRENT_STORY_ID\",\"factors\":\"$_RISK_FACTORS\"}"
+      CURRENT_TIMEOUT=$((CURRENT_TIMEOUT + CURRENT_TIMEOUT / 3))
+      echo "  [risk] Timeout extended to ${CURRENT_TIMEOUT}s for high-risk story"
+    fi
+  fi
+
+  # --- Viability gate: pre-execution feasibility check ---
+  if [ -n "$CURRENT_STORY_ID" ]; then
+    viability_gate
+    local gate_rc=$?
+    if [ "$gate_rc" -eq 1 ]; then
+      # abort — slept, continue loop
+      continue
+    elif [ "$gate_rc" -eq 2 ]; then
+      # skip — story changed, continue loop
+      continue
+    fi
+  fi
+
+  # --- Story approval gate (optional, controlled by env var) ---
+  if [ "${ENABLE_STORY_APPROVAL:-false}" = "true" ] && [ -n "$CURRENT_STORY_ID" ]; then
+    request_story_approval "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE"
+    if [ $? -ne 0 ]; then
+      # Rejected — skip story
+      python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" signal_skip_story "$STATE_FILE" \
+        --input "{\"story_id\":\"$CURRENT_STORY_ID\",\"reason\":\"Human rejected story\",\"prd_path\":\"$PRD_FILE\"}" \
+        > /dev/null 2>&1 || true
+      COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_timeouts = 0 | .consecutive_idle = 0 | .consecutive_no_changes = 0 | .consecutive_identical_error = 0')
+      rm -f "$LAST_ERROR_HASH_FILE"
+      continue
+    fi
+  fi
+
   echo ""
   echo "==============================================================="
   echo "  Ralph Iteration $i of $MAX_ITERATIONS ($TOOL)"
@@ -612,8 +728,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
 
   _log_event "INFO" "ralph" "iteration_start" "{\"iteration\":$i,\"story_id\":\"$CURRENT_STORY_ID\",\"story_title\":\"$CURRENT_STORY_TITLE\",\"timeout\":$CURRENT_TIMEOUT}"
 
-  # Write heartbeat (dual-write: fast tmp + persistent)
-  echo "$i" > "$HEARTBEAT_FILE"
+  # Write heartbeat (single source: persistent state/.heartbeat)
   echo "$i|$(date +%s)" > "$HEARTBEAT_PERSISTENT"
   _log_event "DEBUG" "system" "heartbeat" "{\"iteration\":$i}"
 
@@ -621,7 +736,9 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   handle_story_budget "$i"
 
   # Fire before_iteration plugin hook
+  _trace_span_start "$SESSION_ID" "iter-${i}-plugin-before" "iter-${i}" "plugin_before_iteration" "{\"story_id\":\"${CURRENT_STORY_ID}\"}"
   _plugins_event before_iteration "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$i"
+  _trace_span_end "$SESSION_ID" "iter-${i}-plugin-before"
 
   # Refresh workdir from directory provider (worktree may change per story)
   if [ -n "${RALPH_WORKDIR:-}" ]; then
@@ -663,9 +780,11 @@ for i in $(seq 1 $MAX_ITERATIONS); do
 
   # --- Active overseer checks per iteration (P1-4) ---
   # Run stuck_story, timeout_escalation, and memory_pressure detectors
+  _trace_span_start "$SESSION_ID" "iter-${i}-overseer" "iter-${i}" "overseer_check" "{\"story_id\":\"${CURRENT_STORY_ID}\"}"
   OVERSEER_CHECK=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" overseer_run_checks "$STATE_FILE" \
     --input "{\"prd_path\":\"$PRD_FILE\"}" 2>/dev/null || echo '{"alerts":[],"alert_count":0}')
   OVERSEER_ALERT_COUNT=$(echo "$OVERSEER_CHECK" | jq '.alert_count // 0')
+  _trace_span_end "$SESSION_ID" "iter-${i}-overseer" "{\"alert_count\":${OVERSEER_ALERT_COUNT:-0}}"
   if [ "$OVERSEER_ALERT_COUNT" -gt 0 ] 2>/dev/null; then
     echo "$OVERSEER_CHECK" | jq -r '.alerts[] | "  [overseer] \(.type): \(.detail)"'
     # Persist alerts to .alerts log for post-mortem analysis
@@ -697,7 +816,12 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   _log_event "INFO" "ralph" "iteration_end" "{\"iteration\":$i,\"exit_code\":$EXIT_CODE,\"duration_ms\":$((ITERATION_DURATION * 1000)),\"story_id\":\"$CURRENT_STORY_ID\"}"
 
   # Fire after_iteration plugin hook
+  _trace_span_start "$SESSION_ID" "iter-${i}-plugin-after" "iter-${i}" "plugin_after_iteration" "{\"story_id\":\"${CURRENT_STORY_ID}\"}"
   _plugins_event after_iteration "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$i"
+  _trace_span_end "$SESSION_ID" "iter-${i}-plugin-after"
+
+  # End iteration span
+  _trace_span_end "$SESSION_ID" "iter-${i}" "{\"duration_seconds\":${ITERATION_DURATION},\"exit_code\":${EXIT_CODE}}"
 
   # --- Idle iteration detection ---
   handle_idle_loop "$EXIT_CODE" "$ITERATION_DURATION" "$i"
@@ -727,6 +851,21 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     COUNTERS_JSON=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" iteration_update_counter_success /dev/null \
       --input "{\"counters\":$COUNTERS_JSON}" 2>/dev/null || echo "$COUNTERS_JSON")
     rm -f "$LAST_ERROR_HASH_FILE"
+
+    # Opt A: Record recovery outcome (success) if there was a prior recovery
+    if [ "${RALPH_RECOVERY_TRACKING:-true}" = "true" ]; then
+      _REC_FILE="$RALPH_RUNTIME_DIR/diagnostics/recovery-config.json"
+      if [ -f "$_REC_FILE" ]; then
+        _LAST_REC=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" recovery_get_last_info "$_REC_FILE" 2>/dev/null || echo '{"failure_type":"","action":""}')
+        _LAST_REC_ACT=$(echo "$_LAST_REC" | jq -r '.action // ""')
+        _LAST_REC_FT=$(echo "$_LAST_REC" | jq -r '.failure_type // ""')
+        if [ -n "$_LAST_REC_ACT" ] && [ "$_LAST_REC_ACT" != "retry_as_is" ]; then
+          python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" recovery_record_outcome "$_REC_FILE" \
+            --input "{\"failure_type\":\"$_LAST_REC_FT\",\"action\":\"$_LAST_REC_ACT\",\"success\":true}" \
+            > /dev/null 2>&1 || true
+        fi
+      fi
+    fi
   fi
 
   echo "Iteration $i complete. Continuing..."
@@ -793,7 +932,9 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     fi
   fi
 
+  _trace_span_start "$SESSION_ID" "iter-${i}-state-update" "iter-${i}" "state_update" "{\"story_id\":\"${CURRENT_STORY_ID}\",\"iteration\":${i}}"
   state_update_iteration "$STATE_FILE" "$i" "$EXIT_CODE" "$ITERATION_DURATION" "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$PENDING_IDS" "ralph-${PROJECT_NAME}" "$STORY_TIMEOUT"
+  _trace_span_end "$SESSION_ID" "iter-${i}-state-update"
 
   # --- Persist iteration context for cross-iteration continuity ---
   jq -n \
@@ -805,6 +946,14 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     --argjson duration_seconds "$ITERATION_DURATION" \
     '{project_dir: $project_dir, iteration: $iteration, story_id: $story_id, story_title: $story_title, exit_code: $exit_code, duration_seconds: $duration_seconds}' \
   | python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" append_context "$RALPH_RUNTIME_DIR" --input - > /dev/null 2>&1 || true
+
+  # --- Opt C: Update cross-story entropy state ---
+  if [ "${RALPH_ENTROPY_CONDUCTION:-true}" = "true" ]; then
+    _ENTROPY_MEM=$(_get_free_memory_mb)
+    python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" entropy_update "$RALPH_RUNTIME_DIR" \
+      --input "{\"exit_code\":$EXIT_CODE,\"duration\":$ITERATION_DURATION,\"memory_mb\":${_ENTROPY_MEM:-0}}" \
+      > /dev/null 2>&1 || true
+  fi
 
   # --- Auto-commit newly completed stories (via Python IPC) ---
   if [ -f "$PRD_FILE" ] && [ -d "$PROJECT_DIR/.git" ]; then
@@ -822,12 +971,66 @@ for i in $(seq 1 $MAX_ITERATIONS); do
 
         state_record_story_complete "$STATE_FILE" "$sid" "$EXIT_CODE" "$ITERATION_DURATION"
 
-        # Auto-commit via Python IPC
+        # --- Quality gate: independent verification ---
+        if [ "${RALPH_SKIP_QUALITY_GATE:-false}" != "true" ]; then
+          QUALITY_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" quality_check /dev/null \
+            --input "{\"project_dir\":\"$PROJECT_DIR\"}" 2>/dev/null || echo '{"passed":true}')
+          QUALITY_PASSED=$(echo "$QUALITY_RESULT" | jq -r '.passed // true')
+          if [ "$QUALITY_PASSED" != "true" ]; then
+            QUALITY_SUMMARY=$(echo "$QUALITY_RESULT" | jq -r '.summary // "Quality check failed"')
+            echo "  [quality-gate] BLOCKED: $QUALITY_SUMMARY"
+            echo "$QUALITY_RESULT" | jq -r '.checks | to_entries[] | select(.value == false) | "    FAILED: \(.key)"'
+            _log_event "WARN" "ralph" "quality_gate_blocked" "{\"story_id\":\"$sid\",\"summary\":\"$QUALITY_SUMMARY\"}"
+            echo "$QUALITY_RESULT" | jq -r '.output | to_entries[] | select(.value | length > 0) | "QUALITY FAILURE in \(.key): \(.value)"' \
+              > "$RALPH_RUNTIME_DIR/state/.gate-hints"
+            TMP_PRD="${PRD_FILE}.tmp"
+            jq --arg sid "$sid" '(.userStories[] | select(.id == $sid).passes) = false' "$PRD_FILE" > "$TMP_PRD" && mv "$TMP_PRD" "$PRD_FILE"
+            continue
+          fi
+        fi
+
+        # --- Layer compliance check (before commit) ---
+        LAYER_CHECK_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" layer_check /dev/null \
+          --input "{\"project_dir\":\"$PROJECT_DIR\",\"changed_files\":$(cd "$PROJECT_DIR" && git diff --name-only HEAD 2>/dev/null | jq -R -s 'split(\"\n\") | map(select(length > 0))' || echo '[]'),\"templates_dir\":\"$RALPH_TEMPLATES_DIR\"}" 2>/dev/null || echo '{"clean":true}')
+
+        if echo "$LAYER_CHECK_RESULT" | jq -e '.clean' > /dev/null 2>&1; then
+          : # clean, proceed to commit
+        else
+          LAYER_SUMMARY=$(echo "$LAYER_CHECK_RESULT" | jq -r '.summary // "Layer violations detected"')
+          echo "  [layer-guard] BLOCKED: $LAYER_SUMMARY"
+          echo "$LAYER_CHECK_RESULT" | jq -r '.violations[] | "    \(.file): \(.forbidden_import) -> \(.rule_description)"'
+          _log_event "WARN" "ralph" "layer_violation_blocked" "{\"story_id\":\"$sid\",\"violations\":$(echo "$LAYER_CHECK_RESULT" | jq '.violations | length')}"
+
+          echo "$LAYER_CHECK_RESULT" | jq -r '.violations[] | "LAYER VIOLATION in \(.file): do not import \(.forbidden_import) — \(.rule_description)"' \
+            > "$RALPH_RUNTIME_DIR/state/.gate-hints"
+
+          # Roll back: mark story as not complete
+          TMP_PRD="${PRD_FILE}.tmp"
+          jq --arg sid "$sid" '(.userStories[] | select(.id == $sid).passes) = false' "$PRD_FILE" > "$TMP_PRD" && mv "$TMP_PRD" "$PRD_FILE"
+          continue
+        fi
+
+        # --- Commit approval gate (optional, controlled by env var) ---
+        if [ "${ENABLE_COMMIT_APPROVAL:-false}" = "true" ]; then
+          request_commit_approval "$sid" "$title"
+          if [ $? -ne 0 ]; then
+            # Rejected — stash changes + rollback prd.json
+            cd "$PROJECT_DIR" && git stash --quiet 2>/dev/null || true
+            TMP_PRD="${PRD_FILE}.tmp"
+            jq --arg sid "$sid" '(.userStories[] | select(.id == $sid).passes) = false' "$PRD_FILE" > "$TMP_PRD" && mv "$TMP_PRD" "$PRD_FILE"
+            echo "  [approval] Commit rejected — changes stashed, story $sid rolled back"
+            _log_event "INFO" "ralph" "commit_rejected" "{\"story_id\":\"$sid\"}"
+            continue
+          fi
+        fi
+
+        # Auto-commit via Python IPC (pass prev hash to detect Claude's own commits)
         COMMIT_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" git_auto_commit /dev/null \
-          --input "{\"project_dir\":\"$PROJECT_DIR\",\"story_id\":\"$sid\",\"story_title\":\"$title\"}" 2>/dev/null || echo '{"committed":false}')
+          --input "{\"project_dir\":\"$PROJECT_DIR\",\"story_id\":\"$sid\",\"story_title\":\"$title\",\"prev_hash\":\"$ITERATION_START_HASH\"}" 2>/dev/null || echo '{"committed":false}')
         if echo "$COMMIT_RESULT" | jq -e '.committed' > /dev/null 2>&1; then
           FILES_CHANGED=$(echo "$COMMIT_RESULT" | jq -r '.files_changed // 0')
-          _log_event "INFO" "ralph" "story_committed" "{\"story_id\":\"$sid\",\"files_changed\":$FILES_CHANGED}"
+          PRE_COMMITTED=$(echo "$COMMIT_RESULT" | jq -r '.pre_committed // false')
+          _log_event "INFO" "ralph" "story_committed" "{\"story_id\":\"$sid\",\"files_changed\":$FILES_CHANGED,\"pre_committed\":$PRE_COMMITTED}"
 
           # --- Post-commit wiki health check (via .ralph/wiki-lint.sh) ---
           if [ -n "$WORKSPACE_ROOT" ] && [ -f "$RALPH_TEMPLATES_DIR/wiki-lint.sh" ]; then

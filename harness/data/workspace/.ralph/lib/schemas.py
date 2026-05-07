@@ -102,7 +102,16 @@ class CounterState(BaseModel):
     consecutive_idle: int = 0
     consecutive_no_changes: int = 0
     consecutive_identical_error: int = 0
+    consecutive_api_errors: int = 0
     pause_cycles: int = 0
+    timeout_durations: list[int] = Field(
+        validation_alias="timeoutDurations", serialization_alias="timeoutDurations",
+        default_factory=list,
+    )
+    idle_durations: list[int] = Field(
+        validation_alias="idleDurations", serialization_alias="idleDurations",
+        default_factory=list,
+    )
 
 
 class TimeoutResolution(BaseModel):
@@ -113,6 +122,36 @@ class TimeoutResolution(BaseModel):
     timeout_seconds: int = 900
     reason: str = "default"
     original_timeout: int = 900
+    complexity_score: float = 0.0
+
+
+class EntropyTrend(BaseModel):
+    """Trend analysis result for entropy direction."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    direction: Literal["converging", "stable", "diverging"] = "stable"
+    confidence: float = 0.0
+
+
+class MemoryPrediction(BaseModel):
+    """Predicted memory trend from recent readings."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    trend: Literal["rising", "stable", "falling"] = "stable"
+    mb_per_min: float = 0.0
+    minutes_to_threshold: float = 9999.0
+    current_free_mb: int = 0
+
+
+class StoryRisk(BaseModel):
+    """Risk assessment for a story based on history."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    risk_level: Literal["low", "medium", "high"] = "low"
+    factors: list[str] = Field(default_factory=list)
 
 
 class StoryCompletionResult(BaseModel):
@@ -275,6 +314,7 @@ class SessionState(AtomicModel):
     skipped_stories: list[str] = Field(validation_alias="skippedStories", serialization_alias="skippedStories", default_factory=list)
     current_agent: str = Field(validation_alias="currentAgent", serialization_alias="currentAgent", default="coding")
     handoff_history: list[HandoffEntry] = Field(validation_alias="handoffHistory", serialization_alias="handoffHistory", default_factory=list)
+    story_attempts: dict[str, int] = Field(validation_alias="storyAttempts", serialization_alias="storyAttempts", default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -335,6 +375,16 @@ class ResumeBackoff(BaseModel):
     max_consecutive_resumes: int = Field(validation_alias="maxConsecutiveResumes", serialization_alias="maxConsecutiveResumes", default=5)
 
 
+class RecoveryOutcome(BaseModel):
+    """Tracks whether a specific recovery action resolved failures."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    applied: int = 0
+    resolved: int = 0
+    wasted: int = 0
+
+
 class RecoveryConfig(AtomicModel):
     version: Literal[1] = 1
     project: str = ""
@@ -344,6 +394,10 @@ class RecoveryConfig(AtomicModel):
     last_recovery: RecoveryRecord | None = Field(validation_alias="lastRecovery", serialization_alias="lastRecovery", default=None)
     resume_backoff: ResumeBackoff | None = Field(validation_alias="resumeBackoff", serialization_alias="resumeBackoff", default=None)
     timeout_override_counts: dict[str, int] = Field(validation_alias="timeoutOverrideCounts", serialization_alias="timeoutOverrideCounts", default_factory=dict)
+    recovery_outcomes: dict[str, RecoveryOutcome] = Field(
+        validation_alias="recoveryOutcomes", serialization_alias="recoveryOutcomes",
+        default_factory=dict,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -365,6 +419,11 @@ class ConstraintEntry(BaseModel):
     critical: bool = False
     agents: list[str] = Field(default_factory=list)
     audit: dict[str, Any] | None = None
+    hit_count: int = Field(default=0, validation_alias="hitCount", serialization_alias="hitCount")
+    last_hit: str = Field(default="", validation_alias="lastHit", serialization_alias="lastHit")
+    decay_status: Literal["active", "decayed", "stale"] = Field(
+        default="active", validation_alias="decayStatus", serialization_alias="decayStatus",
+    )
 
 
 class AuditRule(BaseModel):
@@ -379,12 +438,76 @@ class AuditRule(BaseModel):
     target: Literal["tool", "output"] = "tool"
 
 
+class LayerRule(BaseModel):
+    """A single architectural layer boundary rule."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    from_pattern: str = Field(validation_alias="from", serialization_alias="from", default="")
+    to_patterns: list[str] = Field(validation_alias="to", serialization_alias="to", default_factory=list)
+    description: str = ""
+
+
+class LayerViolation(BaseModel):
+    """A single layer violation found during checking."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    file: str = ""
+    layer: str = ""
+    forbidden_import: str = ""
+    import_resolves_to: str = ""
+    rule_description: str = ""
+
+
+class LayerCheckResult(BaseModel):
+    """Result of layer compliance check."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    clean: bool = True
+    violations: list[LayerViolation] = Field(default_factory=list)
+    summary: str = ""
+
+
+class QualityCheckResult(BaseModel):
+    """Result of independent quality gate verification."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    passed: bool = True
+    checks: dict[str, bool] = {}
+    output: dict[str, str] = {}
+    summary: str = ""
+
+
+class SessionEntropyState(AtomicModel):
+    """Cross-story entropy state persisted across the entire session."""
+
+    version: Literal[1] = 1
+    total_timeouts: int = Field(
+        validation_alias="totalTimeouts", serialization_alias="totalTimeouts", default=0)
+    total_crashes: int = Field(
+        validation_alias="totalCrashes", serialization_alias="totalCrashes", default=0)
+    avg_memory_free_mb: float = Field(
+        validation_alias="avgMemoryFreeMb", serialization_alias="avgMemoryFreeMb", default=4096.0)
+    memory_readings: list[int] = Field(
+        validation_alias="memoryReadings", serialization_alias="memoryReadings",
+        default_factory=list)
+    project_health: float = Field(
+        validation_alias="projectHealth", serialization_alias="projectHealth", default=1.0)
+    iterations_tracked: int = Field(
+        validation_alias="iterationsTracked", serialization_alias="iterationsTracked", default=0)
+
+
 class ConstraintsConfig(AtomicModel):
     """Root model for constraints.yaml — YAML format, overrides JSON I/O."""
 
     version: Literal[1] = 1
     constraints: list[ConstraintEntry] = Field(default_factory=list)
     audit_rules: list[AuditRule] = Field(default_factory=list)
+    dependencies: dict[str, Any] = Field(default_factory=dict)
+    layer_rules: list[LayerRule] = Field(default_factory=list)
 
     @classmethod
     def from_file(cls, path: Path) -> "ConstraintsConfig":

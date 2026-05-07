@@ -16,24 +16,53 @@ from pathlib import Path
 from typing import Any
 
 
-def auto_commit_story(project_dir: Path, story_id: str, story_title: str) -> dict[str, Any]:
+def auto_commit_story(project_dir: Path, story_id: str, story_title: str,
+                      prev_hash: str = "") -> dict[str, Any]:
     """Stage all changes and commit for a completed story.
 
-    Returns: {"committed": bool, "files_changed": int, "commit_hash": str}
+    If prev_hash is provided and HEAD has advanced since then, checks whether
+    Claude already committed for this story during the iteration.  This avoids
+    the false-negative where the working tree is clean (Claude committed) but
+    the old logic reported ``committed: False`` and caused a rollback.
+
+    Returns: {"committed": bool, "files_changed": int, "commit_hash": str,
+              "pre_committed": bool}
     """
     if not project_dir.is_dir() or not (project_dir / ".git").is_dir():
-        return {"committed": False, "files_changed": 0, "commit_hash": ""}
+        return {"committed": False, "files_changed": 0, "commit_hash": "",
+                "pre_committed": False}
 
+    curr_hash = get_head_hash(project_dir)
+
+    # 1. If HEAD advanced since the iteration started, check whether Claude
+    #    already committed for this story.
+    if prev_hash and curr_hash and prev_hash != curr_hash:
+        log_result = _run_git(
+            project_dir,
+            ["log", "--oneline", f"{prev_hash}..HEAD"],
+        )
+        for line in log_result.stdout.splitlines():
+            if story_id in line:
+                return {
+                    "committed": True,
+                    "files_changed": -1,
+                    "commit_hash": curr_hash,
+                    "pre_committed": True,
+                }
+
+    # 2. No story-specific commit found — check for uncommitted changes.
     changed = _count_changed_files(project_dir)
     if changed == 0:
-        return {"committed": False, "files_changed": 0, "commit_hash": ""}
+        return {"committed": False, "files_changed": 0, "commit_hash": curr_hash,
+                "pre_committed": False}
 
     message = f"feat({story_id}): {story_title}"
-    result = _run_git(project_dir, ["add", "-A"])
+    _run_git(project_dir, ["add", "-A"])
     result = _run_git(project_dir, ["commit", "-m", message])
 
     commit_hash = get_head_hash(project_dir)
-    return {"committed": result.returncode == 0, "files_changed": changed, "commit_hash": commit_hash}
+    return {"committed": result.returncode == 0, "files_changed": changed,
+            "commit_hash": commit_hash, "pre_committed": False}
 
 
 def ensure_gitignore(project_dir: Path, entries: list[str] | None = None) -> dict[str, Any]:

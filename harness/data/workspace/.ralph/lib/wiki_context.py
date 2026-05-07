@@ -4,17 +4,19 @@ Checks two wiki scopes:
 1. Project wiki: <workspace>/wiki/ — user project domain knowledge
 2. Harness wiki: <harness_root>/wiki/ — harness architecture, features, iteration records
 
-Produces a lightweight hint (~50-80 tokens) telling the agent that domain knowledge is
-available and how to query it. Content is never injected — only metadata
-(page count, tag list) and a /wiki-query instruction.
+Two modes:
+- Lightweight hint (~50-80 tokens): metadata only, agent queries on demand
+- Proactive injection: auto-match story keywords to wiki pages, inject content directly
 
-Design principle: "heavy knowledge on demand" — show what exists,
-let the agent pull details via /wiki-query when needed.
+Design principle: "heavy knowledge on demand" for the hint mode,
+"notes on the desk" for proactive mode.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from pathlib import Path
 
 
@@ -124,3 +126,141 @@ def build_wiki_injection(workspace_root: str | Path) -> str:
         "- **Harness only**: `/wiki-query <keywords> --harness`\n"
         "- **Project only**: `/wiki-query <keywords> --project`\n"
     )
+
+
+# ---------------------------------------------------------------------------
+# Proactive injection — match story keywords to wiki pages
+# ---------------------------------------------------------------------------
+
+_STOP_WORDS = frozenset({
+    "the", "a", "an", "and", "or", "but", "in", "on", "at", "to", "for",
+    "of", "with", "by", "from", "is", "are", "was", "were", "be", "been",
+    "have", "has", "had", "do", "does", "did", "will", "would", "could",
+    "should", "may", "might", "must", "shall", "can", "need", "this",
+    "that", "these", "those", "it", "its", "not", "no", "all", "each",
+    "every", "both", "few", "more", "most", "other", "some", "such",
+    "than", "too", "very", "just", "about", "also", "then", "when",
+    "where", "how", "what", "which", "who", "whom", "whose",
+    "的", "了", "在", "是", "我", "有", "和", "就", "不", "人", "都", "一",
+    "一个", "上", "也", "很", "到", "说", "要", "去", "你", "会", "着", "没有",
+    "看", "好", "自己", "这",
+})
+
+_MAX_PAGE_CHARS = 2000  # ~500 tokens per page
+_MAX_PAGES = 2
+
+
+def _extract_keywords(prd_file: Path, story_id: str) -> list[str]:
+    """Extract keywords from story title and acceptance criteria."""
+    if not prd_file.exists():
+        return []
+    try:
+        data = json.loads(prd_file.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return []
+
+    title = ""
+    criteria: list[str] = []
+    for story in data.get("userStories", []):
+        if story.get("id") == story_id:
+            title = story.get("title", "")
+            criteria = story.get("acceptanceCriteria", [])
+            break
+
+    text = title
+    for ac in criteria:
+        if isinstance(ac, str):
+            text += " " + ac
+
+    words = re.findall(r"[a-zA-Z一-鿿][\w一-鿿-]{2,}", text)
+    keywords = [w.lower() for w in words if w.lower() not in _STOP_WORDS and len(w) > 2]
+
+    # Deduplicate while preserving order
+    seen: set[str] = set()
+    unique: list[str] = []
+    for kw in keywords:
+        if kw not in seen:
+            seen.add(kw)
+            unique.append(kw)
+    return unique[:20]
+
+
+def _read_page_excerpt(pages_dir: Path, filename: str) -> str | None:
+    """Read a wiki page and truncate to _MAX_PAGE_CHARS."""
+    page_path = pages_dir / filename
+    if not page_path.exists():
+        return None
+    try:
+        text = page_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+    # Strip YAML frontmatter
+    if text.startswith("---"):
+        end = text.find("---", 3)
+        if end != -1:
+            text = text[end + 3:].strip()
+
+    if len(text) > _MAX_PAGE_CHARS:
+        text = text[:_MAX_PAGE_CHARS] + "\n... (truncated)"
+    return text
+
+
+def build_proactive_wiki_injection(
+    workspace_root: str | Path,
+    prd_file: Path,
+    story_id: str,
+) -> str:
+    """Match story keywords to wiki pages and inject content directly.
+
+    Returns a markdown block with up to _MAX_PAGES page excerpts.
+    Returns empty string if no relevant pages found.
+    """
+    keywords = _extract_keywords(prd_file, story_id)
+    if not keywords:
+        return ""
+
+    ws = Path(workspace_root)
+    excerpts: list[tuple[str, str, str]] = []  # (title, filename, excerpt)
+
+    for wiki_dir in [ws / "wiki", _harness_root_wiki()]:
+        if wiki_dir is None or not wiki_dir.is_dir():
+            continue
+        index_path = wiki_dir / "index.md"
+        pages_dir = wiki_dir / "pages"
+        if not index_path.exists() or not pages_dir.is_dir():
+            continue
+
+        try:
+            from harness.wiki.sync import pull_relevant_pages
+            matches = pull_relevant_pages(index_path, keywords, top_n=_MAX_PAGES)
+        except (ImportError, Exception):
+            continue
+
+        for match in matches:
+            if len(excerpts) >= _MAX_PAGES:
+                break
+            filename = match.get("filename", "")
+            title = match.get("title", "")
+            excerpt = _read_page_excerpt(pages_dir, filename)
+            if excerpt:
+                excerpts.append((title, filename, excerpt))
+
+    if not excerpts:
+        return ""
+
+    parts = ["\n## Relevant Wiki Context\n"]
+    for title, filename, excerpt in excerpts:
+        parts.append(f"### {title}\n")
+        parts.append(excerpt)
+        parts.append("")
+
+    return "\n".join(parts)
+
+
+def _harness_root_wiki() -> Path | None:
+    """Find harness root wiki directory."""
+    root = _harness_root()
+    if root and (root / "wiki" / "index.md").exists():
+        return root / "wiki"
+    return None
