@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Card, Table, Tag, Button, Input, Space, Popconfirm, message } from 'ant-design-vue'
+import { Tag, Button, Input, Space, Popconfirm, message, Badge } from 'ant-design-vue'
 import { useProjectStore } from '@/stores/project'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { skipStory, retryStory } from '@/api/client'
+import type { StorySummary } from '@/api/client'
 
 const route = useRoute()
 const router = useRouter()
@@ -14,28 +15,60 @@ const name = computed(() => route.params.name as string)
 const filterText = ref('')
 const filterStatus = ref<'all' | 'passed' | 'pending' | 'skipped'>('all')
 
-const columns = [
-  { title: 'ID', dataIndex: 'id', key: 'id', width: 120 },
-  { title: 'Title', dataIndex: 'title', key: 'title' },
-  { title: 'Phase', dataIndex: 'phase', key: 'phase', width: 80 },
-  { title: 'Attempts', dataIndex: 'attempts', key: 'attempts', width: 90 },
-  { title: 'Duration', key: 'duration', width: 100 },
-  { title: 'Status', key: 'status', width: 120 },
-  { title: 'Actions', key: 'actions', width: 160 },
-]
+interface KanbanColumn {
+  key: string
+  title: string
+  color: string
+  bgColor: string
+  borderColor: string
+  stories: StorySummary[]
+}
 
-const filteredStories = computed(() => {
+const allStories = computed(() => {
   let list = store.currentState?.stories ?? []
   if (filterText.value) {
     const q = filterText.value.toLowerCase()
-    list = list.filter((s: any) =>
+    list = list.filter((s: StorySummary) =>
       s.id.toLowerCase().includes(q) || s.title.toLowerCase().includes(q)
     )
   }
-  if (filterStatus.value === 'passed') list = list.filter((s: any) => s.passes && !s.skipped)
-  if (filterStatus.value === 'pending') list = list.filter((s: any) => !s.passes && !s.skipped)
-  if (filterStatus.value === 'skipped') list = list.filter((s: any) => s.skipped)
+  if (filterStatus.value === 'passed') list = list.filter((s: StorySummary) => s.passes && !s.skipped)
+  if (filterStatus.value === 'pending') list = list.filter((s: StorySummary) => !s.passes && !s.skipped)
+  if (filterStatus.value === 'skipped') list = list.filter((s: StorySummary) => s.skipped)
   return list
+})
+
+const columns = computed<KanbanColumn[]>(() => {
+  const pending = allStories.value.filter((s: StorySummary) => !s.passes && !s.skipped)
+  const passed = allStories.value.filter((s: StorySummary) => s.passes && !s.skipped)
+  const skipped = allStories.value.filter((s: StorySummary) => s.skipped)
+
+  return [
+    {
+      key: 'pending',
+      title: 'Pending',
+      color: '#fa8c16',
+      bgColor: '#fff7e6',
+      borderColor: '#ffd591',
+      stories: pending,
+    },
+    {
+      key: 'passed',
+      title: 'Passed',
+      color: '#52c41a',
+      bgColor: '#f6ffed',
+      borderColor: '#b7eb8f',
+      stories: passed,
+    },
+    {
+      key: 'skipped',
+      title: 'Skipped',
+      color: '#ff4d4f',
+      bgColor: '#fff1f0',
+      borderColor: '#ffa39e',
+      stories: skipped,
+    },
+  ]
 })
 
 onMounted(() => {
@@ -67,10 +100,18 @@ async function handleRetry(storyId: string) {
   }
 }
 
-function statusFor(story: any) {
+function statusFor(story: StorySummary) {
   if (story.skipped) return 'stopped_all_skipped'
   if (story.passes) return 'complete'
   return 'running'
+}
+
+function formatDuration(seconds: number) {
+  if (!seconds) return '-'
+  if (seconds < 60) return `${seconds}s`
+  const m = Math.floor(seconds / 60)
+  const s = seconds % 60
+  return s > 0 ? `${m}m ${s}s` : `${m}m`
 }
 </script>
 
@@ -84,79 +125,253 @@ function statusFor(story: any) {
       <Button @click="router.push({ name: 'project', params: { name } })">Back to Project</Button>
     </div>
 
-    <div style="height: calc(100vh - 140px);">
-      <Card
-        style="height: 100%; display: flex; flex-direction: column; border-radius: 12px;"
-        :body-style="{ flex: '1 1 0%', overflow: 'hidden', padding: '16px' }"
-      >
-        <Space style="margin-bottom: 16px;">
-          <Input
-            v-model:value="filterText"
-            placeholder="Search stories..."
-            style="width: 240px;"
-            allow-clear
-          />
-          <Tag
-            :color="filterStatus === 'all' ? 'blue' : undefined"
-            style="cursor: pointer;"
-            @click="filterStatus = 'all'"
-          >All</Tag>
-          <Tag
-            :color="filterStatus === 'passed' ? 'green' : undefined"
-            style="cursor: pointer;"
-            @click="filterStatus = 'passed'"
-          >Passed</Tag>
-          <Tag
-            :color="filterStatus === 'pending' ? 'orange' : undefined"
-            style="cursor: pointer;"
-            @click="filterStatus = 'pending'"
-          >Pending</Tag>
-          <Tag
-            :color="filterStatus === 'skipped' ? 'red' : undefined"
-            style="cursor: pointer;"
-            @click="filterStatus = 'skipped'"
-          >Skipped</Tag>
-        </Space>
+    <Space style="margin-bottom: 16px;">
+      <Input
+        v-model:value="filterText"
+        placeholder="Search stories..."
+        style="width: 240px;"
+        allow-clear
+      />
+      <Tag
+        :color="filterStatus === 'all' ? 'blue' : undefined"
+        style="cursor: pointer;"
+        @click="filterStatus = 'all'"
+      >All</Tag>
+      <Tag
+        :color="filterStatus === 'passed' ? 'green' : undefined"
+        style="cursor: pointer;"
+        @click="filterStatus = 'passed'"
+      >Passed</Tag>
+      <Tag
+        :color="filterStatus === 'pending' ? 'orange' : undefined"
+        style="cursor: pointer;"
+        @click="filterStatus = 'pending'"
+      >Pending</Tag>
+      <Tag
+        :color="filterStatus === 'skipped' ? 'red' : undefined"
+        style="cursor: pointer;"
+        @click="filterStatus = 'skipped'"
+      >Skipped</Tag>
+    </Space>
 
-        <Table
-          :columns="columns"
-          :data-source="filteredStories"
-          :pagination="{ pageSize: 50 }"
-          size="small"
-          row-key="id"
-          :scroll="{ y: 'calc(100vh - 270px)' }"
-          :customRow="(record: any) => ({ onClick: () => router.push({ name: 'story', params: { name, id: record.id } }) })"
-        >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'duration'">
-            {{ record.duration_seconds ? `${record.duration_seconds}s` : '-' }}
-          </template>
-          <template v-if="column.key === 'status'">
-            <StatusBadge :status="statusFor(record)" />
-          </template>
-          <template v-if="column.key === 'actions'">
-            <div @click.stop>
-              <Space>
+    <div class="kanban-board">
+      <div
+        v-for="col in columns"
+        :key="col.key"
+        class="kanban-column"
+        :style="{ backgroundColor: col.bgColor, borderColor: col.borderColor }"
+      >
+        <div class="kanban-column-header" :style="{ borderBottomColor: col.borderColor }">
+          <div class="kanban-column-title">
+            <span
+              class="kanban-column-dot"
+              :style="{ backgroundColor: col.color }"
+            />
+            {{ col.title }}
+            <Badge
+              :count="col.stories.length"
+              :style="{ backgroundColor: col.color }"
+            />
+          </div>
+        </div>
+
+        <div class="kanban-column-body">
+          <div
+            v-for="story in col.stories"
+            :key="story.id"
+            class="kanban-card"
+            @click="router.push({ name: 'story', params: { name, id: story.id } })"
+          >
+            <div class="kanban-card-header">
+              <span class="kanban-card-id">{{ story.id }}</span>
+              <StatusBadge :status="statusFor(story)" />
+            </div>
+
+            <div class="kanban-card-title">{{ story.title }}</div>
+
+            <div class="kanban-card-meta">
+              <span class="kanban-meta-item">
+                <span class="kanban-meta-label">Phase</span>
+                <span class="kanban-meta-value">{{ story.phase }}</span>
+              </span>
+              <span class="kanban-meta-item">
+                <span class="kanban-meta-label">Attempts</span>
+                <span class="kanban-meta-value">{{ story.attempts }}</span>
+              </span>
+              <span class="kanban-meta-item">
+                <span class="kanban-meta-label">Duration</span>
+                <span class="kanban-meta-value">{{ formatDuration(story.duration_seconds) }}</span>
+              </span>
+            </div>
+
+            <div v-if="!story.passes && !story.skipped" class="kanban-card-actions" @click.stop>
+              <Space size="small">
                 <Popconfirm
                   title="Skip this story?"
                   ok-text="Skip"
-                  @confirm="handleSkip(record.id)"
+                  @confirm="handleSkip(story.id)"
                 >
                   <Button type="link" size="small" danger>Skip</Button>
                 </Popconfirm>
                 <Popconfirm
                   title="Retry this story?"
                   ok-text="Retry"
-                  @confirm="handleRetry(record.id)"
+                  @confirm="handleRetry(story.id)"
                 >
                   <Button type="link" size="small">Retry</Button>
                 </Popconfirm>
               </Space>
             </div>
-          </template>
-        </template>
-        </Table>
-      </Card>
+          </div>
+
+          <div v-if="col.stories.length === 0" class="kanban-empty">
+            No stories
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.kanban-board {
+  display: flex;
+  gap: 16px;
+  height: calc(100vh - 200px);
+  overflow-x: auto;
+  padding-bottom: 8px;
+}
+
+.kanban-column {
+  flex: 1;
+  min-width: 300px;
+  max-width: 400px;
+  border-radius: 12px;
+  border: 1px solid;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.kanban-column-header {
+  padding: 12px 16px;
+  border-bottom: 1px solid;
+  flex-shrink: 0;
+}
+
+.kanban-column-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 14px;
+  color: #262626;
+}
+
+.kanban-column-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.kanban-column-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kanban-card {
+  background: #fff;
+  border-radius: 8px;
+  padding: 12px;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  transition: box-shadow 0.2s, transform 0.2s;
+  border: 1px solid #f0f0f0;
+}
+
+.kanban-card:hover {
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+  transform: translateY(-1px);
+}
+
+.kanban-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.kanban-card-id {
+  font-family: monospace;
+  font-size: 12px;
+  color: #8c8c8c;
+  font-weight: 500;
+}
+
+.kanban-card-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: #262626;
+  line-height: 1.4;
+  margin-bottom: 10px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.kanban-card-meta {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.kanban-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kanban-meta-label {
+  font-size: 11px;
+  color: #bfbfbf;
+}
+
+.kanban-meta-value {
+  font-size: 12px;
+  color: #595959;
+  font-weight: 500;
+}
+
+.kanban-card-actions {
+  padding-top: 8px;
+  border-top: 1px solid #f0f0f0;
+  margin-top: 4px;
+}
+
+.kanban-empty {
+  text-align: center;
+  padding: 32px 16px;
+  color: #bfbfbf;
+  font-size: 13px;
+}
+
+@media (max-width: 1024px) {
+  .kanban-board {
+    flex-direction: column;
+    height: auto;
+    overflow-x: visible;
+  }
+
+  .kanban-column {
+    max-width: none;
+    min-width: auto;
+    max-height: 600px;
+  }
+}
+</style>

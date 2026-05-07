@@ -8,6 +8,7 @@ export const useProjectStore = defineStore('project', () => {
   const currentName = ref('')
   const loading = ref(false)
   const sseClose = ref<(() => void) | null>(null)
+  let _refreshTimer: ReturnType<typeof setTimeout> | null = null
 
   const completedCount = computed(() =>
     currentState.value?.stories.filter((s: any) => s.passes && !s.skipped).length ?? 0
@@ -33,11 +34,22 @@ export const useProjectStore = defineStore('project', () => {
     }
   }
 
+  function _debouncedRefresh(name: string) {
+    if (_refreshTimer) {
+      clearTimeout(_refreshTimer)
+    }
+    _refreshTimer = setTimeout(() => {
+      _refreshTimer = null
+      loadProject(name).catch(() => { /* ignore background refresh errors */ })
+    }, 3000)
+  }
+
   function startRealtime(name: string) {
     stopRealtime()
     sseClose.value = connectEvents(name, (msg: any) => {
-      if (msg.type === 'state' && msg.data) {
-        currentState.value = msg.data
+      if (msg.type === 'state_changed') {
+        // Lightweight event: debounce full state refresh
+        _debouncedRefresh(name)
       }
     })
   }
@@ -46,6 +58,10 @@ export const useProjectStore = defineStore('project', () => {
     if (sseClose.value) {
       sseClose.value()
       sseClose.value = null
+    }
+    if (_refreshTimer) {
+      clearTimeout(_refreshTimer)
+      _refreshTimer = null
     }
   }
 

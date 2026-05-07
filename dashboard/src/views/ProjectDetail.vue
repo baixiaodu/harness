@@ -2,15 +2,16 @@
 import { onMounted, onUnmounted, computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  Card, Row, Col, Button, Spin, Progress, Tag, Radio, message,
+  Card, Row, Col, Button, Spin, Progress, Tag, Radio, message, Popconfirm,
 } from 'ant-design-vue'
 import {
   CheckCircleOutlined, ClockCircleOutlined, PauseCircleOutlined,
   FileTextOutlined, LineChartOutlined, ThunderboltOutlined,
   SettingOutlined, UserOutlined, TeamOutlined,
+  PlayCircleOutlined, StopOutlined,
 } from '@ant-design/icons-vue'
 import { useProjectStore } from '@/stores/project'
-import { getRunMode, setRunMode } from '@/api/client'
+import { getRunMode, setRunMode, startProject, stopProject, pauseProject, resumeProject, getPendingApproval, approveRequest, rejectRequest, type ApprovalRequest } from '@/api/client'
 import StatusBadge from '@/components/StatusBadge.vue'
 
 const route = useRoute()
@@ -20,6 +21,21 @@ const name = computed(() => route.params.name as string)
 
 const runMode = ref('single')
 const runModeLoading = ref(false)
+
+const controlLoading = ref<'start' | 'stop' | 'pause' | 'resume' | null>(null)
+const approvalState = ref<ApprovalRequest>({ pending: false })
+let approvalInterval: ReturnType<typeof setInterval> | null = null
+
+const controlState = computed(() => {
+  const status = store.currentState?.status
+  const paused = store.currentState?.paused
+  const approvalPending = approvalState.value?.pending
+
+  if (approvalPending) return 'approval_pending'
+  if (paused) return 'paused'
+  if (status === 'running' || status === 'recovering') return 'running'
+  return 'idle'
+})
 
 const progressPercent = computed(() => {
   const total = store.currentState?.stories.length ?? 0
@@ -59,14 +75,103 @@ async function handleRunModeChange(mode: string) {
   }
 }
 
+async function handleStart() {
+  controlLoading.value = 'start'
+  try {
+    const res = await startProject(name.value)
+    message.success(`Ralph started (PID: ${res.pid})`)
+    store.loadProject(name.value)
+  } catch (err: any) {
+    const msg = err?.response?.data?.detail || 'Failed to start Ralph'
+    message.error(msg)
+  } finally {
+    controlLoading.value = null
+  }
+}
+
+async function handleStop() {
+  controlLoading.value = 'stop'
+  try {
+    await stopProject(name.value)
+    message.success('Ralph stopped')
+    store.loadProject(name.value)
+  } catch {
+    message.error('Failed to stop Ralph')
+  } finally {
+    controlLoading.value = null
+  }
+}
+
+async function handlePause() {
+  controlLoading.value = 'pause'
+  try {
+    await pauseProject(name.value)
+    message.success('Ralph paused')
+    store.loadProject(name.value)
+  } catch {
+    message.error('Failed to pause Ralph')
+  } finally {
+    controlLoading.value = null
+  }
+}
+
+async function handleResume() {
+  controlLoading.value = 'resume'
+  try {
+    const res = await resumeProject(name.value)
+    if (res.status === 'idle') {
+      message.warning(res.message || 'Ralph is no longer running')
+    } else {
+      message.success('Ralph resumed')
+    }
+    store.loadProject(name.value)
+  } catch {
+    message.error('Failed to resume Ralph')
+  } finally {
+    controlLoading.value = null
+  }
+}
+
+async function pollApproval() {
+  if (controlState.value === 'running' || controlState.value === 'approval_pending') {
+    try {
+      approvalState.value = await getPendingApproval(name.value)
+    } catch { /* ignore */ }
+  }
+}
+
+async function handleApprove() {
+  try {
+    await approveRequest(name.value, approvalState.value.type || '')
+    message.success('Approved')
+    approvalState.value = { pending: false }
+    store.loadProject(name.value)
+  } catch {
+    message.error('Failed to approve')
+  }
+}
+
+async function handleReject() {
+  try {
+    await rejectRequest(name.value, approvalState.value.type || '')
+    message.warning('Rejected')
+    approvalState.value = { pending: false }
+    store.loadProject(name.value)
+  } catch {
+    message.error('Failed to reject')
+  }
+}
+
 onMounted(() => {
   store.loadProject(name.value)
   store.startRealtime(name.value)
   loadRunMode()
+  approvalInterval = setInterval(pollApproval, 5000)
 })
 
 onUnmounted(() => {
   store.stopRealtime()
+  if (approvalInterval) clearInterval(approvalInterval)
 })
 </script>
 
@@ -88,7 +193,72 @@ onUnmounted(() => {
             </span>
           </div>
         </div>
-        <div style="display: flex; gap: 10px;">
+        <div style="display: flex; gap: 10px; align-items: center;">
+          <!-- Control Buttons -->
+          <template v-if="controlState === 'idle'">
+            <Button
+              type="primary"
+              :loading="controlLoading === 'start'"
+              @click="handleStart"
+            >
+              <PlayCircleOutlined />
+              Start
+            </Button>
+          </template>
+
+          <template v-if="controlState === 'running'">
+            <Button
+              :loading="controlLoading === 'pause'"
+              @click="handlePause"
+            >
+              <PauseCircleOutlined />
+              Pause
+            </Button>
+            <Popconfirm
+              title="Stop Ralph?"
+              description="This will terminate the current session. Are you sure?"
+              ok-text="Stop"
+              ok-type="danger"
+              @confirm="handleStop"
+            >
+              <Button
+                danger
+                :loading="controlLoading === 'stop'"
+              >
+                <StopOutlined />
+                Stop
+              </Button>
+            </Popconfirm>
+          </template>
+
+          <template v-if="controlState === 'paused'">
+            <Button
+              type="primary"
+              :loading="controlLoading === 'resume'"
+              @click="handleResume"
+            >
+              <PlayCircleOutlined />
+              Resume
+            </Button>
+            <Popconfirm
+              title="Stop Ralph?"
+              description="This will terminate the current session. Are you sure?"
+              ok-text="Stop"
+              ok-type="danger"
+              @confirm="handleStop"
+            >
+              <Button
+                danger
+                :loading="controlLoading === 'stop'"
+              >
+                <StopOutlined />
+                Stop
+              </Button>
+            </Popconfirm>
+          </template>
+
+          <div style="width: 1px; height: 24px; background: #e8e8e8; margin: 0 4px;" />
+
           <Button type="primary" @click="router.push({ name: 'stories', params: { name } })">
             <ThunderboltOutlined />
             Stories
@@ -99,6 +269,28 @@ onUnmounted(() => {
           </Button>
         </div>
       </div>
+
+      <!-- Approval Banner -->
+      <Card v-if="controlState === 'approval_pending'" style="margin-bottom: 20px; border-radius: 12px; border: 2px solid #faad14;">
+        <div style="display: flex; align-items: center; gap: 16px;">
+          <div style="flex: 1;">
+            <div style="font-size: 16px; font-weight: 600; color: #d46b08;">
+              Approval Required
+            </div>
+            <div v-if="approvalState.type === 'story_approval'" style="margin-top: 8px;">
+              Story: <Tag color="blue">{{ approvalState.story_id }}</Tag> {{ approvalState.title }}
+            </div>
+            <div v-else-if="approvalState.type === 'commit_approval'" style="margin-top: 8px;">
+              Commit for: <Tag color="blue">{{ approvalState.story_id }}</Tag> {{ approvalState.title }}
+              <pre style="margin-top: 8px; font-size: 12px; max-height: 200px; overflow: auto; background: #f5f5f5; padding: 8px; border-radius: 4px;">{{ approvalState.diff_stat }}</pre>
+            </div>
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <Button type="primary" @click="handleApprove">Approve</Button>
+            <Button danger @click="handleReject">Reject</Button>
+          </div>
+        </div>
+      </Card>
 
       <!-- Overall Progress -->
       <Card style="margin-bottom: 20px; border-radius: 12px;">

@@ -11,16 +11,22 @@ and diagnostic logs from the project's .ralph/ directory.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
+import shlex
+import signal
+import subprocess
 import sys
+import time
 import webbrowser
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from harness.colors import error, info, ok, warn
-from harness.discovery import find_workspace
+from harness.discovery import find_templates_dir, find_workspace
 
 
 def _get_project_dir(workspace: Path, project_name: str) -> Path | None:
@@ -76,6 +82,8 @@ class ProjectState:
     diagnostics: list[dict[str, str]] = field(default_factory=list)
     logs: list[dict[str, str]] = field(default_factory=list)
     run_mode: str = "single"
+    paused: bool = False
+    approval_pending: dict[str, Any] = field(default_factory=dict)
 
 
 def _read_json(path: Path, default: Any = None) -> Any:
@@ -94,6 +102,93 @@ def _read_text(path: Path, default: str = "") -> str:
         return path.read_text(encoding="utf-8")
     except OSError:
         return default
+
+
+def _locked_write_json(path: Path, updater: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+    """Read JSON, apply updater under flock, and write back atomically.
+
+    Compatible with bash flock used by ralph.sh / overseer.
+    """
+    lock_file = path.with_suffix(path.suffix + ".lock")
+    data: dict[str, Any] = {}
+    fd = os.open(str(lock_file), os.O_CREAT | os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                data = {}
+        updater(data)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        tmp.rename(path)
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+    return data
+
+
+def _check_resume_backoff(runtime_dir: Path) -> dict[str, Any]:
+    """Check if resume backoff is active. Returns {"blocked": bool, "reason": str, "retry_after": int}."""
+    recovery_file = runtime_dir / "diagnostics" / "recovery-config.json"
+    if not recovery_file.exists():
+        return {"blocked": False, "reason": "", "retry_after": 0}
+
+    try:
+        data = json.loads(recovery_file.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {"blocked": False, "reason": "", "retry_after": 0}
+
+    backoff = data.get("resumeBackoff", {})
+    consecutive = backoff.get("consecutiveResumes", 0)
+    max_resumes = backoff.get("maxConsecutiveResumes", 5)
+    next_allowed = backoff.get("nextAllowedAt", "")
+
+    if consecutive >= max_resumes:
+        return {
+            "blocked": True,
+            "reason": f"{consecutive} consecutive resumes exceeded max {max_resumes} — manual intervention required",
+            "retry_after": -1,
+        }
+
+    if next_allowed:
+        try:
+            # Parse ISO 8601 with +08:00 offset
+            from datetime import timezone, timedelta
+
+            # Python 3.11+ supports fromisoformat with timezone
+            na = datetime.fromisoformat(next_allowed)
+            now = datetime.now(na.tzinfo or timezone(timedelta(hours=8)))
+            if now < na:
+                wait = int((na - now).total_seconds())
+                return {
+                    "blocked": True,
+                    "reason": f"Resume backoff active: {wait}s remaining ({consecutive}/{max_resumes} consecutive resumes)",
+                    "retry_after": wait,
+                }
+        except (ValueError, TypeError):
+            pass
+
+    return {"blocked": False, "reason": "", "retry_after": 0}
+
+
+def _write_audit_log(runtime_dir: Path, action: str, detail: dict[str, Any]) -> None:
+    """Write a structured audit event to logs/harness-audit.jsonl."""
+    log_dir = runtime_dir / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = log_dir / "harness-audit.jsonl"
+    event = {
+        "ts": datetime.now().isoformat(),
+        "source": "dashboard",
+        "action": action,
+        "detail": detail,
+    }
+    try:
+        with log_file.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(event, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
 
 
 def _list_files(dir_path: Path, pattern: str = "*") -> list[dict[str, str]]:
@@ -240,6 +335,19 @@ def _aggregate_state(runtime_dir: Path, project_name: str) -> ProjectState:
     logs = _list_files(logs_dir, "*.log")
     logs += _list_files(logs_dir, "*.jsonl")
 
+    # Pause state
+    paused = (runtime_dir / "state" / ".pause").exists()
+
+    # Approval state
+    approval_pending: dict[str, Any] = {}
+    for marker_name in [".story-approval", ".commit-approval"]:
+        marker = runtime_dir / "state" / marker_name
+        if marker.exists():
+            data = _read_json(marker, {})
+            if data.get("status") == "pending":
+                approval_pending = data
+                break
+
     return ProjectState(
         project=project_name,
         status=state.get("session", {}).get("status", "unknown"),
@@ -254,6 +362,8 @@ def _aggregate_state(runtime_dir: Path, project_name: str) -> ProjectState:
         diagnostics=diagnostics,
         logs=logs,
         run_mode=state.get("session", {}).get("runMode", "single"),
+        paused=paused,
+        approval_pending=approval_pending,
     )
 
 
@@ -398,39 +508,40 @@ def create_app(workspace: Path) -> Any:
         runtime = _get_ralph_runtime(proj_dir)
 
         state_file = runtime / "state" / "session-state.json"
-        state = _read_json(state_file, {})
-        if not state:
+        if not state_file.exists():
             raise HTTPException(status_code=404, detail="State file not found")
 
-        # Remove from pending/completed, add to skipped
-        pending = state.get("pendingStories", [])
-        if story_id in pending:
-            pending.remove(story_id)
-            state["pendingStories"] = pending
-
-        completed = state.get("completedStories", [])
-        state["completedStories"] = [c for c in completed if c.get("id") != story_id]
-
-        skipped = state.get("skippedStories", [])
-        if story_id not in skipped:
-            skipped.append(story_id)
-            state["skippedStories"] = skipped
-
-        state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
-
-        # Update PRD if present
+        # Delegate to Python lib so both session-state and PRD are updated
+        # atomically with the same flock used by ralph.sh.
+        templates_dir = find_templates_dir(workspace)
         prd_file = runtime / "state" / "prd.json"
         if not prd_file.exists():
             prd_file = runtime / "prd.json"
-        if prd_file.exists():
-            prd = _read_json(prd_file, {})
-            for us in prd.get("userStories", []):
-                if us.get("id") == story_id:
-                    us["skipped"] = True
-                    us["passes"] = False
-                    break
-            prd_file.write_text(json.dumps(prd, indent=2), encoding="utf-8")
+        try:
+            subprocess.run(
+                [
+                    "python3", str(templates_dir / "lib" / "cli.py"),
+                    "signal_skip_story", str(state_file),
+                    "--input", json.dumps({
+                        "story_id": story_id,
+                        "reason": "dashboard",
+                        "prd_path": str(prd_file) if prd_file.exists() else "",
+                    }),
+                ],
+                check=True,
+                capture_output=True,
+                timeout=15,
+            )
+        except subprocess.CalledProcessError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to skip story: {exc.stderr.decode() if exc.stderr else exc}",
+            )
 
+        _write_audit_log(
+            runtime, "skip_story",
+            {"project": name, "story_id": story_id},
+        )
         return {"status": "skipped", "story_id": story_id}
 
     @app.post("/api/projects/{name}/stories/{story_id}/retry")
@@ -441,39 +552,41 @@ def create_app(workspace: Path) -> Any:
         runtime = _get_ralph_runtime(proj_dir)
 
         state_file = runtime / "state" / "session-state.json"
-        state = _read_json(state_file, {})
-        if not state:
+        if not state_file.exists():
             raise HTTPException(status_code=404, detail="State file not found")
 
-        # Remove from completed/skipped, add to pending
-        completed = state.get("completedStories", [])
-        state["completedStories"] = [c for c in completed if c.get("id") != story_id]
+        def _updater(st: dict[str, Any]) -> None:
+            completed = st.get("completedStories", [])
+            st["completedStories"] = [c for c in completed if c.get("id") != story_id]
+            skipped = st.get("skippedStories", [])
+            if story_id in skipped:
+                skipped.remove(story_id)
+                st["skippedStories"] = skipped
+            pending = st.get("pendingStories", [])
+            if story_id not in pending:
+                pending.append(story_id)
+                st["pendingStories"] = pending
 
-        skipped = state.get("skippedStories", [])
-        if story_id in skipped:
-            skipped.remove(story_id)
-            state["skippedStories"] = skipped
+        _locked_write_json(state_file, _updater)
 
-        pending = state.get("pendingStories", [])
-        if story_id not in pending:
-            pending.append(story_id)
-            state["pendingStories"] = pending
-
-        state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
-
-        # Update PRD if present
+        # Update PRD if present (locked separately)
         prd_file = runtime / "state" / "prd.json"
         if not prd_file.exists():
             prd_file = runtime / "prd.json"
         if prd_file.exists():
-            prd = _read_json(prd_file, {})
-            for us in prd.get("userStories", []):
-                if us.get("id") == story_id:
-                    us["skipped"] = False
-                    us["passes"] = False
-                    break
-            prd_file.write_text(json.dumps(prd, indent=2), encoding="utf-8")
+            def _prd_updater(prd: dict[str, Any]) -> None:
+                for us in prd.get("userStories", []):
+                    if us.get("id") == story_id:
+                        us["skipped"] = False
+                        us["passes"] = False
+                        break
 
+            _locked_write_json(prd_file, _prd_updater)
+
+        _write_audit_log(
+            runtime, "retry_story",
+            {"project": name, "story_id": story_id},
+        )
         return {"status": "retried", "story_id": story_id}
 
     @app.get("/api/projects/{name}/sandbox")
@@ -608,15 +721,410 @@ def create_app(workspace: Path) -> Any:
             raise HTTPException(status_code=404, detail="Project not found")
         runtime = _get_ralph_runtime(proj_dir)
         state_file = runtime / "state" / "session-state.json"
-        state = _read_json(state_file, {})
-        if "session" not in state:
-            state["session"] = {}
         mode = payload.get("run_mode", "single")
         if mode not in ("single", "multi"):
             raise HTTPException(status_code=400, detail="run_mode must be 'single' or 'multi'")
-        state["session"]["runMode"] = mode
-        state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+        def _updater(st: dict[str, Any]) -> None:
+            if "session" not in st:
+                st["session"] = {}
+            st["session"]["runMode"] = mode
+
+        _locked_write_json(state_file, _updater)
         return {"run_mode": mode}
+
+    # --- Ralph execution control endpoints ---
+
+    def _get_ralph_pid(runtime_dir: Path) -> int | None:
+        """Read and validate the Ralph PID file."""
+        pid_file = runtime_dir / "state" / ".ralph-shell.pid"
+        if not pid_file.exists():
+            return None
+        try:
+            pid = int(pid_file.read_text(encoding="utf-8").strip())
+            os.kill(pid, 0)
+            return pid
+        except (ValueError, OSError, ProcessLookupError):
+            # Stale PID file
+            try:
+                pid_file.unlink()
+            except OSError:
+                pass
+            return None
+
+    @app.post("/api/projects/{name}/start")
+    def start_project(name: str, payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
+        """Start Ralph execution for a project in a detached tmux session."""
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+        runtime_dir = _get_ralph_runtime(proj_dir)
+
+        # Check if already running
+        existing_pid = _get_ralph_pid(runtime_dir)
+        if existing_pid is not None:
+            raise HTTPException(status_code=409, detail="Ralph is already running")
+
+        # Validate current state — disallow start from unrecoverable / running
+        state_file = runtime_dir / "state" / "session-state.json"
+        current_state = _read_json(state_file, {})
+        current_status = current_state.get("session", {}).get("status", "")
+        if current_status == "unrecoverable":
+            raise HTTPException(
+                status_code=423,
+                detail="Session is unrecoverable. Manual intervention required before restart.",
+            )
+        if current_status in ("running", "recovering"):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Session is already {current_status}. Use Stop first.",
+            )
+
+        # Check resume backoff (prevents bypassing ralph-resume.sh protection)
+        backoff = _check_resume_backoff(runtime_dir)
+        if backoff["blocked"]:
+            if backoff["retry_after"] < 0:
+                raise HTTPException(status_code=423, detail=backoff["reason"])
+            raise HTTPException(
+                status_code=429,
+                detail=backoff["reason"],
+                headers={"Retry-After": str(backoff["retry_after"])},
+            )
+
+        # Check for tmux session name collision
+        try:
+            tmux_check = subprocess.run(
+                ["tmux", "has-session", "-t", f"ralph-{name}"],
+                capture_output=True, timeout=5,
+            )
+            if tmux_check.returncode == 0:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"A tmux session 'ralph-{name}' already exists. "
+                           f"Stop that session first.",
+                )
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            pass
+
+        # Verify PRD exists
+        prd_file = runtime_dir / "state" / "prd.json"
+        if not prd_file.exists():
+            prd_file = runtime_dir / "prd.json"
+        if not prd_file.exists():
+            raise HTTPException(status_code=400, detail="No PRD found. Run harness init first.")
+
+        # Find templates dir (workspace .ralph/)
+        templates_dir = find_templates_dir(workspace)
+        if not templates_dir:
+            raise HTTPException(status_code=500, detail="Ralph templates not found")
+
+        ralph_sh = templates_dir / "ralph.sh"
+        if not ralph_sh.exists():
+            raise HTTPException(status_code=500, detail="ralph.sh not found in templates")
+
+        tool = payload.get("tool", "claude")
+        max_iter = payload.get("max_iterations", 10)
+
+        # Build environment for the wrapper script
+        env = os.environ.copy()
+        env["RALPH_TEMPLATES_DIR"] = str(templates_dir)
+        env["RALPH_RUNTIME_DIR"] = str(runtime_dir)
+        env["PROJECT_DIR"] = str(proj_dir)
+        env["WORKSPACE_ROOT"] = str(workspace)
+        env["TOOL"] = tool
+
+        # Create a wrapper script so tmux can launch with full env
+        log_dir = runtime_dir / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        wrapper = log_dir / ".dashboard-start-wrapper.sh"
+        env_lines = "\n".join(
+            f'export {k}={shlex.quote(v)}'
+            for k, v in env.items()
+            if k.startswith(("RALPH_", "PROJECT_", "WORKSPACE_", "TOOL"))
+        )
+        wrapper.write_text(
+            f"#!/bin/bash\n{env_lines}\ncd {shlex.quote(str(proj_dir))}\n"
+            f"exec bash {shlex.quote(str(ralph_sh))} --tool {shlex.quote(tool)} {shlex.quote(str(max_iter))}\n",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+
+        session_name = f"ralph-{name}"
+        try:
+            subprocess.run(
+                [
+                    "tmux", "new-session", "-d", "-s", session_name,
+                    "-c", str(proj_dir),
+                    f"bash {shlex.quote(str(wrapper))}",
+                ],
+                check=True,
+                capture_output=True,
+                timeout=10,
+            )
+        except subprocess.CalledProcessError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to create tmux session: {exc.stderr.decode() if exc.stderr else exc}",
+            )
+        except FileNotFoundError:
+            raise HTTPException(status_code=500, detail="tmux not found. Install tmux first.")
+
+        # Give tmux a moment to spawn the shell, then capture pane PID
+        time.sleep(0.5)
+        pane_pid: int | None = None
+        try:
+            result = subprocess.run(
+                ["tmux", "list-panes", "-t", session_name, "-F", "#{pane_pid}"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if result.returncode == 0:
+                pane_pid = int(result.stdout.strip().splitlines()[0])
+                pid_file = runtime_dir / "state" / ".ralph-shell.pid"
+                pid_file.parent.mkdir(parents=True, exist_ok=True)
+                pid_file.write_text(str(pane_pid), encoding="utf-8")
+        except (ValueError, OSError, subprocess.TimeoutExpired):
+            pane_pid = None
+
+        # Update session state to running (locked)
+        state_file = runtime_dir / "state" / "session-state.json"
+
+        def _updater(st: dict[str, Any]) -> None:
+            if "session" not in st:
+                st["session"] = {}
+            st["session"]["status"] = "running"
+            st["session"]["startedAt"] = datetime.now().isoformat()
+
+        _locked_write_json(state_file, _updater)
+
+        _write_audit_log(
+            runtime_dir, "start",
+            {"project": name, "tool": tool, "max_iterations": max_iter, "tmux_session": session_name, "pid": pane_pid},
+        )
+
+        return {"status": "running", "pid": pane_pid}
+
+    @app.post("/api/projects/{name}/stop")
+    def stop_project(name: str) -> dict[str, str]:
+        """Stop Ralph execution gracefully (SIGTERM, then SIGKILL)."""
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+        runtime_dir = _get_ralph_runtime(proj_dir)
+        templates_dir = find_templates_dir(workspace)
+        pid = _get_ralph_pid(runtime_dir)
+
+        # --- Plugin teardown before killing the process ---
+        if templates_dir and pid is not None:
+            _plugin_log = runtime_dir / "logs" / "plugin-errors.log"
+            _plugin_log.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                subprocess.run(
+                    [
+                        "python3", str(templates_dir / "lib" / "cli.py"),
+                        "sandbox_teardown", "",
+                        "--input", json.dumps({
+                            "project_dir": str(proj_dir),
+                            "runtime_dir": str(runtime_dir),
+                        }),
+                    ],
+                    capture_output=True,
+                    timeout=15,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            try:
+                subprocess.run(
+                    [
+                        "python3", str(templates_dir / "lib" / "cli.py"),
+                        "plugins_event", "",
+                        "--input", json.dumps({
+                            "event": "session_end",
+                            "ctx": {
+                                "project_dir": str(proj_dir),
+                                "runtime_dir": str(runtime_dir),
+                                "story_id": "",
+                                "story_title": "",
+                                "iteration": 0,
+                            },
+                        }),
+                    ],
+                    capture_output=True,
+                    timeout=15,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+        stopped = False
+        if pid is not None:
+            try:
+                os.kill(pid, signal.SIGTERM)
+                for _ in range(50):
+                    time.sleep(0.1)
+                    try:
+                        os.kill(pid, 0)
+                    except OSError:
+                        stopped = True
+                        break
+                if not stopped:
+                    os.kill(pid, signal.SIGKILL)
+                    stopped = True
+            except (OSError, ProcessLookupError):
+                pass
+
+        try:
+            subprocess.run(
+                ["tmux", "kill-session", "-t", f"ralph-{name}"],
+                capture_output=True,
+                timeout=5,
+            )
+            stopped = True
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            pass
+
+        state_file = runtime_dir / "state" / "session-state.json"
+
+        def _updater(st: dict[str, Any]) -> None:
+            if "session" not in st:
+                st["session"] = {}
+            st["session"]["status"] = "stopped"
+            st["session"]["stoppedAt"] = datetime.now().isoformat()
+
+        _locked_write_json(state_file, _updater)
+
+        _write_audit_log(
+            runtime_dir, "stop",
+            {"project": name, "pid": pid, "stopped": stopped},
+        )
+
+        return {"status": "stopped"}
+
+    @app.post("/api/projects/{name}/pause")
+    def pause_project(name: str) -> dict[str, str]:
+        """Pause Ralph execution by writing a .pause marker file."""
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+        runtime_dir = _get_ralph_runtime(proj_dir)
+
+        # Verify Ralph is actually running
+        pid = _get_ralph_pid(runtime_dir)
+        if pid is None:
+            raise HTTPException(status_code=400, detail="Ralph is not running")
+
+        pause_file = runtime_dir / "state" / ".pause"
+        pause_file.parent.mkdir(parents=True, exist_ok=True)
+        pause_file.write_text(
+            json.dumps({"reason": "user", "pausedAt": datetime.now().isoformat()}, indent=2),
+            encoding="utf-8",
+        )
+
+        _write_audit_log(
+            runtime_dir, "pause",
+            {"project": name, "pid": pid},
+        )
+
+        return {"status": "paused"}
+
+    @app.post("/api/projects/{name}/resume")
+    def resume_project(name: str) -> dict[str, Any]:
+        """Resume Ralph execution by removing the .pause marker."""
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+        runtime_dir = _get_ralph_runtime(proj_dir)
+        pause_file = runtime_dir / "state" / ".pause"
+
+        was_paused = pause_file.exists()
+        if was_paused:
+            pause_file.unlink()
+
+        pid = _get_ralph_pid(runtime_dir)
+
+        _write_audit_log(
+            runtime_dir, "resume",
+            {"project": name, "pid": pid, "was_paused": was_paused},
+        )
+
+        if pid is None:
+            return {
+                "status": "idle",
+                "message": "Ralph process is no longer running. Use Start to relaunch.",
+            }
+
+        return {"status": "running", "pid": pid}
+
+    @app.get("/api/projects/{name}/pending-approval")
+    def get_pending_approval(name: str) -> dict[str, Any]:
+        """Return the current pending approval request, if any."""
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+        runtime = _get_ralph_runtime(proj_dir)
+
+        for marker_name in [".story-approval", ".commit-approval"]:
+            marker = runtime / "state" / marker_name
+            if marker.exists():
+                data = _read_json(marker, {})
+                if data.get("status") == "pending":
+                    return data
+        return {"pending": False}
+
+    @app.post("/api/projects/{name}/approve")
+    def approve_request(name: str, payload: dict[str, str] = Body(...)) -> dict[str, str]:
+        """Approve a pending request."""
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+        runtime = _get_ralph_runtime(proj_dir)
+
+        for marker_name in [".story-approval", ".commit-approval"]:
+            marker = runtime / "state" / marker_name
+            if marker.exists():
+                data = _read_json(marker, {})
+                if data.get("status") == "pending":
+                    data["status"] = "approved"
+                    data["approved_at"] = datetime.now().isoformat()
+                    marker.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                    _write_audit_log(
+                        runtime, "approval_approved",
+                        {"project": name, "type": data.get("type", "")},
+                    )
+                    return {"status": "approved"}
+
+        raise HTTPException(status_code=404, detail="No pending approval found")
+
+    @app.post("/api/projects/{name}/reject")
+    def reject_request(name: str, payload: dict[str, str] = Body(...)) -> dict[str, str]:
+        """Reject a pending request."""
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+        runtime = _get_ralph_runtime(proj_dir)
+
+        reason = payload.get("reason", "")
+
+        for marker_name in [".story-approval", ".commit-approval"]:
+            marker = runtime / "state" / marker_name
+            if marker.exists():
+                data = _read_json(marker, {})
+                if data.get("status") == "pending":
+                    data["status"] = "rejected"
+                    data["rejected_at"] = datetime.now().isoformat()
+                    data["reason"] = reason or "Human rejected"
+                    marker.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                    _write_audit_log(
+                        runtime, "approval_rejected",
+                        {"project": name, "type": data.get("type", ""), "reason": reason},
+                    )
+                    return {"status": "rejected"}
+
+        raise HTTPException(status_code=404, detail="No pending approval found")
 
     @app.get("/api/projects/{name}/events")
     def events(name: str) -> StreamingResponse:
@@ -631,9 +1139,12 @@ def create_app(workspace: Path) -> Any:
         latest = logs[-1] if logs else None
 
         def event_generator() -> Iterator[str]:
+            import hashlib
+            import time
+
             last_size = latest.stat().st_size if latest else 0
+            last_state_hash: str | None = None
             while True:
-                import time
                 time.sleep(2)
                 if not latest or not latest.exists():
                     continue
@@ -642,15 +1153,30 @@ def create_app(workspace: Path) -> Any:
                     new_text = latest.read_text(encoding="utf-8")[last_size:]
                     last_size = current_size
                     yield f"data: {json.dumps({'type': 'log', 'content': new_text})}\n\n"
-                # Also check state file changes
+                # Check state file changes (content hash, not mtime)
                 state_file = runtime / "state" / "session-state.json"
                 if state_file.exists():
-                    mtime = state_file.stat().st_mtime
-                    cache_key = f"{name}_mtime"
-                    if _state_cache.get(cache_key) != mtime:
-                        _state_cache[cache_key] = mtime
-                        state = _aggregate_state(runtime, name)
-                        yield f"data: {json.dumps({'type': 'state', 'data': asdict(state)})}\n\n"
+                    try:
+                        content = state_file.read_text(encoding="utf-8")
+                        state_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+                    except OSError:
+                        state_hash = None
+                    if state_hash and state_hash != last_state_hash:
+                        last_state_hash = state_hash
+                        state = _read_json(state_file, {})
+                        session = state.get("session", {})
+                        current_story = state.get("currentStory", {})
+                        # Send lightweight state_changed event instead of full state
+                        yield f"data: {json.dumps({'type': 'state_changed', 'status': session.get('status', 'unknown'), 'iteration': session.get('currentIteration', 0), 'current_story_id': current_story.get('id', ''), 'current_story_title': current_story.get('title', ''), 'timestamp': datetime.now().isoformat()})}\n\n"
+
+                # Check for pending approval markers
+                for marker_name in [".story-approval", ".commit-approval"]:
+                    marker = runtime / "state" / marker_name
+                    if marker.exists():
+                        approval = _read_json(marker, {})
+                        if approval.get("status") == "pending":
+                            yield f"data: {json.dumps({'type': 'approval_required', **approval})}\n\n"
+                            break
 
         return StreamingResponse(
             event_generator(),

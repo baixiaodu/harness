@@ -15,6 +15,7 @@ const statusMap: Record<string, { color: string; text: string }> = {
   crashed: { color: 'red', text: 'Crashed' },
   needs_review: { color: 'purple', text: 'Needs Review' },
   stopped: { color: 'default', text: 'Stopped' },
+  paused: { color: 'orange', text: 'Paused' },
   unknown: { color: 'default', text: 'Unknown' },
 }
 

@@ -41,6 +41,8 @@ export interface ProjectState {
   diagnostics: Array<Record<string, unknown>>
   logs: Array<Record<string, unknown>>
   run_mode: string
+  paused: boolean
+  approval_pending: Record<string, unknown>
 }
 
 export async function listProjects(): Promise<ProjectMeta[]> {
@@ -101,6 +103,55 @@ export async function getRunMode(name: string): Promise<string> {
 
 export async function setRunMode(name: string, mode: 'single' | 'multi'): Promise<void> {
   await api.post(`/projects/${name}/run-mode`, { run_mode: mode })
+}
+
+export async function startProject(
+  name: string,
+  options?: { tool?: string; max_iterations?: number },
+): Promise<{ status: string; pid?: number }> {
+  const res = await api.post(`/projects/${name}/start`, options || {})
+  return res.data
+}
+
+export async function stopProject(name: string): Promise<{ status: string }> {
+  const res = await api.post(`/projects/${name}/stop`)
+  return res.data
+}
+
+export async function pauseProject(name: string): Promise<{ status: string }> {
+  const res = await api.post(`/projects/${name}/pause`)
+  return res.data
+}
+
+export async function resumeProject(name: string): Promise<{ status: string; pid?: number; message?: string }> {
+  const res = await api.post(`/projects/${name}/resume`)
+  return res.data
+}
+
+export interface ApprovalRequest {
+  pending: boolean
+  type?: string
+  story_id?: string
+  title?: string
+  acceptance_criteria?: string[]
+  diff_stat?: string
+  changed_files?: string[]
+  requested_at?: string
+}
+
+export async function getPendingApproval(name: string): Promise<ApprovalRequest> {
+  const res = await api.get(`/projects/${name}/pending-approval`)
+  return res.data
+}
+
+export async function approveRequest(name: string, type: string): Promise<{ status: string }> {
+  const res = await api.post(`/projects/${name}/approve`, { type })
+  return res.data
+}
+
+export async function rejectRequest(name: string, type: string, reason?: string): Promise<{ status: string }> {
+  const res = await api.post(`/projects/${name}/reject`, { type, reason: reason || 'Human rejected' })
+  return res.data
 }
 
 export function connectEvents(name: string, onMessage: (data: unknown) => void): () => void {
