@@ -11,8 +11,9 @@ import {
   PlayCircleOutlined, StopOutlined,
 } from '@ant-design/icons-vue'
 import { useProjectStore } from '@/stores/project'
-import { getRunMode, setRunMode, startProject, stopProject, pauseProject, resumeProject, getPendingApproval, approveRequest, rejectRequest, getRecovery, getPhases, type ApprovalRequest, type RecoveryStatus, type PhaseInfo } from '@/api/client'
+import { getRunMode, setRunMode, startProject, stopProject, pauseProject, resumeProject, getPendingApproval, approveRequest, rejectRequest, getRecovery, getPhases, getContextHistory, type ApprovalRequest, type RecoveryStatus, type PhaseInfo, type ContextHistoryEntry } from '@/api/client'
 import StatusBadge from '@/components/StatusBadge.vue'
+import ProjectCharts from '@/components/ProjectCharts.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -28,6 +29,8 @@ const showProgress = ref<string[]>([])
 const recoveryState = ref<RecoveryStatus>({ blocked: false, reason: '', retry_after: 0 })
 const phases = ref<PhaseInfo[]>([])
 const phasesLoading = ref(false)
+const contextHistory = ref<ContextHistoryEntry[]>([])
+const contextHistoryLoading = ref(false)
 let approvalInterval: ReturnType<typeof setInterval> | null = null
 let recoveryInterval: ReturnType<typeof setInterval> | null = null
 
@@ -194,6 +197,17 @@ async function loadPhases() {
   }
 }
 
+async function loadContextHistory() {
+  contextHistoryLoading.value = true
+  try {
+    contextHistory.value = await getContextHistory(name.value, 20)
+  } catch {
+    contextHistory.value = []
+  } finally {
+    contextHistoryLoading.value = false
+  }
+}
+
 async function handleApprove() {
   try {
     await approveRequest(name.value, approvalState.value.type || '')
@@ -221,6 +235,7 @@ onMounted(() => {
   store.startRealtime(name.value)
   loadRunMode()
   loadPhases()
+  loadContextHistory()
   approvalInterval = setInterval(pollApproval, 5000)
   recoveryInterval = setInterval(pollRecovery, 10000)
   pollRecovery()
@@ -639,6 +654,71 @@ onUnmounted(() => {
                 </div>
                 <div v-if="p.description" style="font-size: 12px; color: #888; margin-top: 4px;">
                   {{ p.description }}
+                </div>
+              </div>
+            </Spin>
+          </Card>
+        </Col>
+      </Row>
+
+      <!-- Charts -->
+      <Row :gutter="[16, 16]" style="margin-top: 20px;" v-if="store.currentState?.stories.length">
+        <Col :span="24">
+          <Card
+            title="Analytics"
+            style="border-radius: 12px;"
+            :head-style="{ fontWeight: 600, fontSize: '15px' }"
+          >
+            <ProjectCharts :stories="store.currentState.stories" />
+          </Card>
+        </Col>
+      </Row>
+
+      <!-- Context History -->
+      <Row :gutter="[16, 16]" style="margin-top: 20px;" v-if="contextHistory.length">
+        <Col :span="24">
+          <Card
+            title="Context History"
+            style="border-radius: 12px;"
+            :head-style="{ fontWeight: 600, fontSize: '15px' }"
+          >
+            <Spin :spinning="contextHistoryLoading">
+              <div style="display: flex; flex-direction: column; gap: 12px;">
+                <div
+                  v-for="entry in contextHistory"
+                  :key="entry.iteration"
+                  style="padding: 12px; background: #f6f8fa; border-radius: 8px; border-left: 3px solid;"
+                  :style="{ borderLeftColor: entry.exit_code === 0 ? '#52c41a' : '#ff4d4f' }"
+                >
+                  <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 6px; flex-wrap: wrap;">
+                    <Tag :color="entry.exit_code === 0 ? 'green' : 'red'">
+                      Iteration {{ entry.iteration }}
+                    </Tag>
+                    <Tag color="blue">{{ entry.story_id }}</Tag>
+                    <span style="font-size: 12px; color: #888;">{{ entry.story_title }}</span>
+                    <span style="font-size: 12px; color: #888; margin-left: auto;">
+                      {{ entry.duration_seconds }}s · {{ new Date(entry.timestamp).toLocaleString() }}
+                    </span>
+                  </div>
+                  <div v-if="entry.git_diff?.files" style="font-size: 12px; color: #666; margin-bottom: 4px;">
+                    Files: {{ entry.git_diff.files }}
+                    <span style="color: #52c41a;">+{{ entry.git_diff.insertions || 0 }}</span>
+                    <span style="color: #ff4d4f;">-{{ entry.git_diff.deletions || 0 }}</span>
+                    <span v-if="entry.git_diff.changed_files?.length" style="color: #888;">
+                      · {{ entry.git_diff.changed_files.slice(0, 5).join(', ') }}
+                    </span>
+                  </div>
+                  <div v-if="entry.approach" style="font-size: 12px; color: #595959; margin-bottom: 4px;">
+                    <strong>Approach:</strong> {{ entry.approach }}
+                  </div>
+                  <div v-if="entry.blockers?.length" style="font-size: 12px; color: #cf1322;">
+                    <strong>Blockers:</strong> {{ entry.blockers.join('; ') }}
+                  </div>
+                  <div v-if="entry.key_decisions?.length" style="font-size: 12px; color: #0958d9; margin-top: 4px;">
+                    <div v-for="d in entry.key_decisions.slice(0, 3)" :key="d" style="margin-top: 2px;">
+                      {{ d }}
+                    </div>
+                  </div>
                 </div>
               </div>
             </Spin>

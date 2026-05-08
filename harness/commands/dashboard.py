@@ -173,6 +173,32 @@ def _check_resume_backoff(runtime_dir: Path) -> dict[str, Any]:
     return {"blocked": False, "reason": "", "retry_after": 0}
 
 
+def _read_context_history(runtime_dir: Path, limit: int = 50) -> list[dict[str, Any]]:
+    """Read context-history.jsonl and return parsed entries."""
+    history_path = runtime_dir / "diagnostics" / "context-history.jsonl"
+    if not history_path.exists():
+        return []
+
+    entries: list[dict[str, Any]] = []
+    try:
+        with history_path.open("r", encoding="utf-8") as f:
+            lines = f.readlines()
+    except OSError:
+        return []
+
+    for line in lines[-limit:]:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+            entries.append(entry)
+        except json.JSONDecodeError:
+            continue
+
+    return entries
+
+
 def _read_phases(runtime_dir: Path) -> list[dict[str, Any]]:
     """Read manifest.json and archives to build phase status list."""
     manifest_path = runtime_dir / "phases" / "manifest.json"
@@ -832,6 +858,15 @@ def create_app(workspace: Path) -> Any:
             "total": len(phases),
             "plan_title": _read_json(runtime / "phases" / "manifest.json", {}).get("planTitle", "Untitled"),
         }
+
+    @app.get("/api/projects/{name}/context-history")
+    def get_context_history(name: str, limit: int = 50) -> list[dict[str, Any]]:
+        """Return recent context history entries for a project."""
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+        runtime = _get_ralph_runtime(proj_dir)
+        return _read_context_history(runtime, limit=limit)
 
     # --- Ralph execution control endpoints ---
 

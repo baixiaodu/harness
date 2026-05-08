@@ -186,6 +186,29 @@ export async function getPhases(name: string): Promise<PhasesResponse> {
   return res.data
 }
 
+export interface ContextHistoryEntry {
+  iteration: number
+  story_id: string
+  story_title: string
+  exit_code: number
+  duration_seconds: number
+  timestamp: string
+  git_diff: {
+    files: number
+    insertions: number
+    deletions: number
+    changed_files?: string[]
+  }
+  key_decisions: string[]
+  approach: string
+  blockers: string[]
+}
+
+export async function getContextHistory(name: string, limit?: number): Promise<ContextHistoryEntry[]> {
+  const res = await api.get(`/projects/${name}/context-history`, { params: { limit } })
+  return res.data
+}
+
 export function connectEvents(name: string, onMessage: (data: unknown) => void): () => void {
   const es = new EventSource(`/api/projects/${name}/events`)
   es.onmessage = (e) => {
