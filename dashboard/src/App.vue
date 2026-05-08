@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useRoute, useRouter } from 'vue-router'
 import { computed } from 'vue'
+declare const __APP_VERSION__: string
 import {
   DashboardOutlined,
   ProjectOutlined,
@@ -44,7 +45,7 @@ function onMenuClick(e: any) {
         </div>
         <h1 style="color: #fff; margin: 0; font-size: 18px; font-weight: 500;">Ralph Dashboard</h1>
       </div>
-      <span style="color: rgba(255,255,255,0.45); font-size: 12px;">v0.1.73</span>
+      <span style="color: rgba(255,255,255,0.45); font-size: 12px;">v{{ __APP_VERSION__ }}</span>
     </a-layout-header>
     <a-layout>
       <a-layout-sider width="220" style="background: #fff; box-shadow: 2px 0 8px rgba(0,0,0,0.05);">

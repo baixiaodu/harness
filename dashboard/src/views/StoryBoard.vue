@@ -14,6 +14,15 @@ const name = computed(() => route.params.name as string)
 
 const filterText = ref('')
 const filterStatus = ref<'all' | 'passed' | 'pending' | 'skipped'>('all')
+const filterPhase = ref<number | 'all'>('all')
+
+const allPhases = computed(() => {
+  const phases = new Set<number>()
+  for (const s of store.currentState?.stories ?? []) {
+    if (s.phase) phases.add(s.phase)
+  }
+  return Array.from(phases).sort((a, b) => a - b)
+})
 
 interface KanbanColumn {
   key: string
@@ -35,6 +44,7 @@ const allStories = computed(() => {
   if (filterStatus.value === 'passed') list = list.filter((s: StorySummary) => s.passes && !s.skipped)
   if (filterStatus.value === 'pending') list = list.filter((s: StorySummary) => !s.passes && !s.skipped)
   if (filterStatus.value === 'skipped') list = list.filter((s: StorySummary) => s.skipped)
+  if (filterPhase.value !== 'all') list = list.filter((s: StorySummary) => s.phase === filterPhase.value)
   return list
 })
 
@@ -125,7 +135,7 @@ function formatDuration(seconds: number) {
       <Button @click="router.push({ name: 'project', params: { name } })">Back to Project</Button>
     </div>
 
-    <Space style="margin-bottom: 16px;">
+    <Space style="margin-bottom: 16px;" wrap>
       <Input
         v-model:value="filterText"
         placeholder="Search stories..."
@@ -152,6 +162,14 @@ function formatDuration(seconds: number) {
         style="cursor: pointer;"
         @click="filterStatus = 'skipped'"
       >Skipped</Tag>
+      <span v-if="allPhases.length" style="color: #d9d9d9;">|</span>
+      <Tag
+        v-for="ph in allPhases"
+        :key="ph"
+        :color="filterPhase === ph ? 'purple' : undefined"
+        style="cursor: pointer;"
+        @click="filterPhase = filterPhase === ph ? 'all' : ph"
+      >Phase {{ ph }}</Tag>
     </Space>
 
     <div class="kanban-board">

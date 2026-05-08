@@ -139,6 +139,28 @@ export interface ApprovalRequest {
   requested_at?: string
 }
 
+export interface RecoveryStatus {
+  blocked: boolean
+  reason: string
+  retry_after: number
+}
+
+export interface PhaseInfo {
+  number: number
+  id: string
+  title: string
+  branch: string
+  description: string
+  status: 'done' | 'in_progress' | 'pending' | 'failed'
+  story_count: number
+}
+
+export interface PhasesResponse {
+  phases: PhaseInfo[]
+  total: number
+  plan_title: string
+}
+
 export async function getPendingApproval(name: string): Promise<ApprovalRequest> {
   const res = await api.get(`/projects/${name}/pending-approval`)
   return res.data
@@ -151,6 +173,16 @@ export async function approveRequest(name: string, type: string): Promise<{ stat
 
 export async function rejectRequest(name: string, type: string, reason?: string): Promise<{ status: string }> {
   const res = await api.post(`/projects/${name}/reject`, { type, reason: reason || 'Human rejected' })
+  return res.data
+}
+
+export async function getRecovery(name: string): Promise<RecoveryStatus> {
+  const res = await api.get(`/projects/${name}/recovery`)
+  return res.data
+}
+
+export async function getPhases(name: string): Promise<PhasesResponse> {
+  const res = await api.get(`/projects/${name}/phases`)
   return res.data
 }
 

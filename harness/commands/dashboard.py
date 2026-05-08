@@ -173,6 +173,83 @@ def _check_resume_backoff(runtime_dir: Path) -> dict[str, Any]:
     return {"blocked": False, "reason": "", "retry_after": 0}
 
 
+def _read_phases(runtime_dir: Path) -> list[dict[str, Any]]:
+    """Read manifest.json and archives to build phase status list."""
+    manifest_path = runtime_dir / "phases" / "manifest.json"
+    if not manifest_path.exists():
+        # Fallback: check project root for manifest.json
+        proj_dir = runtime_dir.parent
+        manifest_path = proj_dir / "manifest.json"
+        if not manifest_path.exists():
+            return []
+
+    manifest = _read_json(manifest_path, {})
+    phases = manifest.get("phases", [])
+    if not phases:
+        return []
+
+    last_completed = manifest.get("lastCompletedPhase", 0)
+    current_phase = manifest.get("currentPhase", last_completed + 1)
+    total_phases = manifest.get("totalPhases", manifest.get("total_phases", len(phases)))
+
+    result: list[dict[str, Any]] = []
+    for p in phases:
+        phase_num = p.get("number", p.get("phase", 0))
+        phase_id = p.get("id", f"phase-{phase_num}")
+        title = p.get("title", p.get("name", "Untitled"))
+        branch = p.get("branchName", p.get("branch_name", "agent/untitled"))
+        description = p.get("description", p.get("goal", ""))
+
+        # Determine status
+        if phase_num <= last_completed:
+            status = "done"
+        elif phase_num == current_phase:
+            status = "in_progress"
+        else:
+            status = "pending"
+
+        # Check for failure record
+        failure_file = runtime_dir / "phases" / f"phase-failure-{phase_num}.json"
+        if failure_file.exists():
+            failure_data = _read_json(failure_file, {})
+            if failure_data.get("failed"):
+                status = "failed"
+
+        # Check archives for story count
+        story_count = 0
+        archive_dir = runtime_dir / "archives"
+        if archive_dir.is_dir():
+            for date_dir in sorted(archive_dir.iterdir()):
+                if not date_dir.is_dir():
+                    continue
+                for entry in date_dir.iterdir():
+                    if entry.is_dir() and entry.name.startswith(f"phase-{phase_num}-"):
+                        prd_file = entry / "prd.json"
+                        if prd_file.exists():
+                            prd = _read_json(prd_file, {})
+                            story_count = len(prd.get("userStories", []))
+                        break
+
+        # Check current phase PRD for story count if no archive
+        if story_count == 0:
+            phase_prd = runtime_dir / "phases" / f"phase-{phase_num}-prd.json"
+            if phase_prd.exists():
+                prd = _read_json(phase_prd, {})
+                story_count = len(prd.get("userStories", []))
+
+        result.append({
+            "number": phase_num,
+            "id": phase_id,
+            "title": title,
+            "branch": branch,
+            "description": description,
+            "status": status,
+            "story_count": story_count,
+        })
+
+    return result
+
+
 def _write_audit_log(runtime_dir: Path, action: str, detail: dict[str, Any]) -> None:
     """Write a structured audit event to logs/harness-audit.jsonl."""
     log_dir = runtime_dir / "logs"
@@ -732,6 +809,29 @@ def create_app(workspace: Path) -> Any:
 
         _locked_write_json(state_file, _updater)
         return {"run_mode": mode}
+
+    @app.get("/api/projects/{name}/recovery")
+    def get_recovery(name: str) -> dict[str, Any]:
+        """Return recovery backoff status for a project."""
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+        runtime = _get_ralph_runtime(proj_dir)
+        return _check_resume_backoff(runtime)
+
+    @app.get("/api/projects/{name}/phases")
+    def get_phases(name: str) -> dict[str, Any]:
+        """Return phase roadmap with status for a project."""
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+        runtime = _get_ralph_runtime(proj_dir)
+        phases = _read_phases(runtime)
+        return {
+            "phases": phases,
+            "total": len(phases),
+            "plan_title": _read_json(runtime / "phases" / "manifest.json", {}).get("planTitle", "Untitled"),
+        }
 
     # --- Ralph execution control endpoints ---
 

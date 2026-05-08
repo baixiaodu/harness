@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Card, Button, Timeline, TimelineItem, Tag, Empty, Space, Popconfirm, message } from 'ant-design-vue'
+import { Card, Button, Timeline, TimelineItem, Tag, Empty, Space, Popconfirm, message, Modal, Spin } from 'ant-design-vue'
 import { useProjectStore } from '@/stores/project'
 import StatusBadge from '@/components/StatusBadge.vue'
-import { skipStory, retryStory } from '@/api/client'
+import { skipStory, retryStory, getDiagnostic } from '@/api/client'
 
 const route = useRoute()
 const router = useRouter()
@@ -27,6 +27,25 @@ const diagnostics = computed(() =>
     d.name?.includes(storyId.value)
   )
 )
+
+const diagModalVisible = ref(false)
+const diagModalTitle = ref('')
+const diagModalContent = ref('')
+const diagModalLoading = ref(false)
+
+async function openDiagModal(d: any) {
+  diagModalVisible.value = true
+  diagModalTitle.value = d.name
+  diagModalContent.value = ''
+  diagModalLoading.value = true
+  try {
+    diagModalContent.value = await getDiagnostic(name.value, d.path)
+  } catch {
+    diagModalContent.value = 'Failed to load diagnostic content.'
+  } finally {
+    diagModalLoading.value = false
+  }
+}
 
 onMounted(() => {
   store.loadProject(name.value)
@@ -138,11 +157,22 @@ function statusFor(s: any) {
           <Button
             type="link"
             size="small"
-            @click="router.push({ name: 'logs', params: { name } })"
-          >View in Logs</Button>
+            @click="openDiagModal(d)"
+          >View Content</Button>
         </div>
       </div>
       <Empty v-else description="No diagnostics" />
     </Card>
+
+    <Modal
+      v-model:visible="diagModalVisible"
+      :title="diagModalTitle"
+      width="800px"
+      :footer="null"
+    >
+      <Spin :spinning="diagModalLoading">
+        <pre style="margin: 0; padding: 12px; background: #f6f8fa; border-radius: 6px; font-size: 12px; line-height: 1.5; overflow: auto; max-height: 60vh; white-space: pre-wrap; word-break: break-word;">{{ diagModalContent }}</pre>
+      </Spin>
+    </Modal>
   </div>
 </template>

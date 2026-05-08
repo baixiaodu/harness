@@ -23,5 +23,5 @@ const mapped = statusMap[props.status] || { color: 'default', text: props.status
 </script>
 
 <template>
-  <Badge :status="mapped.color as any" :text="mapped.text" />
+  <Badge :status="mapped.color as 'success' | 'processing' | 'default' | 'error' | 'warning'" :text="mapped.text" />
 </template>

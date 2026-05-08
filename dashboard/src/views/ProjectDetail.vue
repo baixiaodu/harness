@@ -2,7 +2,7 @@
 import { onMounted, onUnmounted, computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  Card, Row, Col, Button, Spin, Progress, Tag, Radio, message, Popconfirm,
+  Card, Row, Col, Button, Spin, Progress, Tag, Radio, message, Popconfirm, Collapse, CollapsePanel, Steps, Step,
 } from 'ant-design-vue'
 import {
   CheckCircleOutlined, ClockCircleOutlined, PauseCircleOutlined,
@@ -11,7 +11,7 @@ import {
   PlayCircleOutlined, StopOutlined,
 } from '@ant-design/icons-vue'
 import { useProjectStore } from '@/stores/project'
-import { getRunMode, setRunMode, startProject, stopProject, pauseProject, resumeProject, getPendingApproval, approveRequest, rejectRequest, type ApprovalRequest } from '@/api/client'
+import { getRunMode, setRunMode, startProject, stopProject, pauseProject, resumeProject, getPendingApproval, approveRequest, rejectRequest, getRecovery, getPhases, type ApprovalRequest, type RecoveryStatus, type PhaseInfo } from '@/api/client'
 import StatusBadge from '@/components/StatusBadge.vue'
 
 const route = useRoute()
@@ -24,7 +24,42 @@ const runModeLoading = ref(false)
 
 const controlLoading = ref<'start' | 'stop' | 'pause' | 'resume' | null>(null)
 const approvalState = ref<ApprovalRequest>({ pending: false })
+const showProgress = ref<string[]>([])
+const recoveryState = ref<RecoveryStatus>({ blocked: false, reason: '', retry_after: 0 })
+const phases = ref<PhaseInfo[]>([])
+const phasesLoading = ref(false)
 let approvalInterval: ReturnType<typeof setInterval> | null = null
+let recoveryInterval: ReturnType<typeof setInterval> | null = null
+
+const progressSections = computed(() => {
+  const text = store.currentState?.progress || ''
+  if (!text) return null
+  const lines = text.split('\n')
+  const patterns: string[] = []
+  const recentLogs: string[] = []
+  let inPatterns = false
+  for (const line of lines) {
+    if (line.startsWith('## Codebase Patterns')) {
+      inPatterns = true
+      continue
+    }
+    if (inPatterns) {
+      if (line.startsWith('## ') || line.startsWith('Iteration ') || line.trim() === '') {
+        inPatterns = false
+      } else {
+        patterns.push(line)
+      }
+    }
+    if (line.startsWith('Iteration ')) {
+      recentLogs.push(line)
+    }
+  }
+  return {
+    patterns: patterns.slice(0, 20),
+    recentLogs: recentLogs.slice(-5),
+    raw: text,
+  }
+})
 
 const controlState = computed(() => {
   const status = store.currentState?.status
@@ -67,6 +102,7 @@ async function handleRunModeChange(mode: string) {
   try {
     await setRunMode(name.value, mode as 'single' | 'multi')
     runMode.value = mode
+    await store.loadProject(name.value)
     message.success(`Run mode set to ${mode === 'single' ? 'Single Agent' : 'Multi-Agent'}`)
   } catch {
     message.error('Failed to set run mode')
@@ -140,6 +176,24 @@ async function pollApproval() {
   }
 }
 
+async function pollRecovery() {
+  try {
+    recoveryState.value = await getRecovery(name.value)
+  } catch { /* ignore */ }
+}
+
+async function loadPhases() {
+  phasesLoading.value = true
+  try {
+    const res = await getPhases(name.value)
+    phases.value = res.phases
+  } catch {
+    phases.value = []
+  } finally {
+    phasesLoading.value = false
+  }
+}
+
 async function handleApprove() {
   try {
     await approveRequest(name.value, approvalState.value.type || '')
@@ -166,12 +220,16 @@ onMounted(() => {
   store.loadProject(name.value)
   store.startRealtime(name.value)
   loadRunMode()
+  loadPhases()
   approvalInterval = setInterval(pollApproval, 5000)
+  recoveryInterval = setInterval(pollRecovery, 10000)
+  pollRecovery()
 })
 
 onUnmounted(() => {
   store.stopRealtime()
   if (approvalInterval) clearInterval(approvalInterval)
+  if (recoveryInterval) clearInterval(recoveryInterval)
 })
 </script>
 
@@ -288,6 +346,23 @@ onUnmounted(() => {
           <div style="display: flex; gap: 8px;">
             <Button type="primary" @click="handleApprove">Approve</Button>
             <Button danger @click="handleReject">Reject</Button>
+          </div>
+        </div>
+      </Card>
+
+      <!-- Recovery Banner -->
+      <Card v-if="recoveryState.blocked" style="margin-bottom: 20px; border-radius: 12px; border: 2px solid #ff4d4f;">
+        <div style="display: flex; align-items: center; gap: 16px;">
+          <div style="flex: 1;">
+            <div style="font-size: 16px; font-weight: 600; color: #cf1322;">
+              Recovery Blocked
+            </div>
+            <div style="margin-top: 8px; color: #595959; font-size: 13px;">
+              {{ recoveryState.reason }}
+            </div>
+            <div v-if="recoveryState.retry_after > 0" style="margin-top: 4px; color: #888; font-size: 12px;">
+              Retry after: {{ Math.ceil(recoveryState.retry_after / 60) }}m {{ recoveryState.retry_after % 60 }}s
+            </div>
           </div>
         </div>
       </Card>
@@ -521,6 +596,80 @@ onUnmounted(() => {
             </div>
             <div v-else style="color: #888; text-align: center; padding: 20px;">
               No overseer data
+            </div>
+          </Card>
+        </Col>
+      </Row>
+
+      <!-- Phase Roadmap -->
+      <Row :gutter="[16, 16]" style="margin-top: 20px;" v-if="phases.length">
+        <Col :span="24">
+          <Card
+            title="Phase Roadmap"
+            style="border-radius: 12px;"
+            :head-style="{ fontWeight: 600, fontSize: '15px' }"
+          >
+            <Spin :spinning="phasesLoading">
+              <Steps
+                :current="phases.filter(p => p.status === 'done').length"
+                direction="horizontal"
+                size="small"
+                style="overflow-x: auto;"
+              >
+                <Step
+                  v-for="p in phases"
+                  :key="p.number"
+                  :title="p.title"
+                  :description="`#${p.number} ${p.branch}`"
+                  :status="p.status === 'done' ? 'finish' : p.status === 'in_progress' ? 'process' : p.status === 'failed' ? 'error' : 'wait'"
+                />
+              </Steps>
+              <div
+                v-for="p in phases.filter(p => p.status === 'in_progress' || p.status === 'failed')"
+                :key="p.number"
+                style="margin-top: 12px; padding: 10px 12px; background: #f6f8fa; border-radius: 6px;"
+              >
+                <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
+                  <Tag :color="p.status === 'failed' ? 'red' : 'blue'">{{ p.status }}</Tag>
+                  <strong style="font-size: 13px;">{{ p.title }}</strong>
+                </div>
+                <div style="font-size: 12px; color: #666;">
+                  Branch: <code style="background: #fff; padding: 1px 4px; border-radius: 3px;">{{ p.branch }}</code>
+                  <span v-if="p.story_count"> · {{ p.story_count }} stories</span>
+                </div>
+                <div v-if="p.description" style="font-size: 12px; color: #888; margin-top: 4px;">
+                  {{ p.description }}
+                </div>
+              </div>
+            </Spin>
+          </Card>
+        </Col>
+      </Row>
+
+      <!-- Progress -->
+      <Row :gutter="[16, 16]" style="margin-top: 20px;">
+        <Col :span="24">
+          <Card
+            title="Progress"
+            style="border-radius: 12px;"
+            :head-style="{ fontWeight: 600, fontSize: '15px' }"
+          >
+            <div v-if="progressSections">
+              <Collapse v-model:activeKey="showProgress">
+                <CollapsePanel key="patterns" header="Codebase Patterns">
+                  <pre style="margin: 0; padding: 12px; background: #f6f8fa; border-radius: 6px; font-size: 12px; line-height: 1.6; overflow: auto; max-height: 300px;">
+{{ progressSections.patterns.join('\n') || 'No patterns recorded' }}
+                  </pre>
+                </CollapsePanel>
+                <CollapsePanel key="logs" header="Recent Iterations">
+                  <pre style="margin: 0; padding: 12px; background: #f6f8fa; border-radius: 6px; font-size: 12px; line-height: 1.6; overflow: auto; max-height: 200px;">
+{{ progressSections.recentLogs.join('\n') || 'No iteration logs' }}
+                  </pre>
+                </CollapsePanel>
+              </Collapse>
+            </div>
+            <div v-else style="color: #888; text-align: center; padding: 20px;">
+              No progress data
             </div>
           </Card>
         </Col>
