@@ -198,12 +198,12 @@ class SessionInfo(BaseModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     id: str = ""
-    started_at: datetime = Field(validation_alias="startedAt", serialization_alias="startedAt", default=None)  # type: ignore[assignment]
+    started_at: datetime | None = Field(validation_alias="startedAt", serialization_alias="startedAt", default=None)
     tool: str = ""
     tmux_session: str = Field(validation_alias="tmuxSession", serialization_alias="tmuxSession", default="")
     max_iterations: int = Field(validation_alias="maxIterations", serialization_alias="maxIterations", default=0)
     current_iteration: int = Field(validation_alias="currentIteration", serialization_alias="currentIteration", default=0)
-    last_iteration_end: datetime = Field(validation_alias="lastIterationEnd", serialization_alias="lastIterationEnd", default=None)  # type: ignore[assignment]
+    last_iteration_end: datetime | None = Field(validation_alias="lastIterationEnd", serialization_alias="lastIterationEnd", default=None)
     last_exit_code: int = Field(validation_alias="lastExitCode", serialization_alias="lastExitCode", default=0)
     status: Literal[
         "running",
@@ -247,7 +247,7 @@ class FailureEntry(BaseModel):
     attempt_number: int = Field(validation_alias="attemptNumber", serialization_alias="attemptNumber", default=0)
     exit_code: int = Field(validation_alias="exitCode", serialization_alias="exitCode", default=0)
     failure_type: str = Field(validation_alias="failureType", serialization_alias="failureType", default="unknown")
-    timestamp: datetime = Field(default=None)  # type: ignore[assignment]
+    timestamp: datetime | None = Field(default=None)
     diagnosis: str = ""
     recovery_action: str = Field(validation_alias="recoveryAction", serialization_alias="recoveryAction", default="pending")
 
@@ -255,7 +255,7 @@ class FailureEntry(BaseModel):
 class HeartbeatInfo(BaseModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
-    last_write: datetime = Field(validation_alias="lastWrite", serialization_alias="lastWrite", default=None)  # type: ignore[assignment]
+    last_write: datetime | None = Field(validation_alias="lastWrite", serialization_alias="lastWrite", default=None)
     stale_threshold_seconds: int = Field(validation_alias="staleThresholdSeconds", serialization_alias="staleThresholdSeconds", default=600)
 
 
@@ -267,7 +267,7 @@ class SnapshotEntry(BaseModel):
     stash_id: str = Field(validation_alias="stashId", serialization_alias="stashId", default="")
     story_id: str = Field(validation_alias="storyId", serialization_alias="storyId", default="")
     message: str = ""
-    captured_at: datetime = Field(validation_alias="capturedAt", serialization_alias="capturedAt", default=None)  # type: ignore[assignment]
+    captured_at: datetime | None = Field(validation_alias="capturedAt", serialization_alias="capturedAt", default=None)
     files: list[str] = Field(default_factory=list)
 
 
@@ -363,7 +363,7 @@ class RecoveryRecord(BaseModel):
     story_id: str = Field(validation_alias="storyId", serialization_alias="storyId", default="")
     action: str = ""
     output: str = ""
-    timestamp: datetime = Field(default=None)  # type: ignore[assignment]
+    timestamp: datetime | None = Field(default=None)
     attempt_number: int = Field(validation_alias="attemptNumber", serialization_alias="attemptNumber", default=0)
 
 
@@ -371,7 +371,7 @@ class ResumeBackoff(BaseModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     consecutive_resumes: int = Field(validation_alias="consecutiveResumes", serialization_alias="consecutiveResumes", default=0)
-    last_resume_at: datetime = Field(validation_alias="lastResumeAt", serialization_alias="lastResumeAt", default=None)  # type: ignore[assignment]
+    last_resume_at: datetime | None = Field(validation_alias="lastResumeAt", serialization_alias="lastResumeAt", default=None)
     next_allowed_at: datetime = Field(validation_alias="nextAllowedAt", serialization_alias="nextAllowedAt", default=None)  # type: ignore[assignment]
     max_consecutive_resumes: int = Field(validation_alias="maxConsecutiveResumes", serialization_alias="maxConsecutiveResumes", default=5)
 
