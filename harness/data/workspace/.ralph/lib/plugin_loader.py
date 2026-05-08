@@ -217,6 +217,10 @@ def _iter_plugin_files(directory: Path) -> Iterable[Path]:
         # Compiled extension: noop.cpython-314-darwin.so → stem 'noop'
         if entry.suffix in (".so", ".pyd"):
             stem = entry.name.split(".", 1)[0]
+            # Skip .so whose ABI tag doesn't match the current interpreter
+            py_tag = sys.implementation.cache_tag  # e.g. 'cpython-313'
+            if not entry.name.startswith(f"{stem}.{py_tag}"):
+                continue
             by_stem[stem] = entry  # compiled overrides any pure .py
             continue
 
