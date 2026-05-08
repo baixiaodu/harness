@@ -217,6 +217,7 @@ class SessionInfo(BaseModel):
         "crashed",
         "stopped",
         "needs_review",
+        "ready",
     ] = "running"
 
 
