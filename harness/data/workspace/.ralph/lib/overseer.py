@@ -105,7 +105,7 @@ def detect_stuck_story(state: schemas.SessionState, prd: dict | None,
 def detect_spinning(state: schemas.SessionState,
                     prev_pending_count: int | None,
                     spin_count: int,
-                    max_spin_iterations: int = 3,
+                    max_spin_iterations: int = 6,
                     prev_head_hash: str = "",
                     current_head_hash: str = "") -> tuple[AlertEntry | None, int]:
     """Detect if agent is spinning (no story completions across iterations).

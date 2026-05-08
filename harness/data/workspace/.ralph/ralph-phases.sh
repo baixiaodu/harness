@@ -659,38 +659,36 @@ PHASE_EOF
         CIRCUIT_HALT=true
       fi
 
-      # If ≤3 stories remaining, auto-split them into individual sub-phases
+      # If ≤3 stories remaining, group them into a single sub-phase
+      # (prevents plan fragmentation: 3 pending stories → 1 extra phase, not 3)
       if [ "$PENDING_COUNT" -le 3 ] 2>/dev/null; then
-        echo "  [phase-exhaust] Auto-splitting $PENDING_COUNT remaining stories into sub-phases"
+        echo "  [phase-exhaust] Grouping $PENDING_COUNT remaining stories into one sub-phase"
 
-        for story_idx in $(seq 0 $((PENDING_COUNT - 1))); do
-          STORY_ID=$(jq -r ".[$story_idx].id" <<< "$PENDING_STORIES_JSON" 2>/dev/null)
-          STORY_TITLE=$(jq -r ".[$story_idx].title" <<< "$PENDING_STORIES_JSON" 2>/dev/null)
+        SUB_PHASE_NUM=$((TOTAL_PHASES + 1))
+        # Build a combined title from pending story IDs
+        COMBINED_TITLE=$(echo "$PENDING_STORIES_JSON" | jq -r 'map(.id) | join(" + ")')
 
-          # Create a single-story sub-phase PRD
-          SUB_PHASE_NUM=$((TOTAL_PHASES + story_idx + 1))
-          jq --arg id "$STORY_ID" \
-             --arg title "$STORY_TITLE" \
-             --arg branch "$PHASE_BRANCH" \
-             --argjson num "$SUB_PHASE_NUM" \
-             --argjson total "$((TOTAL_PHASES + PENDING_COUNT))" \
-             '{
-               title: ("Auto-split: " + $title),
-               branchName: $branch,
-               userStories: [.userStories[] | select(.id == $id) | . + {passes: false}],
-               phase: $num,
-               totalPhases: $total
-             }' "$PRD_FILE" > "$RALPH_RUNTIME_DIR/phases/phase-${SUB_PHASE_NUM}-prd.json" 2>/dev/null || true
+        jq --argjson pending "$PENDING_STORIES_JSON" \
+           --arg branch "$PHASE_BRANCH" \
+           --argjson num "$SUB_PHASE_NUM" \
+           --argjson total "$((TOTAL_PHASES + 1))" \
+           --arg title "$COMBINED_TITLE" \
+           '{
+             title: ("Auto-split: " + $title),
+             branchName: $branch,
+             userStories: [.userStories[] | select(.id as $sid | $pending | map(.id) | index($sid)) | . + {passes: false}],
+             phase: $num,
+             totalPhases: $total
+           }' "$PRD_FILE" > "$RALPH_RUNTIME_DIR/phases/phase-${SUB_PHASE_NUM}-prd.json" 2>/dev/null || true
 
-          echo "  [phase-exhaust] Created sub-phase $SUB_PHASE_NUM: $STORY_ID"
-        done
+        echo "  [phase-exhaust] Created sub-phase $SUB_PHASE_NUM: $COMBINED_TITLE"
 
-        # Update manifest to include new sub-phases
-        jq --argjson total "$((TOTAL_PHASES + PENDING_COUNT))" '.totalPhases = $total' \
+        # Update manifest to include one new sub-phase
+        jq --argjson total "$((TOTAL_PHASES + 1))" '.totalPhases = $total' \
           "$MANIFEST" > "${MANIFEST}.tmp" && mv "${MANIFEST}.tmp" "$MANIFEST" 2>/dev/null || true
 
-        echo "  [phase-exhaust] Updated manifest: total phases now $((TOTAL_PHASES + PENDING_COUNT))"
-        _log_event "INFO" "ralph" "phase_auto_split" "{\"phase\":$PHASE_NUM,\"pending_count\":$PENDING_COUNT,\"new_total_phases\":$((TOTAL_PHASES + PENDING_COUNT))}"
+        echo "  [phase-exhaust] Updated manifest: total phases now $((TOTAL_PHASES + 1))"
+        _log_event "INFO" "ralph" "phase_auto_split" "{\"phase\":$PHASE_NUM,\"pending_count\":$PENDING_COUNT,\"new_total_phases\":$((TOTAL_PHASES + 1))}"
       else
         echo "  [phase-exhaust] Too many pending stories ($PENDING_COUNT) — recommend redefining PRD with smaller stories"
         _log_event "WARN" "ralph" "phase_exhaust" "{\"phase\":$PHASE_NUM,\"pending_count\":$PENDING_COUNT,\"recommendation\":\"redefine_prd\"}"

@@ -426,6 +426,9 @@ _dashboard_auto_start() {
   # Already running?
   if curl -sf "$url" > /dev/null 2>&1; then
     echo "  [dashboard] Already running at $url"
+    if command -v open > /dev/null 2>&1; then
+      open "$url" > /dev/null 2>&1 || true
+    fi
     return
   fi
 
@@ -631,13 +634,23 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.pause_cycles = 0')
   fi
 
-  # Detect concurrent claude processes (warn if ≥3)
+  # Detect concurrent claude processes — hard gate to prevent OOM
   CONCURRENT_CLAUDE=$(pgrep -f "claude --dangerously" 2>/dev/null | wc -l | tr -d ' ')
   if [ "$CONCURRENT_CLAUDE" -ge 4 ] 2>/dev/null; then
     echo ""
-    echo "WARNING: $CONCURRENT_CLAUDE claude processes detected."
-    echo "  High concurrency may cause OOM. Consider closing other sessions."
-    _log_event "WARN" "ralph" "high_concurrency" "{\"claude_processes\":$CONCURRENT_CLAUDE}"
+    echo "ABORT: $CONCURRENT_CLAUDE claude processes detected (threshold: 3)."
+    echo "  High concurrency causes API errors and OOM kills."
+    echo "  Close other Claude sessions, or this iteration will retry after a delay."
+    _log_event "WARN" "ralph" "high_concurrency_abort" "{\"claude_processes\":$CONCURRENT_CLAUDE}"
+    sleep 60
+    # Re-check — if still too many, skip this iteration and retry next loop
+    CONCURRENT_CLAUDE=$(pgrep -f "claude --dangerously" 2>/dev/null | wc -l | tr -d ' ')
+    if [ "$CONCURRENT_CLAUDE" -ge 4 ] 2>/dev/null; then
+      echo "  Still $CONCURRENT_CLAUDE processes active — skipping iteration"
+      _log_event "WARN" "ralph" "high_concurrency_skip" "{\"claude_processes\":$CONCURRENT_CLAUDE}"
+      continue
+    fi
+    echo "  Process count reduced to $CONCURRENT_CLAUDE — resuming"
   fi
 
   ITERATION_START=$(date +%s)
@@ -731,6 +744,70 @@ for i in $(seq 1 $MAX_ITERATIONS); do
         > /dev/null 2>&1 || true
       COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_timeouts = 0 | .consecutive_idle = 0 | .consecutive_no_changes = 0 | .consecutive_identical_error = 0')
       rm -f "$LAST_ERROR_HASH_FILE"
+      continue
+    fi
+  fi
+
+  # --- Pre-iteration: check for overseer skip signals (P1-4) ---
+  # Reading the signal BEFORE running the tool ensures we don't waste a full
+  # iteration on a story that the overseer has already flagged for skip.
+  SIGNAL=$(_ralph_read_signal "$ACTION_SIGNAL" 2>/dev/null || echo "")
+  if [ -n "$SIGNAL" ]; then
+    SIGNAL_TYPE=$(echo "$SIGNAL" | cut -d'|' -f1)
+    SIGNAL_STORY=$(echo "$SIGNAL" | cut -d'|' -f2)
+    SIGNAL_DETAIL=$(echo "$SIGNAL" | cut -d'|' -f3-)
+
+    case "$SIGNAL_TYPE" in
+      SKIP_STORY)
+        echo "  [overseer] Story $SIGNAL_STORY auto-skipped (pre-iteration): $SIGNAL_DETAIL"
+        if [ -n "$SIGNAL_STORY" ]; then
+          python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" signal_skip_story "$STATE_FILE" \
+            --input "{\"story_id\":\"$SIGNAL_STORY\",\"reason\":\"$SIGNAL_DETAIL\",\"prd_path\":\"$PRD_FILE\"}" \
+            > /dev/null 2>&1 || echo "  [warn] signal_skip_story failed for $SIGNAL_STORY"
+          COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_timeouts = 0 | .consecutive_idle = 0 | .consecutive_no_changes = 0 | .consecutive_identical_error = 0')
+          rm -f "$LAST_ERROR_HASH_FILE"
+          echo "  [overseer] Marked $SIGNAL_STORY as skipped in prd.json"
+        fi
+        _log_event "WARN" "ralph" "recovery_triggered" "{\"signal_type\":\"SKIP_STORY\",\"story_id\":\"$SIGNAL_STORY\",\"reason\":\"$SIGNAL_DETAIL\"}"
+        # Update current story and skip this iteration — next loop picks up next story
+        CURRENT_STORY_ID=$(jq -r '.userStories[] | select(.passes == false) | .id' "$PRD_FILE" 2>/dev/null | head -1 || echo "")
+        CURRENT_STORY_TITLE=$(jq -r --arg sid "$CURRENT_STORY_ID" '.userStories[] | select(.id == $sid) | .title' "$PRD_FILE" 2>/dev/null || echo "")
+        if [ -z "$CURRENT_STORY_ID" ]; then
+          echo "No more stories after skip — exiting"
+          state_mark_session_status "$STATE_FILE" "complete"
+          rm -f "$HEARTBEAT_FILE"
+          exit 0
+        fi
+        echo "  → Next story: $CURRENT_STORY_ID ($CURRENT_STORY_TITLE)"
+        continue
+        ;;
+      TIMEOUT_OVERRIDE)
+        echo "  [overseer] Timeout override: $SIGNAL_STORY → ${SIGNAL_DETAIL}s"
+        _log_event "INFO" "ralph" "recovery_triggered" "{\"signal_type\":\"TIMEOUT_OVERRIDE\",\"story_id\":\"$SIGNAL_STORY\",\"timeout\":${SIGNAL_DETAIL}}"
+        ;;
+      *)
+        echo "  [overseer] Unknown signal: $SIGNAL"
+        _log_event "WARN" "ralph" "recovery_triggered" "{\"signal_type\":\"UNKNOWN\",\"raw\":\"$SIGNAL\"}"
+        ;;
+    esac
+  fi
+
+  # --- Guard: if current story was skipped, advance immediately ---
+  # This handles the case where a skip was processed in a previous iteration
+  # but the story ID wasn't refreshed before the loop continued.
+  if [ -n "$CURRENT_STORY_ID" ]; then
+    _IS_SKIPPED=$(jq -r --arg sid "$CURRENT_STORY_ID" '.userStories[] | select(.id == $sid) | .skipped // false' "$PRD_FILE" 2>/dev/null || echo "false")
+    if [ "$_IS_SKIPPED" = "true" ]; then
+      echo "  [skip-guard] Story $CURRENT_STORY_ID was skipped — advancing to next story"
+      CURRENT_STORY_ID=$(jq -r '.userStories[] | select(.passes == false) | .id' "$PRD_FILE" 2>/dev/null | head -1 || echo "")
+      CURRENT_STORY_TITLE=$(jq -r --arg sid "$CURRENT_STORY_ID" '.userStories[] | select(.id == $sid) | .title' "$PRD_FILE" 2>/dev/null || echo "")
+      if [ -z "$CURRENT_STORY_ID" ]; then
+        echo "No more stories after skip — exiting"
+        state_mark_session_status "$STATE_FILE" "complete"
+        rm -f "$HEARTBEAT_FILE"
+        exit 0
+      fi
+      echo "  → Next story: $CURRENT_STORY_ID ($CURRENT_STORY_TITLE)"
       continue
     fi
   fi
@@ -898,7 +975,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
         _log_event "INFO" "ralph" "recovery_triggered" "{\"signal_type\":\"TIMEOUT_OVERRIDE\",\"story_id\":\"$SIGNAL_STORY\",\"timeout\":${SIGNAL_DETAIL}}"
         ;;
       SKIP_STORY)
-        echo "  [overseer] Story $SIGNAL_STORY auto-skipped: $SIGNAL_DETAIL"
+        echo "  [overseer] Story $SIGNAL_STORY auto-skipped (post-iteration): $SIGNAL_DETAIL"
         # Delegate prd.json + session-state mutation to Python
         if [ -n "$SIGNAL_STORY" ]; then
           python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" signal_skip_story "$STATE_FILE" \
@@ -910,6 +987,9 @@ for i in $(seq 1 $MAX_ITERATIONS); do
           echo "  [overseer] Marked $SIGNAL_STORY as skipped in prd.json"
         fi
         _log_event "WARN" "ralph" "recovery_triggered" "{\"signal_type\":\"SKIP_STORY\",\"story_id\":\"$SIGNAL_STORY\",\"reason\":\"$SIGNAL_DETAIL\"}"
+        # Update current story so state update reflects the next one
+        CURRENT_STORY_ID=$(jq -r '.userStories[] | select(.passes == false) | .id' "$PRD_FILE" 2>/dev/null | head -1 || echo "")
+        CURRENT_STORY_TITLE=$(jq -r --arg sid "$CURRENT_STORY_ID" '.userStories[] | select(.id == $sid) | .title' "$PRD_FILE" 2>/dev/null || echo "")
         ;;
       *)
         echo "  [overseer] Unknown signal: $SIGNAL"
@@ -978,6 +1058,14 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     if echo "$COMPLETION_RESULT" | jq -e '.has_new_completions' > /dev/null 2>&1; then
       NEWLY_COMPLETED=$(echo "$COMPLETION_RESULT" | jq -r '.newly_completed[]')
       for sid in $NEWLY_COMPLETED; do
+        # Skip stories that were auto-skipped by overseer — they are NOT truly completed
+        _IS_SKIPPED=$(jq -r --arg sid "$sid" '.userStories[] | select(.id == $sid) | .skipped // false' "$PRD_FILE" 2>/dev/null || echo "false")
+        if [ "$_IS_SKIPPED" = "true" ]; then
+          echo "  [git] Story $sid was skipped by overseer — skipping commit"
+          _log_event "INFO" "ralph" "story_skipped_no_commit" "{\"story_id\":\"$sid\"}"
+          continue
+        fi
+
         title=$(jq -r --arg sid "$sid" '.userStories[] | select(.id == $sid) | .title' "$PRD_FILE" 2>/dev/null || echo "$sid")
 
         echo "  [git] Story $sid ($title) completed — recording and committing"
