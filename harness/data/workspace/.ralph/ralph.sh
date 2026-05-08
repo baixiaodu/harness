@@ -239,22 +239,37 @@ _plugins_event() {
     --argjson it "${iter:-0}" \
     '{event:$ev, ctx:{project_dir:$pd, runtime_dir:$rd, story_id:$sid, story_title:$st, iteration:$it}}' 2>/dev/null) || return 0
   mkdir -p "$(dirname "$PLUGIN_ERROR_LOG")"
-  if ! python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" plugins_event "" --input "$ctx_json" >>"$PLUGIN_ERROR_LOG" 2>&1; then
+  local _pe_tmp
+  _pe_tmp=$(mktemp)
+  if ! python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" plugins_event "" --input "$ctx_json" >/dev/null 2>"$_pe_tmp"; then
+    if [ -s "$_pe_tmp" ]; then
+      cat "$_pe_tmp" >> "$PLUGIN_ERROR_LOG"
+    fi
     jq -nc \
       --arg ts "$(date -u +%Y-%m-%dT%H:%M:%S+08:00)" \
       --arg event "$event" \
       --arg sid "${story_id:-}" \
       '{ts:$ts,level:"ERROR",source:"plugin",event:$event,story_id:$sid}' \
       >> "$PLUGIN_ERROR_LOG"
+  elif [ -s "$_pe_tmp" ]; then
+    # stderr emitted even on success (warnings, deprecation notices, etc.)
+    cat "$_pe_tmp" >> "$PLUGIN_ERROR_LOG"
   fi
+  rm -f "$_pe_tmp"
 }
 
 cleanup_on_exit() {
   local exit_code=$?
   # Teardown plugins (worktree cleanup, etc.) before session_end
   mkdir -p "$(dirname "$PLUGIN_ERROR_LOG")"
+  local _pe_tmp
+  _pe_tmp=$(mktemp)
   python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" sandbox_teardown "" \
-    --input "{\"project_dir\":\"${PROJECT_DIR:-}\",\"runtime_dir\":\"${RALPH_TEMPLATES_DIR:-}\"}" >>"$PLUGIN_ERROR_LOG" 2>&1 || true
+    --input "{\"project_dir\":\"${PROJECT_DIR:-}\",\"runtime_dir\":\"${RALPH_TEMPLATES_DIR:-}\"}" >/dev/null 2>"$_pe_tmp" || true
+  if [ -s "$_pe_tmp" ]; then
+    cat "$_pe_tmp" >> "$PLUGIN_ERROR_LOG"
+  fi
+  rm -f "$_pe_tmp"
   # Fire session_end so plugins can flush before state is finalized
   _plugins_event session_end "" "" 0
   # Batch crystallize error patterns before session ends

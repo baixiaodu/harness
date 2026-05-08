@@ -616,6 +616,13 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
       # Write phase-failure.json for implement to detect on next run
       PENDING_STORIES_JSON=$(jq -c '[.userStories[] | select(.passes == false) | {id, title}]' "$PRD_FILE" 2>/dev/null || echo "[]")
 
+      # Grab last error lines from the most recent ralph log for diagnostics
+      LATEST_RALPH_LOG=$(ls -t "$RALPH_RUNTIME_DIR"/logs/ralph-*.log 2>/dev/null | head -1)
+      LAST_ERROR_LINES=""
+      if [ -n "$LATEST_RALPH_LOG" ] && [ -f "$LATEST_RALPH_LOG" ]; then
+        LAST_ERROR_LINES=$(grep -E "(ERROR|Traceback|ImportError|ModuleNotFoundError|CRITICAL|FAIL)" "$LATEST_RALPH_LOG" 2>/dev/null | tail -n 5 | sed 's/"/\\"/g' | tr '\n' ' ' || true)
+      fi
+
       cat > "$RALPH_RUNTIME_DIR/phases/phase-failure-${PHASE_NUM}.json" << PHASE_EOF
 {
   "phase": $PHASE_NUM,
@@ -624,7 +631,9 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
   "pendingStories": $PENDING_STORIES_JSON,
   "pendingCount": $PENDING_COUNT,
   "timestamp": "$(date -u +"%Y-%m-%dT%H:%M:%S+08:00")",
-  "recommendation": "$([ "$PENDING_COUNT" -le 3 ] && echo "split_remaining" || echo "redefine_prd")"
+  "recommendation": "$([ "$PENDING_COUNT" -le 3 ] && echo "split_remaining" || echo "redefine_prd")",
+  "logFile": "${LATEST_RALPH_LOG:-}",
+  "lastError": "${LAST_ERROR_LINES:-}"
 }
 PHASE_EOF
 
