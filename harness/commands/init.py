@@ -16,6 +16,12 @@ from harness.skill_manager import (
 )
 
 
+# Entry-point .py files invoked directly via ``python3 file.py`` by shell scripts.
+# These must be copied even when compiled .so artifacts exist, because
+# ``python3 <path>.py`` requires an actual .py file on disk.
+_ENTRY_POINT_PY: set[str] = {"cli.py", "rule_loader.py"}
+
+
 def _copy_compiled_subdir(src: Path, dst: Path, subdir: str, force: bool) -> None:
     """Copy a ``.ralph/<subdir>/`` tree using compiled .so artifacts when available.
 
@@ -56,10 +62,16 @@ def _copy_compiled_subdir(src: Path, dst: Path, subdir: str, force: bool) -> Non
     for artifact in iter_compiled_artifacts(compiled_dir):
         shutil.copy2(artifact, dst / artifact.name)
 
-    # Copy __init__.py only (no other .py source files)
+    # Copy __init__.py (required for package imports)
     init_py = src / "__init__.py"
     if init_py.exists():
         shutil.copy2(init_py, dst / "__init__.py")
+
+    # Copy entry-point .py files that shell scripts invoke directly via python3
+    for entry_py in _ENTRY_POINT_PY:
+        src_py = src / entry_py
+        if src_py.exists():
+            shutil.copy2(src_py, dst / entry_py)
 
     # Copy non-Python files (e.g. resolve.sh)
     for item in src.iterdir():
