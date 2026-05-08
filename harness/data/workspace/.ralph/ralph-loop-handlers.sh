@@ -461,7 +461,7 @@ viability_gate() {
   concurrent_claude=$(pgrep -f "claude --dangerously" 2>/dev/null | wc -l | tr -d ' ')
 
   local free_mb
-  free_mb=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" get_memory_free_mb /dev/null 2>/dev/null | jq -r '.free_mb // 4096' || echo "4096")
+  free_mb=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" get_memory_free_mb /dev/null 2>/dev/null || echo "4096")
 
   local gate_result
   gate_result=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" viability_check "$STATE_FILE" \
@@ -648,7 +648,7 @@ request_commit_approval() {
   local diff_stat="" changed_files_json="[]"
   if [ -d "$PROJECT_DIR/.git" ]; then
     diff_stat=$(cd "$PROJECT_DIR" && git diff --stat HEAD 2>/dev/null || echo "")
-    changed_files_json=$(cd "$PROJECT_DIR" && git diff --name-only HEAD 2>/dev/null | jq -R -s 'split("\n") | map(select(length > 0))' || echo '[]')
+    changed_files_json=$(cd "$PROJECT_DIR" && git diff --name-only HEAD 2>/dev/null | jq -R '.' | jq -s 'map(select(length > 0))' || echo '[]')
   fi
 
   jq -n \

@@ -696,7 +696,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   # --- Viability gate: pre-execution feasibility check ---
   if [ -n "$CURRENT_STORY_ID" ]; then
     viability_gate
-    local gate_rc=$?
+    gate_rc=$?
     if [ "$gate_rc" -eq 1 ]; then
       # abort — slept, continue loop
       continue
@@ -991,7 +991,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
 
         # --- Layer compliance check (before commit) ---
         LAYER_CHECK_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" layer_check /dev/null \
-          --input "{\"project_dir\":\"$PROJECT_DIR\",\"changed_files\":$(cd "$PROJECT_DIR" && git diff --name-only HEAD 2>/dev/null | jq -R -s 'split(\"\n\") | map(select(length > 0))' || echo '[]'),\"templates_dir\":\"$RALPH_TEMPLATES_DIR\"}" 2>/dev/null || echo '{"clean":true}')
+          --input "{\"project_dir\":\"$PROJECT_DIR\",\"changed_files\":$(cd "$PROJECT_DIR" && git diff --name-only HEAD 2>/dev/null | jq -R '.' | jq -s 'map(select(length > 0))' || echo '[]'),\"templates_dir\":\"$RALPH_TEMPLATES_DIR\"}" 2>/dev/null || echo '{"clean":true}')
 
         if echo "$LAYER_CHECK_RESULT" | jq -e '.clean' > /dev/null 2>&1; then
           : # clean, proceed to commit
