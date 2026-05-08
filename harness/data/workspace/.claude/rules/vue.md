@@ -1,3 +1,28 @@
+---
+id: vue
+name: Vue Frontend
+description: Vue 3 + TypeScript frontend rules
+match:
+  files:
+    - frontend/package.json
+quality_gates:
+  - id: browser-qa
+    scope: ui
+    keywords:
+      - browser qa
+      - screenshot
+      - visual fidelity
+      - design match
+    message: "UI story — acceptance criteria should include Browser QA / visual fidelity check"
+    required_criterion: "Run Browser QA — take screenshot and compare with design reference"
+prompt_rules:
+  - 'Vue 3: use <script setup lang="ts"> with defineProps/defineEmits'
+  - UI stories require Browser QA (screenshot + side-by-side design comparison)
+  - data-testid naming — {component}-{element}-{action}
+  - Scoped styles (<style scoped>); CSS variables for theming
+  - Ant Design Vue v4+ import-on-demand; Pinia for state; Axios with interceptors
+---
+
 # Vue3 Frontend
 
 - Composition API with `<script setup lang="ts">`; `defineProps<{...}>()` + `defineEmits<{...}>()`

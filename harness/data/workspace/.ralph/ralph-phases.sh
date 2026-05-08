@@ -383,6 +383,12 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
         # Check if manifest has task IDs — convert to concrete stories
         M_TASKS=$(echo "$M_PHASE" | jq -r '.tasks // [] | if type == "array" then . else [] end')
 
+        # Load stack rules from rules/ directory (extensible per project)
+        STACK_RULES=$(python3 "$RALPH_TEMPLATES_DIR/lib/rule_loader.py" get-prompt-rules "$PROJECT_DIR" "$WORKSPACE_DIR/.claude/rules" 2>/dev/null || echo "")
+        if [ -n "$STACK_RULES" ]; then
+          STACK_RULES="\n\n## Stack Rules\n$STACK_RULES"
+        fi
+
         echo "  [recovery-L2] Generating prd.json from manifest for phase $PHASE_NUM"
 
         if [ "$M_TASKS" != "[]" ] && [ "$M_TASKS" != "" ]; then
@@ -390,6 +396,7 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
           echo "$M_TASKS" | jq --arg title "$M_TITLE" \
                                  --arg branch "$M_BRANCH" \
                                  --arg desc "$M_DESC" \
+                                 --arg stack_rules "$STACK_RULES" \
                                  --argjson num "$PHASE_NUM" \
                                  --argjson total "$TOTAL_PHASES" \
             '{
@@ -399,7 +406,7 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
                 . as $tasks | range(0; ($tasks | length)) | {
                   id: $tasks[.],
                   title: ("Implement " + $tasks[.] + " for " + $title),
-                  description: ("Phase: " + $title + " — " + $desc),
+                  description: ("Phase: " + $title + " — " + $desc + $stack_rules),
                   acceptanceCriteria: [
                     "Read the phase plan and understand the scope for " + $tasks[.],
                     "Implement the required functionality",
@@ -430,6 +437,7 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
           jq -n --arg title "$M_TITLE" \
                  --arg branch "$M_BRANCH" \
                  --arg desc "$M_DESC" \
+                 --arg stack_rules "$STACK_RULES" \
                  --argjson num "$PHASE_NUM" \
                  --argjson total "$TOTAL_PHASES" \
             '{
@@ -439,7 +447,7 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
                 {
                   "id": "US-GEN-001",
                   "title": "Generate user stories for this phase",
-                  "description": ("Phase: " + $title + "\nDescription: " + $desc + "\n\nAction: Read the project context, understand the phase scope, and update this prd.json with concrete user stories. Then mark this story as passes:true so the next iteration picks up real work.\n\nCRITICAL: Keep stories SMALL and FOCUSED. Each story must be completable within ~15 minutes (one timeout window). Rules:\n- Maximum 5 acceptance criteria per story\n- One story = one endpoint, one page, one component, or one config file\n- If a feature spans multiple subsystems, split it\n- Avoid stories like 'Implement all CRUD operations' — these WILL timeout"),
+                  "description": ("Phase: " + $title + "\nDescription: " + $desc + $stack_rules + "\n\nAction: Read the project context, understand the phase scope, and update this prd.json with concrete user stories. Then mark this story as passes:true so the next iteration picks up real work.\n\nCRITICAL: Keep stories SMALL and FOCUSED. Each story must be completable within ~15 minutes (one timeout window). Rules:\n- Maximum 5 acceptance criteria per story\n- One story = one endpoint, one page, one component, or one config file\n- If a feature spans multiple subsystems, split it\n- Avoid stories like 'Implement all CRUD operations' — these WILL timeout"),
                   "acceptanceCriteria": [
                     "Update prd.json with concrete user stories (aim for 3-7 stories per phase)",
                     "Each story has: id, title, description, acceptanceCriteria (≤5), priority, passes:false",

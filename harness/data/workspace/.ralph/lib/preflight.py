@@ -169,6 +169,26 @@ def run_preflight(
                 detail=f"Auto-populated {pop_result['stories_updated']} empty description(s) from acceptance criteria",
             ))
 
+    # 9. Story quality gate validation
+    if prd_file.exists() and resolved_project_dir:
+        try:
+            qg_supplemented = validate_story_quality_gates(prd_file, Path(resolved_project_dir))
+            if qg_supplemented:
+                checks.append(PreflightCheck(
+                    name="prd_quality_gates", status="warn",
+                    detail=f"Auto-supplemented {len(qg_supplemented)} criteria: {'; '.join(qg_supplemented[:3])}{'...' if len(qg_supplemented) > 3 else ''}",
+                ))
+            else:
+                checks.append(PreflightCheck(
+                    name="prd_quality_gates", status="pass",
+                    detail="All stories have required quality gates in acceptance criteria",
+                ))
+        except Exception as e:
+            checks.append(PreflightCheck(
+                name="prd_quality_gates", status="warn",
+                detail=f"Could not validate quality gates: {e}",
+            ))
+
     # Determine overall result
     has_fail = any(c.status == "fail" for c in checks)
     project_name = os.path.basename(resolved_project_dir) if resolved_project_dir else ""
@@ -324,3 +344,54 @@ def auto_populate_descriptions(prd_file: Path) -> dict[str, Any]:
             raise
 
     return {"updated": updated > 0, "stories_updated": updated}
+
+
+_RULES_DIR = Path(__file__).parent.parent.parent / ".claude" / "rules"
+
+
+def validate_story_quality_gates(
+    prd_file: Path, project_dir: Path
+) -> list[str]:
+    """Check and auto-supplement story acceptance criteria against extensible rules.
+
+    Reads prd.json, supplements missing criteria, writes back if changed.
+    Returns list of human-readable supplement descriptions (empty if none).
+    """
+    try:
+        data = json.loads(prd_file.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return []
+
+    stories = data.get("userStories", [])
+    if not stories:
+        return []
+
+    supplemented: list[str] = []
+    try:
+        from lib.rule_loader import supplement_story_criteria
+        rules_dir = _RULES_DIR if _RULES_DIR.is_dir() else None
+        if rules_dir:
+            for story in stories:
+                supplemented.extend(supplement_story_criteria(story, project_dir, rules_dir))
+    except Exception:
+        # Fallback: hardcoded lint supplement when rule_loader is unavailable
+        for story in stories:
+            sid = story.get("id", "unknown")
+            criteria_raw = story.get("acceptanceCriteria", [])
+            criteria_lower = [str(c).lower() for c in criteria_raw]
+            is_code_story = not str(sid).startswith(("DOC", "CONFIG", "SETUP", "INIT"))
+            if is_code_story and not any("lint" in c for c in criteria_lower):
+                criterion = "Run lint command and fix all errors"
+                criteria_raw.append(criterion)
+                supplemented.append(f"{sid}: added '{criterion}'")
+
+    if supplemented:
+        tmp = prd_file.with_suffix(prd_file.suffix + ".tmp")
+        try:
+            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            tmp.rename(prd_file)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
+
+    return supplemented

@@ -332,6 +332,102 @@ constraints:
     critical: true
     agents: [reviewer]
 
+  # ========================================================================
+  # Domain: code_quality
+  # ========================================================================
+  - id: cq-type-check
+    domain: code_quality
+    name: "Type-check before completion"
+    forbidden: "Mark passes:true without running the project's type-check command"
+    required: "Run the project's type-check command and fix ALL errors before marking passes:true"
+    severity: block
+    critical: true
+    agents: [coding]
+
+  - id: cq-lint-pass
+    domain: code_quality
+    name: "Lint must pass"
+    forbidden: "Commit code with lint errors or disable lint rules to bypass"
+    required: "Run lint command and fix all errors. Never use @ts-ignore, @ts-expect-error, or eslint-disable without explicit justification in a comment"
+    severity: block
+    critical: true
+    agents: [coding]
+    audit:
+      tool: Bash
+      pattern: "@ts-ignore|@ts-expect-error|eslint-disable"
+
+  - id: cq-test-coverage
+    domain: code_quality
+    name: "Tests for new services and components"
+    forbidden: "Add a new Service, Composable, or Component without a corresponding test file"
+    required: "Every new public function, class, or component MUST have a test. Backend: *.spec.ts covering all public methods. Frontend: *.test.ts covering props, emits, and interactions"
+    severity: warn
+    critical: false
+    agents: [coding]
+
+  - id: cq-no-mixed-changes
+    domain: code_quality
+    name: "Atomic commits"
+    forbidden: "Mix unrelated changes in a single commit (e.g., refactor + feature + bug fix together)"
+    required: "Each commit does ONE thing. If you fix a bug and refactor code, split into two commits"
+    severity: warn
+    critical: false
+    agents: [coding]
+
+  - id: cq-no-secrets
+    domain: code_quality
+    name: "No secrets in code"
+    forbidden: "Hardcode API keys, tokens, passwords, or credentials in source files"
+    required: "Use environment variables or config files excluded by .gitignore. Never commit .env files"
+    severity: block
+    critical: true
+    agents: [coding, init]
+    audit:
+      tool: Bash
+      pattern: "(?i)(api[_-]?key|token|password|secret)\s*[:=]\s*[\"'][^\"']{8,}[\"']"
+
+  # ========================================================================
+  # Domain: stack_specific
+  # ========================================================================
+  - id: ss-ts-strict
+    domain: stack_specific
+    name: "TypeScript strict mode"
+    forbidden: "Use any, implicit any types, or untyped function parameters in TypeScript"
+    required: "Enable strict mode. Define interfaces for all props, state, and return types. Use explicit types on all public function signatures"
+    severity: warn
+    critical: true
+    agents: [coding]
+    audit:
+      tool: Bash
+      pattern: "as\s+any|:\s*any\s*[,;=)]|function\s+\w+\s*\([^)]*\)\s*(?!\s*:)"
+
+  - id: ss-vue-script-setup
+    domain: stack_specific
+    name: "Vue 3 Composition API with script setup"
+    forbidden: "Use Options API, mixins, or untyped props in Vue components"
+    required: "Use <script setup lang=ts> with defineProps<{...}>() and defineEmits<{...}>() for all new components"
+    severity: warn
+    critical: false
+    agents: [coding]
+
+  - id: ss-nestjs-thin-controller
+    domain: stack_specific
+    name: "NestJS thin controllers"
+    forbidden: "Put business logic in controllers or access repositories directly from controllers"
+    required: "Controllers delegate to services. Use DTOs with class-validator + whitelist + forbidNonWhitelisted. One module per feature domain"
+    severity: warn
+    critical: false
+    agents: [coding]
+
+  - id: ss-python-type-hints
+    domain: stack_specific
+    name: "Python type hints"
+    forbidden: "Write Python functions without type hints on public signatures"
+    required: "All public functions and methods must have type hints. Use from __future__ import annotations for forward references"
+    severity: warn
+    critical: false
+    agents: [coding]
+
 # ---------------------------------------------------------------------------
 # Runtime audit rules for tool_audit.py deny-list
 # These are automatically compiled into regex patterns and checked against
@@ -479,14 +575,30 @@ dependencies:
 # ---------------------------------------------------------------------------
 # Architectural layer rules — enforced by layer_guard.py before commit
 # Define which file layers may NOT import from other layers.
-# Empty by default; populate per-project.
 # ---------------------------------------------------------------------------
-layer_rules: []
-# Example:
-# layer_rules:
-#   - from: "frontend/src/**"
-#     to: ["backend/src/**"]
-#     description: "Frontend must not import backend directly"
-#   - from: "src/views/**"
-#     to: ["src/models/**", "src/repositories/**"]
-#     description: "Views must not access data layer directly"
+layer_rules:
+  # Fullstack projects: frontend/backend separation
+  - from: "frontend/src/**"
+    to: ["backend/src/**"]
+    description: "Frontend must not import backend source directly"
+
+  - from: "backend/src/**"
+    to: ["frontend/src/**"]
+    description: "Backend must not import frontend source directly"
+
+  # NestJS / layered architecture: views/controllers cannot access repositories directly
+  - from: "**/controllers/**"
+    to: ["**/repositories/**", "**/models/**"]
+    description: "Controllers must not access data layer directly — go through services"
+
+  - from: "**/views/**"
+    to: ["**/repositories/**", "**/models/**", "**/services/**"]
+    description: "Views must not access data or service layers directly"
+
+  # API / import boundaries: API client must not import stores (avoid circular deps)
+  - from: "**/api/**"
+    to: ["**/stores/**"]
+    description: "API client layer must not import store layer (risk of circular dependency)"
+
+  # Common utilities can be imported by anyone — no restrictions
+  # Add project-specific rules below as needed

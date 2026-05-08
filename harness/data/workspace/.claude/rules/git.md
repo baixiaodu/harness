@@ -1,3 +1,27 @@
+---
+id: common
+name: Common Quality Gates
+description: Universal rules for all code stories
+match:
+  always: true
+quality_gates:
+  - id: lint
+    scope: code
+    exclude_story_prefixes:
+      - DOC
+      - CONFIG
+      - SETUP
+      - INIT
+    keywords:
+      - lint
+    message: "Code story — acceptance criteria should include 'Run lint command'"
+    required_criterion: "Run lint command and fix all errors"
+prompt_rules:
+  - Run lint and type-check (if applicable) before marking passes:true
+  - Keep commits small and focused — one logical change per commit
+  - Never commit with known failures or bypass pre-commit hooks
+---
+
 # Git Workflow
 
 ## Git Repository Layout
