@@ -3,9 +3,9 @@ title: "Wiki Skills & Memory Boundary"
 description: "Three wiki skills (ingest/lint/query) and their strict separation from MEMORY.md operational experience"
 type: concept
 tags: [wiki, memory, boundary, ingest, lint, query]
-sources: []
+sources: [harness/data/workspace/.ralph/lib/wiki_context.py, harness/data/workspace/.ralph/lib/prompt_assembly.py]
 created: 2026-04-28
-updated: 2026-04-28
+updated: 2026-05-08
 related: [ralph-engine.md]
 ---
 

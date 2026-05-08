@@ -3,9 +3,9 @@ title: "Ralph Engine Architecture"
 description: "Stateless-iteration autonomous coding agent with file-based persistence and Lost-in-the-Middle prompt assembly"
 type: concept
 tags: [ralph, architecture, prompt, state, agent]
-sources: [code-diff]
+sources: [harness/data/workspace/.ralph/ralph.sh, harness/data/workspace/.ralph/ralph-runner.sh, harness/data/workspace/.ralph/lib/prompt_assembly.py, harness/data/workspace/.ralph/lib/schemas.py, harness/data/workspace/.ralph/lib/state.py, harness/data/workspace/.ralph/lib/recovery.py]
 created: 2026-04-28
-updated: 2026-04-29
+updated: 2026-05-08
 related: [wiki-skills-boundary.md, harness-cli.md]
 ---
 

@@ -23,7 +23,11 @@ from lib.constraints import (
 )
 from lib.context_history import build_context_injection
 from lib.tool_schemas import format_schemas_as_markdown
-from lib.wiki_context import build_wiki_injection, build_proactive_wiki_injection
+from lib.wiki_context import (
+    build_file_index_injection,
+    build_proactive_wiki_injection,
+    build_wiki_injection,
+)
 
 
 def assemble_prompt(
@@ -44,12 +48,13 @@ def assemble_prompt(
       4. Agent-specific prompt (task descriptions, formats, reference tables)
       5. Tool schemas
       6. Progress file injection (Codebase Patterns + recent progress — head)
-      7. Wiki availability hint (if wiki/ exists — head, ~50 tokens)
+      7. Wiki injection (proactive content or lightweight hint)
+      7b. File index injection (wiki sources → precise file pointers)
       8. Context history injection
       9. CRITICAL constraints reminder (tail)
 
     Critical constraints appear in both position 3 (within full constraints)
-    and position 7 (at the very end), maximizing the chance the model
+    and position 9 (at the very end), maximizing the chance the model
     remembers and follows them.
     """
     parts: list[str] = []
@@ -130,6 +135,15 @@ def assemble_prompt(
         wiki_injection = build_wiki_injection(workspace_root)
         if wiki_injection:
             parts.append(wiki_injection)
+
+    # 7b. File index injection — precise file pointers from wiki sources
+    file_index_disabled = os.environ.get("RALPH_WIKI_FILE_INDEX", "true").lower() in ("false", "0", "no")
+    if not file_index_disabled and story_id and prd_file and prd_file.exists():
+        file_index = build_file_index_injection(
+            workspace_root, project_dir, prd_file, story_id
+        )
+        if file_index:
+            parts.append(file_index)
 
     # 8. Context history injection
     context_injection = build_context_injection(runtime_dir, max_entries=3)

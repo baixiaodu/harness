@@ -3,9 +3,9 @@ title: "Discovery System"
 description: "Auto-discovery of workspace, projects, templates dirs, and runtime dirs via environment variables and directory walk algorithms"
 type: concept
 tags: [discovery, workspace, project, templates, runtime, env-vars, directory-walk]
-sources: []
+sources: [harness/discovery.py, harness/data/workspace/.ralph/lib/cli.py]
 created: 2026-04-28
-updated: 2026-04-28
+updated: 2026-05-08
 related: [templates-system.md, harness-cli.md, ralph-engine.md]
 ---
 

@@ -3,9 +3,9 @@ title: "Wiki Engine"
 description: "Python wiki engine with page management, index tracking, lint checks, and git diff sync for the harness knowledge base"
 type: entity
 tags: [wiki, page, index, lint, sync, knowledge-base, frontmatter]
-sources: [harness/wiki/]
+sources: [harness/wiki/page.py, harness/wiki/index.py, harness/wiki/lint.py, harness/wiki/sync.py, harness/wiki/log.py]
 created: 2026-04-29
-updated: 2026-04-29
+updated: 2026-05-08
 related: [wiki-skills-boundary.md]
 ---
 

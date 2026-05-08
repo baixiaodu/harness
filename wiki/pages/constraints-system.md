@@ -3,9 +3,9 @@ title: "Constraints System"
 description: "Behavioral constraints engine: 9 domains, 24 constraints, 14 audit rules, per-agent filtering, Lost-in-the-Middle dual rendering, and overseer alert mapping"
 type: concept
 tags: [constraints, yaml, audit, overseer, rendering, prompt, behavioral]
-sources: []
+sources: [harness/data/workspace/.ralph/lib/constraints.py, harness/data/workspace/.ralph/constraints.yaml, harness/data/workspace/.ralph/lib/tool_audit.py, harness/data/workspace/.ralph/lib/overseer.py]
 created: 2026-04-28
-updated: 2026-04-28
+updated: 2026-05-08
 related: [ralph-engine.md, templates-system.md]
 ---
 

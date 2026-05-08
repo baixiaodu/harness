@@ -258,6 +258,173 @@ def build_proactive_wiki_injection(
     return "\n".join(parts)
 
 
+# ---------------------------------------------------------------------------
+# File index injection — precise file pointers from wiki sources
+# ---------------------------------------------------------------------------
+
+_MAX_PREVIEW_LINES = 30
+_MAX_PREVIEW_FILES = 3
+_FILE_INDEX_MAX_PAGES = 3
+
+
+def build_file_index_injection(
+    workspace_root: str | Path,
+    project_dir: Path,
+    prd_file: Path,
+    story_id: str,
+) -> str:
+    """Build a file index from wiki sources matched to story keywords.
+
+    Matches story keywords to wiki pages, then extracts the ``sources``
+    field from matched pages and their ``related`` pages. Existing small
+    files get inline previews to save Read tool calls.
+
+    Returns a markdown block listing relevant files with instructions,
+    or empty string if no matches.
+    """
+    keywords = _extract_keywords(prd_file, story_id)
+    if not keywords:
+        return ""
+
+    ws = Path(workspace_root)
+    all_sources: dict[str, str] = {}  # source path -> wiki page title
+    related_queue: set[tuple[str, Path]] = set()  # (filename, pages_dir)
+
+    for wiki_dir in [ws / "wiki", _harness_root_wiki()]:
+        if wiki_dir is None or not wiki_dir.is_dir():
+            continue
+        index_path = wiki_dir / "index.md"
+        pages_dir = wiki_dir / "pages"
+        if not index_path.exists() or not pages_dir.is_dir():
+            continue
+
+        try:
+            from harness.wiki.sync import pull_relevant_pages
+            matches = pull_relevant_pages(
+                index_path, keywords, top_n=_FILE_INDEX_MAX_PAGES
+            )
+        except (ImportError, Exception):
+            continue
+
+        for match in matches:
+            title = match.get("title", "")
+            filename = match.get("filename", "")
+
+            for src in match.get("sources", []):
+                if src and src not in all_sources:
+                    all_sources[src] = title
+
+            if filename:
+                related_queue.add((filename, pages_dir))
+
+    # Extract sources from related pages (one level deep)
+    for filename, pages_dir in related_queue:
+        page_path = pages_dir / filename
+        if not page_path.exists():
+            continue
+        try:
+            from harness.wiki.page import parse_page
+            fm, _ = parse_page(page_path)
+            base_title = fm.title or filename
+            for related in fm.related:
+                if not related.endswith(".md"):
+                    related += ".md"
+                rel_path = pages_dir / related
+                if rel_path.exists():
+                    rel_fm, _ = parse_page(rel_path)
+                    for src in rel_fm.sources:
+                        if src and src not in all_sources:
+                            all_sources[src] = rel_fm.title or base_title
+        except Exception:
+            continue
+
+    if not all_sources:
+        return ""
+
+    # Resolve source paths to actual files
+    resolved: list[tuple[str, str, Path | None]] = []
+    for src, title in all_sources.items():
+        src_clean = src.strip().lstrip("/")
+        # Reject traversal / absolute paths for safety
+        if ".." in src_clean or src.startswith("/"):
+            continue
+
+        candidates = [
+            project_dir / src_clean,
+            ws / src_clean,
+        ]
+        found: Path | None = None
+        for c in candidates:
+            if c.exists() and c.is_file():
+                found = c
+                break
+        resolved.append((src_clean, title, found))
+
+    if not resolved:
+        return ""
+
+    lines = ["\n## File Index (from Wiki)\n"]
+    lines.append(
+        "The following files are referenced by wiki pages matched to this story. "
+        "**Start by reading these files** before using Glob or Grep to discover "
+        "the codebase.\n"
+    )
+    lines.append("| File | Wiki Page | Status |")
+    lines.append("|------|-----------|--------|")
+
+    existing_count = 0
+    preview_candidates: list[tuple[str, Path]] = []
+
+    for src_clean, title, found in sorted(resolved, key=lambda x: x[0]):
+        if found:
+            status = "exists"
+            existing_count += 1
+            try:
+                file_lines = found.read_text(encoding="utf-8").splitlines()
+                if len(file_lines) <= 50:
+                    preview_candidates.append((src_clean, found))
+            except Exception:
+                pass
+        else:
+            status = "not found"
+        lines.append(f"| `{src_clean}` | {title} | {status} |")
+
+    lines.append("")
+    lines.append(
+        f"> **Instruction**: Read the {existing_count} existing file(s) above first. "
+        "Only use Glob/Grep if you need additional context beyond these files.\n"
+    )
+
+    previews = preview_candidates[:_MAX_PREVIEW_FILES]
+    if previews:
+        lines.append("### Quick Previews (small files)\n")
+        for src_clean, found in previews:
+            try:
+                content = found.read_text(encoding="utf-8")
+                file_lines = content.splitlines()
+                preview_text = "\n".join(file_lines[:_MAX_PREVIEW_LINES])
+                if len(file_lines) > _MAX_PREVIEW_LINES:
+                    preview_text += (
+                        f"\n... ({len(file_lines) - _MAX_PREVIEW_LINES} more lines)"
+                    )
+
+                ext = found.suffix.lstrip(".")
+                lang = ext if ext in {
+                    "ts", "tsx", "js", "jsx", "py", "vue",
+                    "css", "scss", "json", "yaml", "yml", "sh", "md",
+                } else ""
+
+                lines.append(f"**{src_clean}** ({len(file_lines)} lines):")
+                lines.append(f"```{lang}")
+                lines.append(preview_text)
+                lines.append("```")
+                lines.append("")
+            except Exception:
+                continue
+
+    return "\n".join(lines)
+
+
 def _harness_root_wiki() -> Path | None:
     """Find harness root wiki directory."""
     root = _harness_root()

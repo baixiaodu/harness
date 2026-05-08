@@ -232,6 +232,7 @@ def pull_relevant_pages(
                 "title": entry.title,
                 "score": round(score, 2),
                 "tags": entry.tags,
+                "sources": entry.sources,
             })
 
     scored.sort(key=lambda x: x["score"], reverse=True)

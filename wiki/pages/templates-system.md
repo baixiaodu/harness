@@ -3,9 +3,9 @@ title: "Templates System"
 description: "Runtime infrastructure template (.ralph/) with init/sync lifecycle and prompt assembly engine"
 type: concept
 tags: [template, init, sync, ralph, prompt-assembly, discovery]
-sources: []
+sources: [harness/data/workspace/.ralph/lib/prompt_assembly.py, harness/data/workspace/.ralph/lib/cli.py, harness/data/workspace/.ralph/ralph.sh, harness/data/workspace/.ralph/ralph-runner.sh, harness/data/workspace/.ralph/constraints.yaml]
 created: 2026-04-28
-updated: 2026-04-28
+updated: 2026-05-08
 related: [ralph-engine.md, harness-cli.md, discovery-system.md, constraints-system.md]
 ---
 

@@ -3,9 +3,9 @@ title: "Harness CLI Commands & Workspace"
 description: "harness CLI commands (init/new/sync/run) and workspace directory structure"
 type: concept
 tags: [harness, cli, init, new, workspace, structure]
-sources: [code-diff]
+sources: [harness/cli.py, harness/data/workspace/.ralph/lib/cli.py]
 created: 2026-04-28
-updated: 2026-04-29
+updated: 2026-05-08
 related: [ralph-engine.md]
 ---
 
