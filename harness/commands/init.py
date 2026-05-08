@@ -73,6 +73,14 @@ def _copy_compiled_subdir(src: Path, dst: Path, subdir: str, force: bool) -> Non
         if src_py.exists():
             shutil.copy2(src_py, dst / entry_py)
 
+    # Copy .py source files as ABI fallback — when runtime Python minor version
+    # doesn't match the compiled extension ABI tag, Python automatically skips
+    # the .so and loads the .py source instead.
+    for py_file in sorted(src.glob("*.py")):
+        if py_file.name == "__init__.py" or py_file.name in _ENTRY_POINT_PY:
+            continue
+        shutil.copy2(py_file, dst / py_file.name)
+
     # Copy non-Python files (e.g. resolve.sh)
     for item in src.iterdir():
         if item.suffix not in (".py", ".pyc", ".pyo", ".c") and not item.is_dir():
