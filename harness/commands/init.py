@@ -23,72 +23,54 @@ _ENTRY_POINT_PY: set[str] = {"cli.py", "rule_loader.py"}
 
 
 def _copy_compiled_subdir(src: Path, dst: Path, subdir: str, force: bool) -> None:
-    """Copy a ``.ralph/<subdir>/`` tree using compiled .so artifacts when available.
+    """Deploy ``.ralph/<subdir>/`` by copying sources and compiling in-place.
 
-    Falls back to deploying .py sources if no compiled artifacts exist for
-    the current platform+Python ABI. ``force`` only matters on the .py
-    fallback path (controls overwrite of existing destination files).
+    Steps:
+      1. Copy all source files (.py + non-Python) to the destination.
+      2. Run Cython compilation *in the destination* so the produced .so
+         exactly matches the runtime Python ABI.
+      3. On success, remove compiled .py sources (keep ``__init__.py`` and
+         entry-point files that shell scripts invoke via ``python3 file.py``).
+      4. If Cython is unavailable or compilation fails, keep .py sources as
+         a fallback — the code still works, just without the speedup.
+
+    This eliminates ABI-mismatch issues (cpython-314 .so on Python 3.13)
+    because compilation happens on the target machine.
     """
-    from harness.compile import (
-        get_compiled_subdir,
-        get_platform_key,
-        get_python_tag,
-        iter_compiled_artifacts,
-    )
+    from harness.compile import compile_at_runtime
 
-    compiled_dir = get_compiled_subdir(subdir)
-
-    if compiled_dir is None:
-        # No compiled artifacts for this platform+Python — copy .py as-is (fallback)
-        if not dst.exists():
-            shutil.copytree(src, dst, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
-        elif force:
-            shutil.rmtree(dst)
-            shutil.copytree(src, dst, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
-        else:
-            for item in src.iterdir():
-                if item.name == '__pycache__':
-                    continue
-                _copy_template(item, dst / item.name, force=force)
-        print(warn(
-            f"No pre-compiled .so for .ralph/{subdir}/ "
-            f"({get_python_tag()} on {get_platform_key()}) — deploying .py sources"
-        ))
-        return
-
+    # 1. Deploy source files to destination
     dst.mkdir(parents=True, exist_ok=True)
-
-    # Copy compiled artifacts matching the current Python ABI tag only
-    for artifact in iter_compiled_artifacts(compiled_dir):
-        shutil.copy2(artifact, dst / artifact.name)
-
-    # Copy __init__.py (required for package imports)
-    init_py = src / "__init__.py"
-    if init_py.exists():
-        shutil.copy2(init_py, dst / "__init__.py")
-
-    # Copy entry-point .py files that shell scripts invoke directly via python3
-    for entry_py in _ENTRY_POINT_PY:
-        src_py = src / entry_py
-        if src_py.exists():
-            shutil.copy2(src_py, dst / entry_py)
-
-    # Copy .py source files as ABI fallback — when runtime Python minor version
-    # doesn't match the compiled extension ABI tag, Python automatically skips
-    # the .so and loads the .py source instead.
-    for py_file in sorted(src.glob("*.py")):
-        if py_file.name == "__init__.py" or py_file.name in _ENTRY_POINT_PY:
-            continue
-        shutil.copy2(py_file, dst / py_file.name)
-
-    # Copy non-Python files (e.g. resolve.sh)
     for item in src.iterdir():
-        if item.suffix not in (".py", ".pyc", ".pyo", ".c") and not item.is_dir():
-            shutil.copy2(item, dst / item.name)
+        if item.name == '__pycache__':
+            continue
+        if item.is_dir():
+            # Subdirectories (e.g. lib/rules/) — shallow copy, not recursive
+            # because COMPILED_SUBDIRS only covers top-level dirs under .ralph/
+            sub_dst = dst / item.name
+            sub_dst.mkdir(parents=True, exist_ok=True)
+            for sub_item in item.iterdir():
+                if sub_item.name == '__pycache__':
+                    continue
+                shutil.copy2(sub_item, sub_dst / sub_item.name)
+            continue
+        dst_item = dst / item.name
+        if dst_item.exists() and not force:
+            continue
+        shutil.copy2(item, dst_item)
 
-    so_count = len(list(dst.glob("*.so"))) + len(list(dst.glob("*.pyd")))
-    py_count = len(list(dst.glob("*.py")))
-    print(info(f"  .ralph/{subdir}/: {so_count} compiled .so + {py_count} .py"))
+    # 2. Compile .py → .so in-place (runtime compilation for exact ABI match)
+    compiled = compile_at_runtime(dst, entry_points=_ENTRY_POINT_PY)
+
+    if compiled:
+        so_count = len(list(dst.glob("*.so"))) + len(list(dst.glob("*.pyd")))
+        py_count = len(list(dst.glob("*.py")))
+        print(info(f"  .ralph/{subdir}/: {so_count} compiled .so + {py_count} .py (runtime compiled)"))
+    else:
+        py_count = len(list(dst.glob("*.py")))
+        print(warn(
+            f"  .ralph/{subdir}/: {py_count} .py (Cython unavailable — using source)"
+        ))
 
 
 def _copy_compiled_lib(src: Path, dst: Path, force: bool) -> None:

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "harness"
-version = "0.1.84"
+version = "0.1.85"
 description = "Open Harness CLI — autonomous agent orchestration toolkit"
 readme = "README.md"
 license = {text = "MIT"}
@@ -12,6 +12,8 @@ requires-python = ">=3.10"
 dependencies = [
     "pydantic>=2.0",
     "pyyaml>=6.0",
+    "setuptools>=61.0",
+    "cython>=3.0",
 ]
 
 [project.optional-dependencies]
