@@ -60,4 +60,4 @@ harness/data/compiled/**/MANIFEST
 
 .history/
 **/node_modules/
-.playwright-mcp/
+.playwright-mcp/dashboard/coverage/
