@@ -349,7 +349,7 @@ fi
 # --- Post-recovery progress verification (via Python IPC) ---
 if [ -f "$STATE_FILE" ]; then
   POST_RECOVERY=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" iteration_check_post_recovery "$STATE_FILE" \
-    --input "{\"prd_file\":\"$PRD_FILE\",\"max_failures\":4}" 2>/dev/null || echo '{"should_skip":false}')
+    --input "{\"prd_file\":\"$PRD_FILE\",\"max_failures\":${RALPH_POST_RECOVERY_MAX:-6}}" 2>/dev/null || echo '{"should_skip":false}')
   if echo "$POST_RECOVERY" | jq -e '.should_skip' > /dev/null 2>&1; then
     RECOVERY_STORY=$(echo "$POST_RECOVERY" | jq -r '.story_id // ""')
     RECOVERY_FAILURES=$(echo "$POST_RECOVERY" | jq -r '.failure_count // 0')
@@ -499,10 +499,13 @@ fi
 # This prevents early stories from starving later ones.
 TOTAL_STORIES=$(jq '[.userStories[] | select(.passes == false)] | length' "$PRD_FILE" 2>/dev/null || echo "1")
 if [ "$TOTAL_STORIES" -eq 0 ]; then TOTAL_STORIES=1; fi
-STORY_ITER_BUDGET=$(( (MAX_ITERATIONS + TOTAL_STORIES - 1) / TOTAL_STORIES ))
-# Ensure minimum 3 iterations per story
-[ "$STORY_ITER_BUDGET" -lt 3 ] && STORY_ITER_BUDGET=3
-MAX_STORY_ATTEMPTS=3  # Max consecutive timeouts before auto-skip
+# Budget multiplier allows env-var tuning; default 2x gives stories more room.
+RALPH_BUDGET_MULTIPLIER="${RALPH_BUDGET_MULTIPLIER:-2}"
+STORY_ITER_BUDGET=$(( (MAX_ITERATIONS * RALPH_BUDGET_MULTIPLIER) / TOTAL_STORIES ))
+# Ensure minimum budget per story — raised from 3 to 5
+RALPH_MIN_STORY_BUDGET="${RALPH_MIN_STORY_BUDGET:-5}"
+[ "$STORY_ITER_BUDGET" -lt "$RALPH_MIN_STORY_BUDGET" ] && STORY_ITER_BUDGET=$RALPH_MIN_STORY_BUDGET
+MAX_STORY_ATTEMPTS="${RALPH_MAX_STORY_ATTEMPTS:-5}"
 echo "  Story budget: $STORY_ITER_BUDGET iterations per story ($TOTAL_STORIES pending stories, $MAX_ITERATIONS total)"
 _log_event "INFO" "ralph" "story_budget" "{\"total_stories\":$TOTAL_STORIES,\"budget_per_story\":$STORY_ITER_BUDGET,\"max_iterations\":$MAX_ITERATIONS}"
 
@@ -542,17 +545,17 @@ else
   TIMEOUT_CMD=""
 fi
 
-# Timeout configuration (seconds)
-DEFAULT_TIMEOUT=1200     # 20 minutes for normal stories (was 900)
-LONG_TIMEOUT=1800        # 30 minutes for US-FINAL
+# Timeout configuration (seconds) — env-var tunable
+DEFAULT_TIMEOUT="${RALPH_DEFAULT_TIMEOUT:-1200}"     # 20 minutes for normal stories
+LONG_TIMEOUT="${RALPH_LONG_TIMEOUT:-1800}"           # 30 minutes for US-FINAL
 CURRENT_TIMEOUT=$DEFAULT_TIMEOUT
 
 # Counter state passed as JSON through iterations (Python IPC reads/writes this)
 COUNTERS_JSON='{"consecutive_timeouts":0,"consecutive_idle":0,"consecutive_no_changes":0,"consecutive_identical_error":0,"pause_cycles":0}'
-MAX_CONSECUTIVE_TIMEOUTS=3
-MAX_CONSECUTIVE_IDLE=3
-MAX_CONSECUTIVE_NO_CHANGES=5
-MAX_CONSECUTIVE_IDENTICAL_ERROR=3
+MAX_CONSECUTIVE_TIMEOUTS="${RALPH_MAX_CONSECUTIVE_TIMEOUTS:-5}"
+MAX_CONSECUTIVE_IDLE="${RALPH_MAX_CONSECUTIVE_IDLE:-4}"
+MAX_CONSECUTIVE_NO_CHANGES="${RALPH_MAX_CONSECUTIVE_NO_CHANGES:-7}"
+MAX_CONSECUTIVE_IDENTICAL_ERROR="${RALPH_MAX_CONSECUTIVE_IDENTICAL_ERROR:-4}"
 MAX_PAUSE_CYCLES=10
 LAST_COMMIT_HASH="$RALPH_RUNTIME_DIR/diagnostics/.last-commit-hash"
 LAST_ERROR_HASH_FILE="$RALPH_RUNTIME_DIR/diagnostics/.last-error-hash"

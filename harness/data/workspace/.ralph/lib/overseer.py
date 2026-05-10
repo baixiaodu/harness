@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from datetime import datetime
@@ -60,9 +61,13 @@ def _suggested_for_alert(alert_type: str, fallback: str = "") -> str:
 # ---------------------------------------------------------------------------
 
 def detect_stuck_story(state: schemas.SessionState, prd: dict | None,
-                       max_story_attempts: int = 4,
-                       max_timeout_per_story: int = 2) -> AlertEntry | None:
+                       max_story_attempts: int | None = None,
+                       max_timeout_per_story: int | None = None) -> AlertEntry | None:
     """Check if current story has exceeded max attempts or timeouts."""
+    if max_story_attempts is None:
+        max_story_attempts = int(os.environ.get("RALPH_MAX_STORY_ATTEMPTS", "5"))
+    if max_timeout_per_story is None:
+        max_timeout_per_story = int(os.environ.get("RALPH_MAX_TIMEOUT_PER_STORY", "3"))
     story_id = state.current_story.id
     if not story_id:
         return None
@@ -105,13 +110,15 @@ def detect_stuck_story(state: schemas.SessionState, prd: dict | None,
 def detect_spinning(state: schemas.SessionState,
                     prev_pending_count: int | None,
                     spin_count: int,
-                    max_spin_iterations: int = 6,
+                    max_spin_iterations: int | None = None,
                     prev_head_hash: str = "",
                     current_head_hash: str = "") -> tuple[AlertEntry | None, int]:
     """Detect if agent is spinning (no story completions across iterations).
 
     Returns (alert_or_none, updated_spin_count).
     """
+    if max_spin_iterations is None:
+        max_spin_iterations = int(os.environ.get("RALPH_OVERSEER_SPIN_ITERATIONS", "10"))
     # If git HEAD advanced, the agent is making progress — not spinning
     if prev_head_hash and current_head_hash and prev_head_hash != current_head_hash:
         return (None, 0)

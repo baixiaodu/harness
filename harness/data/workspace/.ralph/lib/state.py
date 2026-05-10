@@ -821,6 +821,7 @@ def skip_story(
                         story["skipped"] = True
                         story["skipReason"] = reason
                         story["passes"] = True
+                        story["skipStatus"] = "deferred"
                         break
                 atomic_write_json(prd_path, json.dumps(prd, indent=2))
             finally:

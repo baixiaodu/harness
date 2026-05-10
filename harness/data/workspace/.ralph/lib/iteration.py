@@ -527,12 +527,14 @@ def check_pause_state(
 def check_post_recovery(
     state_file: Path,
     prd_file: Path | None = None,
-    max_failures: int = 4,
+    max_failures: int | None = None,
 ) -> dict[str, Any]:
     """If resuming from 'recovering', check if story kept failing.
 
     Returns: {"should_skip": bool, "story_id": str, "failure_count": int}
     """
+    if max_failures is None:
+        max_failures = int(os.environ.get("RALPH_POST_RECOVERY_MAX", "6"))
     try:
         data = json.loads(state_file.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, FileNotFoundError):
