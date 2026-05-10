@@ -446,10 +446,10 @@ _dashboard_auto_start() {
   local pid=$!
   disown $pid 2>/dev/null || true
 
-  # Wait briefly for it to be ready
+  # Wait for dashboard to be ready (up to 10 seconds)
   local ready=false
-  for _ in $(seq 1 15); do
-    sleep 0.3
+  for _ in $(seq 1 20); do
+    sleep 0.5
     if curl -sf "$url" > /dev/null 2>&1; then
       ready=true
       break

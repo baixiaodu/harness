@@ -116,6 +116,12 @@ def handle_implement(args: argparse.Namespace) -> int:
     runtime.mkdir(parents=True, exist_ok=True)
     project_name = project.name
 
+    # Ensure project-level wiki skeleton
+    wiki_dir = project / "wiki"
+    for subdir in ("sources", "pages"):
+        d = wiki_dir / subdir
+        d.mkdir(parents=True, exist_ok=True)
+
     print(bold(f"\nImplement: {project_name}\n"))
 
     # --- Guard 1: tmux session ---
