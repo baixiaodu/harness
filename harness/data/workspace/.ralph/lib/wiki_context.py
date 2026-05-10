@@ -1,8 +1,9 @@
 """Wiki context hint for Ralph prompt assembly.
 
-Checks two wiki scopes:
-1. Project wiki: <workspace>/wiki/ — user project domain knowledge
-2. Harness wiki: <harness_root>/wiki/ — harness architecture, features, iteration records
+Checks wiki scopes in priority order:
+1. Project wiki: <project_dir>/wiki/ — project-specific domain knowledge
+2. Workspace wiki: <workspace>/wiki/ — shared knowledge (backward compat)
+3. Harness wiki: <harness_root>/wiki/ — harness architecture, features
 
 Two modes:
 - Lightweight hint (~50-80 tokens): metadata only, agent queries on demand
@@ -88,32 +89,42 @@ def _format_wiki_hint(name: str, page_count: int, tags: list[str]) -> str:
     return f"- **{name}**: {page_count} pages{tag_hint}"
 
 
-def build_wiki_injection(workspace_root: str | Path) -> str:
+def build_wiki_injection(
+    workspace_root: str | Path, project_dir: str | Path | None = None
+) -> str:
     """Build a lightweight wiki hint for the Ralph prompt.
 
-    Checks both project wiki (<workspace>/wiki/) and harness wiki
-    (<harness-root>/wiki/). Returns an empty string if neither exists.
+    Checks wiki scopes in priority order:
+    1. project_dir/wiki/ (project-level)
+    2. workspace_root/wiki/ (workspace-level, backward compat)
+    3. harness_root/wiki/ (harness internal)
+    Returns an empty string if none exist.
     Output is ~50-80 tokens.
     """
     hints: list[str] = []
 
-    # Project wiki
-    project_wiki = Path(workspace_root) / "wiki"
-    project_pages = _count_pages(project_wiki / "pages")
-    if project_pages > 0:
-        tags = _collect_tags(project_wiki / "index.md")
-        hints.append(_format_wiki_hint("Project wiki", project_pages, tags))
-    elif project_wiki.is_dir():
-        hints.append("- **Project wiki**: empty (add sources to `wiki/sources/`, run `/wiki-ingest`)")
-
-    # Harness wiki
+    # Resolve wiki directories in priority order
+    wiki_dirs: list[tuple[Path, str]] = []
+    if project_dir:
+        wiki_dirs.append((Path(project_dir) / "wiki", "Project wiki"))
+    wiki_dirs.append((Path(workspace_root) / "wiki", "Workspace wiki"))
     harness_root = _harness_root()
     if harness_root:
-        harness_wiki = harness_root / "wiki"
-        harness_pages = _count_pages(harness_wiki / "pages")
-        if harness_pages > 0:
-            tags = _collect_tags(harness_wiki / "index.md")
-            hints.append(_format_wiki_hint("Harness wiki", harness_pages, tags))
+        wiki_dirs.append((harness_root / "wiki", "Harness wiki"))
+
+    seen_dirs: set[Path] = set()
+    for wiki_dir, label in wiki_dirs:
+        resolved = wiki_dir.resolve()
+        if resolved in seen_dirs:
+            continue
+        seen_dirs.add(resolved)
+
+        pages = _count_pages(wiki_dir / "pages")
+        if pages > 0:
+            tags = _collect_tags(wiki_dir / "index.md")
+            hints.append(_format_wiki_hint(label, pages, tags))
+        elif wiki_dir.is_dir():
+            hints.append(f"- **{label}**: empty (add sources to `wiki/sources/`, run `/wiki-ingest`)")
 
     if not hints:
         return ""
@@ -210,9 +221,11 @@ def build_proactive_wiki_injection(
     workspace_root: str | Path,
     prd_file: Path,
     story_id: str,
+    project_dir: str | Path | None = None,
 ) -> str:
     """Match story keywords to wiki pages and inject content directly.
 
+    Searches wiki scopes in priority order: project_dir, workspace, harness.
     Returns a markdown block with up to _MAX_PAGES page excerpts.
     Returns empty string if no relevant pages found.
     """
@@ -223,7 +236,13 @@ def build_proactive_wiki_injection(
     ws = Path(workspace_root)
     excerpts: list[tuple[str, str, str]] = []  # (title, filename, excerpt)
 
-    for wiki_dir in [ws / "wiki", _harness_root_wiki()]:
+    wiki_dirs = []
+    if project_dir:
+        wiki_dirs.append(Path(project_dir) / "wiki")
+    wiki_dirs.append(ws / "wiki")
+    wiki_dirs.append(_harness_root_wiki())
+
+    for wiki_dir in wiki_dirs:
         if wiki_dir is None or not wiki_dir.is_dir():
             continue
         index_path = wiki_dir / "index.md"
@@ -290,7 +309,13 @@ def build_file_index_injection(
     all_sources: dict[str, str] = {}  # source path -> wiki page title
     related_queue: set[tuple[str, Path]] = set()  # (filename, pages_dir)
 
-    for wiki_dir in [ws / "wiki", _harness_root_wiki()]:
+    wiki_dirs = []
+    if project_dir:
+        wiki_dirs.append(Path(project_dir) / "wiki")
+    wiki_dirs.append(ws / "wiki")
+    wiki_dirs.append(_harness_root_wiki())
+
+    for wiki_dir in wiki_dirs:
         if wiki_dir is None or not wiki_dir.is_dir():
             continue
         index_path = wiki_dir / "index.md"

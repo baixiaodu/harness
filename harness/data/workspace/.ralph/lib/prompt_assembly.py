@@ -128,11 +128,11 @@ def assemble_prompt(
     proactive_disabled = os.environ.get("RALPH_WIKI_PROACTIVE", "true").lower() in ("false", "0", "no")
     proactive = ""
     if not proactive_disabled and story_id and prd_file and prd_file.exists():
-        proactive = build_proactive_wiki_injection(workspace_root, prd_file, story_id)
+        proactive = build_proactive_wiki_injection(workspace_root, prd_file, story_id, project_dir=project_dir)
     if proactive:
         parts.append(proactive)
     else:
-        wiki_injection = build_wiki_injection(workspace_root)
+        wiki_injection = build_wiki_injection(workspace_root, project_dir=project_dir)
         if wiki_injection:
             parts.append(wiki_injection)
 
