@@ -525,6 +525,39 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
   # Copy phase PRD to active prd.json
   cp "$PHASE_PRD" "$PRD_FILE"
 
+  # --- Carry forward deferred stories from previous phase ---
+  # Re-inject stories that were skipped (not truly completed) into the current phase
+  # so they get another chance. Controlled by RALPH_CARRY_FORWARD (default: true).
+  if [ "${RALPH_CARRY_FORWARD:-true}" = "true" ] && [ -f "$PRD_FILE" ]; then
+    # Find the most recent previous phase archive
+    _CARRY_SRC=""
+    for _prev_n in $(seq $((PHASE_NUM - 1)) -1 1); do
+      _candidate="$RALPH_RUNTIME_DIR/archives/$(date +%Y-%m-%d)/phase-${_prev_n}-leftover/prd.json"
+      [ ! -f "$_candidate" ] && _candidate="$RALPH_RUNTIME_DIR/archives/$(date +%Y-%m-%d)/phase-${_prev_n}-partial-complete-agent-$(jq -r '.branchName // "unknown"' "$MANIFEST" 2>/dev/null | sed 's|agent/||')/prd.json"
+      if [ -f "$_candidate" ]; then
+        _CARRY_SRC="$_candidate"
+        break
+      fi
+    done
+    if [ -n "$_CARRY_SRC" ]; then
+      CARRY_FORWARD=$(jq -c '[.userStories[] | select(.skipped == true and (.skipStatus // "deferred") == "deferred")]' "$_CARRY_SRC" 2>/dev/null || echo "[]")
+      CARRY_COUNT=$(echo "$CARRY_FORWARD" | jq 'length')
+      if [ "$CARRY_COUNT" -gt 0 ] 2>/dev/null; then
+        echo "  [carry-forward] Re-injecting $CARRY_COUNT deferred stories from previous phase"
+        # Reset status: clear skipped/passes/skipReason/skipStatus
+        CARRY_CLEAN=$(echo "$CARRY_FORWARD" | jq '[.[] | .skipped = false | .passes = false | del(.skipReason) | del(.skipStatus)]')
+        # Rename IDs to avoid collisions with current phase stories
+        CARRY_RENAMED=$(echo "$CARRY_CLEAN" | jq --argjson phase "$PHASE_NUM" '
+          [.[] | .id = (.id + "-P" + ($phase | tostring))]
+        ')
+        TMP_PRD="${PRD_FILE}.tmp"
+        jq --argjson carry "$CARRY_RENAMED" '.userStories += $carry' "$PRD_FILE" > "$TMP_PRD" && mv "$TMP_PRD" "$PRD_FILE"
+        echo "  [carry-forward] Added $CARRY_COUNT stories (renamed with -P${PHASE_NUM} suffix)"
+        _log_event "INFO" "ralph" "carry_forward" "{\"phase\":$PHASE_NUM,\"carried\":$CARRY_COUNT}"
+      fi
+    fi
+  fi
+
   # --- Workflow guard: validate phase PRD story order ---
   PHASE_PRD_CHECK=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" workflow_validate_prd "$PRD_FILE" 2>/dev/null || echo '{"ok":true}')
   PHASE_PRD_OK=$(echo "$PHASE_PRD_CHECK" | jq -r '.ok // true')
@@ -540,15 +573,24 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
   fi
 
   # Reset progress for this phase — archive old file, create fresh (append-only safe)
+  # Preserve Codebase Patterns section from previous phase for cross-phase continuity.
+  _CARRY_PATTERNS=""
   if [ -f "$PROGRESS_FILE" ]; then
     ARCHIVE_PROGRESS_DIR="$ARCHIVE_DIR/phase-$((PHASE_NUM-1))"
     mkdir -p "$ARCHIVE_PROGRESS_DIR" 2>/dev/null || true
+    # Extract Codebase Patterns before archiving
+    _CARRY_PATTERNS=$(sed -n '/^## Codebase Patterns/,/^## \|^---$/p' "$PROGRESS_FILE" 2>/dev/null | head -50 || true)
     mv "$PROGRESS_FILE" "$ARCHIVE_PROGRESS_DIR/progress.txt" 2>/dev/null || true
   fi
   echo "# Ralph Progress Log - Phase $PHASE_NUM: $PHASE_TITLE" > "$PROGRESS_FILE"
   echo "Started: $(date)" >> "$PROGRESS_FILE"
   echo "Branch: $PHASE_BRANCH" >> "$PROGRESS_FILE"
   echo "---" >> "$PROGRESS_FILE"
+  if [ -n "$_CARRY_PATTERNS" ]; then
+    echo "$_CARRY_PATTERNS" >> "$PROGRESS_FILE"
+    echo "---" >> "$PROGRESS_FILE"
+    echo "  [progress] Carried forward Codebase Patterns from previous phase"
+  fi
 
   # Run Ralph for this phase
   state_set_phase "$STATE_FILE" "$PHASE_NUM" "$TOTAL_PHASES" "$PHASE_TITLE"
@@ -562,14 +604,18 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
   echo "  Session state reset for Phase $PHASE_NUM"
 
   # Infrastructure and complex phases need more iterations
+  # Multiplier allows env-var tuning (default 1.5x gives more room per phase)
+  RALPH_PHASE_ITER_MULTIPLIER="${RALPH_PHASE_ITER_MULTIPLIER:-1.5}"
   if [ "$PHASE_NUM" -le 2 ]; then
-    MAX_ITER=25  # Auth and infra phases need more iterations
+    BASE_ITER=25  # Auth and infra phases need more iterations
   elif [ "$PHASE_NUM" -le 5 ]; then
-    MAX_ITER=20  # Page implementation phases
+    BASE_ITER=20  # Page implementation phases
   else
-    MAX_ITER=15  # Integration and QA phases
+    BASE_ITER=15  # Integration and QA phases
   fi
-  echo "  Max iterations for phase $PHASE_NUM: $MAX_ITER"
+  MAX_ITER=$(python3 -c "import math; print(int($BASE_ITER * $RALPH_PHASE_ITER_MULTIPLIER))" 2>/dev/null || echo "$BASE_ITER")
+  [ "$MAX_ITER" -lt "$BASE_ITER" ] && MAX_ITER=$BASE_ITER
+  echo "  Max iterations for phase $PHASE_NUM: $MAX_ITER (base=$BASE_ITER, multiplier=$RALPH_PHASE_ITER_MULTIPLIER)"
 
   # Clean up stale .pause marker from previous phase (memory pressure)
   # Without this, a phase that entered memory-pressure pause would leave
@@ -893,6 +939,144 @@ if [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; then
 fi
 
 CLEAN_EXIT=true
+
+# ---------------------------------------------------------------------------
+# Cleanup Pass — collect all skipped/failed stories across phases and retry
+# ---------------------------------------------------------------------------
+# Collect skipped stories from all archived PRDs.
+# Each archived prd.json has userStories[] with .skipped == true.
+# We extract them, deduplicate by original ID, reset status, and build
+# a cleanup PRD for one final Ralph round.
+if command -v jq &>/dev/null; then
+  _CLEANUP_STORY_FILE=$(mktemp)
+  > "$_CLEANUP_STORY_FILE"
+
+  for _archive_prd in "$ARCHIVE_DIR"/*/prd.json; do
+    [ -f "$_archive_prd" ] || continue
+    # Extract skipped stories: id, title, description, acceptanceCriteria
+    jq -r '
+      .userStories[] | select(.skipped == true) |
+      [.id, .title, (.description // ""), ((.acceptanceCriteria // []) | join("; "))] | @tsv
+    ' "$_archive_prd" 2>/dev/null >> "$_CLEANUP_STORY_FILE" || true
+  done
+
+  # Deduplicate by story id (strip carry-forward suffix like -P2)
+  _CLEANUP_DEDUPED=$(mktemp)
+  if [ -s "$_CLEANUP_STORY_FILE" ]; then
+    awk -F'\t' '{
+      id = $1; gsub(/-P[0-9]+$/, "", id);
+      if (!(id in seen)) { seen[id]=1; print $0 }
+    }' "$_CLEANUP_STORY_FILE" > "$_CLEANUP_DEDUPED"
+  fi
+  _CLEANUP_COUNT=$(wc -l < "$_CLEANUP_DEDUPED" | tr -d ' ')
+
+  rm -f "$_CLEANUP_STORY_FILE"
+else
+  _CLEANUP_COUNT=0
+  _CLEANUP_DEDUPED=""
+fi
+
+if [ "$_CLEANUP_COUNT" -gt 0 ]; then
+  echo ""
+  echo "=== Cleanup Pass: retrying $_CLEANUP_COUNT skipped story(ies) ==="
+  _log_event "INFO" "ralph" "cleanup_pass_start" "{\"skipped_count\":$_CLEANUP_COUNT}"
+
+  CLEANUP_PHASE=$((TOTAL_PHASES + 1))
+
+  # Build cleanup PRD JSON from deduped stories using jq
+  CLEANUP_PRD="$PLAN_DIR/phase-${CLEANUP_PHASE}-prd.json"
+  CLEANUP_ARRAY="[]"
+  _STORY_IDX=0
+  while IFS=$'\t' read -r _sid _title _desc _criteria; do
+    [ -n "$_sid" ] || continue
+    # Strip carry-forward suffix for clean ID
+    _clean_id=$(echo "$_sid" | sed 's/-P[0-9]\+$//')
+    _STORY_IDX=$((_STORY_IDX + 1))
+    CLEANUP_ARRAY=$(echo "$CLEANUP_ARRAY" | jq --arg id "$_clean_id" \
+      --arg title "[Retry] $_title" \
+      --arg desc "$_desc" \
+      --arg crit "$_criteria" \
+      '. + [{
+        "id": $id,
+        "title": $title,
+        "description": $desc,
+        "acceptanceCriteria": ($crit | split("; ")),
+        "priority": "high",
+        "passes": false,
+        "skipped": false
+      }]')
+  done < "$_CLEANUP_DEDUPED"
+  rm -f "$_CLEANUP_DEDUPED"
+
+  # Wrap in PRD structure
+  jq -n --argjson stories "$CLEANUP_ARRAY" --arg phase "$CLEANUP_PHASE" '{
+    "title": "Cleanup Pass — Retry Skipped Stories",
+    "description": "One final pass to retry all stories that were skipped across previous phases.",
+    "branchName": "cleanup-pass",
+    "userStories": $stories
+  }' > "$CLEANUP_PRD"
+
+  if [ -f "$CLEANUP_PRD" ] && [ -s "$CLEANUP_PRD" ]; then
+    # Archive cleanup phase
+    CLEANUP_ARCHIVE="$ARCHIVE_DIR/phase-${CLEANUP_PHASE}"
+    mkdir -p "$CLEANUP_ARCHIVE"
+
+    # Copy cleanup PRD as active PRD
+    cp "$CLEANUP_PRD" "$PRD_FILE"
+
+    # Reset progress.txt with carried patterns
+    _CARRY_PATTERNS=$(sed -n '/^## Codebase Patterns/,/^## \|^---$/p' "$PROGRESS_FILE" 2>/dev/null | head -50 || true)
+    cat > "$PROGRESS_FILE" <<PROGRESS_EOF
+# Progress — Cleanup Pass (Phase ${CLEANUP_PHASE})
+
+## Status
+- Phase: Cleanup (retry skipped stories)
+- Stories to retry: $_CLEANUP_COUNT
+
+## Completed Stories
+(none yet)
+
+## Active Story
+(starting cleanup)
+PROGRESS_EOF
+    if [ -n "$_CARRY_PATTERNS" ]; then
+      echo "" >> "$PROGRESS_FILE"
+      echo "$_CARRY_PATTERNS" >> "$PROGRESS_FILE"
+    fi
+
+    # Calculate cleanup iteration budget: 5 per story, min 15, max 50
+    CLEANUP_BUDGET=$((_CLEANUP_COUNT * 5))
+    [ "$CLEANUP_BUDGET" -lt 15 ] && CLEANUP_BUDGET=15
+    [ "$CLEANUP_BUDGET" -gt 50 ] && CLEANUP_BUDGET=50
+    export MAX_ITERATIONS="$CLEANUP_BUDGET"
+
+    echo "  Iteration budget: $CLEANUP_BUDGET"
+    echo "  Running ralph.sh for cleanup pass..."
+
+    # Run Ralph for cleanup pass
+    bash "$RALPH_DIR/ralph.sh"
+
+    # Archive cleanup results
+    cp "$PRD_FILE" "$CLEANUP_ARCHIVE/prd.json" 2>/dev/null || true
+    cp "$PROGRESS_FILE" "$CLEANUP_ARCHIVE/progress.txt" 2>/dev/null || true
+    cp "$ENTROPY_FILE" "$CLEANUP_ARCHIVE/entropy-state.json" 2>/dev/null || true
+    cp "$CONTEXT_HISTORY" "$CLEANUP_ARCHIVE/context-history.jsonl" 2>/dev/null || true
+    for _f in "$RALPH_DIR"/*-status.json "$RALPH_DIR"/diagnostics/*.json; do
+      [ -f "$_f" ] && cp "$_f" "$CLEANUP_ARCHIVE/" 2>/dev/null || true
+    done
+
+    _log_event "INFO" "ralph" "cleanup_pass_end" "{\"phase\":$CLEANUP_PHASE,\"stories\":$_CLEANUP_COUNT,\"iterations\":$CLEANUP_BUDGET}"
+    echo "=== Cleanup pass complete ==="
+  else
+    echo "  WARN: Failed to build cleanup PRD — skipping cleanup pass"
+    _log_event "WARN" "ralph" "cleanup_pass_failed" "{\"reason\":\"build_prd_failed\"}"
+  fi
+else
+  rm -f "$_CLEANUP_DEDUPED" 2>/dev/null
+  echo ""
+  echo "=== No skipped stories — cleanup pass not needed ==="
+fi
+
 echo ""
 echo "=== All $TOTAL_PHASES phases complete ==="
 echo "Check overseer-status.json for the full monitoring log."
