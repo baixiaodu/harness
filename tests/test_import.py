@@ -85,7 +85,7 @@ class TestImportCommand:
         name = source_project.name
         args = type("Args", (), {"source_path": str(source_project), "name": None})()
         handle_import(args)
-        analysis = workspace / "wiki" / "sources" / f"{name}-analysis.md"
+        analysis = workspace / "projects" / name / "wiki" / "sources" / f"{name}-analysis.md"
         assert analysis.exists()
         content = analysis.read_text(encoding="utf-8")
         assert f"# Codebase Analysis: {name}" in content

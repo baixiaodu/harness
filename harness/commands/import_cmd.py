@@ -142,8 +142,8 @@ def _init_harness_infrastructure(workspace: Path, project_path: Path, name: str)
             encoding="utf-8",
         )
 
-    # Wiki directories
-    wiki_dir = workspace / "wiki"
+    # Wiki directories (project-level)
+    wiki_dir = project_path / "wiki"
     for subdir in ("sources", "pages"):
         d = wiki_dir / subdir
         d.mkdir(parents=True, exist_ok=True)
@@ -158,7 +158,7 @@ def _auto_wiki_extract(workspace: Path, project_path: Path, name: str) -> None:
         analysis = scanner.scan()
         md = generate_analysis_markdown(analysis)
 
-        sources_dir = workspace / "wiki" / "sources"
+        sources_dir = project_path / "wiki" / "sources"
         sources_dir.mkdir(parents=True, exist_ok=True)
         output_path = sources_dir / f"{name}-analysis.md"
         output_path.write_text(md, encoding="utf-8")

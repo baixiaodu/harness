@@ -99,8 +99,8 @@ def handle_new(args: argparse.Namespace) -> int:
         runtime_dir.mkdir(parents=True, exist_ok=True)
         print(info(f"Runtime state dir: {runtime_dir}"))
 
-    # 4. Ensure wiki directories exist (workspace-level knowledge base)
-    wiki_dir = workspace / "wiki"
+    # 4. Ensure wiki directories exist (project-level knowledge base)
+    wiki_dir = project_path / "wiki"
     for subdir in ("sources", "pages"):
         d = wiki_dir / subdir
         d.mkdir(parents=True, exist_ok=True)

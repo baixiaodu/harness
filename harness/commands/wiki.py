@@ -65,11 +65,38 @@ def register_wiki(subparsers: "argparse._SubParsersAction[argparse.ArgumentParse
 
 
 def _wiki_dir(args: argparse.Namespace) -> Path:
-    """Resolve wiki directory from args or CWD."""
+    """Resolve wiki directory — prefer project-level, fallback to workspace/CWD."""
     wiki_dir = getattr(args, "wiki_dir", None)
     if wiki_dir:
         return Path(wiki_dir)
-    return Path.cwd() / "wiki"
+
+    # 1. Try PROJECT_DIR env var (set by Ralph)
+    import os
+    project_dir = os.environ.get("PROJECT_DIR")
+    if project_dir and (Path(project_dir) / "wiki").is_dir():
+        return Path(project_dir) / "wiki"
+
+    # 2. Try to find project-level wiki relative to CWD
+    cwd = Path.cwd()
+    # If CWD is inside a project dir (has wiki/), use it
+    if (cwd / "wiki").is_dir():
+        return cwd / "wiki"
+    # If CWD is workspace root, look for project context
+    from harness.discovery import find_workspace
+    try:
+        ws = find_workspace()
+        if ws:
+            # Check if there's a single project with wiki
+            projects_dir = ws / "projects"
+            if projects_dir.is_dir():
+                for p in projects_dir.iterdir():
+                    if p.is_dir() and (p / "wiki").is_dir():
+                        return p / "wiki"
+    except Exception:
+        pass
+
+    # 3. Default: CWD/wiki (backward compat)
+    return cwd / "wiki"
 
 
 def handle_wiki(args: argparse.Namespace) -> int:
