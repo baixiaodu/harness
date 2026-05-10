@@ -21,7 +21,9 @@ This closes the knowledge feedback loop: PRD → wiki → universal-plan Step 1.
 ## Step 9.5a: Determine Phase Number
 
 ```bash
-WIKI_DIR="$WORKSPACE_ROOT/wiki"
+# Prefer project-level wiki, fallback to workspace-level
+WIKI_DIR="${PROJECT_DIR:+$PROJECT_DIR/wiki}"
+[ ! -d "$WIKI_DIR" ] && WIKI_DIR="$WORKSPACE_ROOT/wiki"
 [ -d "$WIKI_DIR" ] || { echo "[implement] No wiki/ — skip PRD→wiki"; exit 0; }
 
 # Determine current phase number

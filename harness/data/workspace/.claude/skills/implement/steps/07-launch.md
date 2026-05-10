@@ -51,7 +51,9 @@ Record the finalized PRD summary into wiki before launch. See `steps/08-wiki-rec
 **Quick check:**
 
 ```bash
-WIKI_DIR="$WORKSPACE_ROOT/wiki"
+# Prefer project-level wiki, fallback to workspace-level
+WIKI_DIR="${PROJECT_DIR:+$PROJECT_DIR/wiki}"
+[ ! -d "$WIKI_DIR" ] && WIKI_DIR="$WORKSPACE_ROOT/wiki"
 if [ -d "$WIKI_DIR" ]; then
   echo "[implement] Wiki found — proceeding to PRD→wiki record (Step 8.5)"
   # → Claude executes steps/08-wiki-record.md
@@ -62,7 +64,7 @@ fi
 
 ## Step 9: Wiki-lint
 
-If `wiki/` exists in the workspace (check `$WORKSPACE_ROOT/wiki/` or `../wiki/` relative to project dir), run `wiki-lint audit` to verify structural health including any newly ingested PRD content:
+If `wiki/` exists in the project or workspace (check `$PROJECT_DIR/wiki/` first, then `$WORKSPACE_ROOT/wiki/`), run `wiki-lint audit` to verify structural health including any newly ingested PRD content:
 
 ```bash
 if [ -d "../wiki" ]; then
