@@ -65,7 +65,7 @@ def _copy_compiled_subdir(src: Path, dst: Path, subdir: str, force: bool) -> Non
     if compiled:
         so_count = len(list(dst.glob("*.so"))) + len(list(dst.glob("*.pyd")))
         py_count = len(list(dst.glob("*.py")))
-        print(info(f"  .ralph/{subdir}/: {so_count} compiled .so + {py_count} .py (runtime compiled)"))
+        print(info(f"  .ralph/{subdir}/: {so_count} .so + {py_count} .py (source kept for cross-version recompile)"))
     else:
         py_count = len(list(dst.glob("*.py")))
         print(warn(

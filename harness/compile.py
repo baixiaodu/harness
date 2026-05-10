@@ -278,26 +278,90 @@ def _preprocess_for_cython(py_file: Path) -> Path:
     return temp_file
 
 
+def _compile_single(src_py: Path, dst_dir: Path, build_temp: Path) -> Path | None:
+    """Compile a single ``.py`` to ``.so`` in ``dst_dir``.
+
+    Returns the compiled .so path on success, None on failure.
+    """
+    module_name = src_py.stem
+    temp_src = _preprocess_for_cython(src_py)
+
+    module_setup = (
+        "import sys\n"
+        "from setuptools import setup, Extension\n"
+        "from Cython.Build import cythonize\n"
+        "\n"
+        "extensions = [\n"
+        f'    Extension("{module_name}", ["{temp_src}"]),\n'
+        "]\n"
+        "\n"
+        "setup(\n"
+        f'    name="_ralph_{module_name}",\n'
+        '    ext_modules=cythonize(extensions, compiler_directives={"language_level": "3", "binding": True}, annotate=False, force=True),\n'
+        ")\n"
+    )
+    setup_path = build_temp / f"setup_{module_name}.py"
+    setup_path.parent.mkdir(parents=True, exist_ok=True)
+    setup_path.write_text(module_setup, encoding="utf-8")
+
+    cmd = [
+        sys.executable, str(setup_path),
+        "build_ext", "--build-lib", str(dst_dir),
+        "--build-temp", str(build_temp / module_name),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+
+    so_files = list(dst_dir.glob(f"{module_name}*.so")) + list(dst_dir.glob(f"{module_name}*.pyd"))
+    if result.returncode == 0 and so_files:
+        return so_files[0]
+
+    for so in so_files:
+        so.unlink(missing_ok=True)
+    return None
+
+
+def compile_module_at_runtime(src_py: Path, dst_dir: Path) -> Path | None:
+    """Recompile a single module from ``.py`` source to ``.so`` for the current Python ABI.
+
+    Used by ``__init__.py`` when a stale ``.so`` (wrong ABI) is detected at import time.
+    Cleans up its own temp files.  Returns the new ``.so`` path on success, None on failure.
+    """
+    try:
+        from Cython.Build import cythonize  # noqa: F401
+        import setuptools  # noqa: F401
+    except ImportError:
+        return None
+
+    build_temp = dst_dir / "_rebuild_temp"
+    try:
+        result = _compile_single(src_py, dst_dir, build_temp)
+    finally:
+        if build_temp.exists():
+            shutil.rmtree(build_temp, ignore_errors=True)
+        preprocessed_dir = dst_dir / "_preprocessed"
+        if preprocessed_dir.exists():
+            shutil.rmtree(preprocessed_dir, ignore_errors=True)
+    return result
+
+
 def compile_at_runtime(src_dir: Path, entry_points: set[str] | None = None) -> list[Path]:
     """Compile all .py files in ``src_dir`` to .so for the current Python ABI.
 
     Compilation is done *in-place*: .so files are written directly into
-    ``src_dir``.  After successful compilation all .py files (except
-    ``__init__.py`` and any entry-point files listed in ``entry_points``)
-    are removed so the directory contains only compiled artifacts.
+    ``src_dir``.  Source .py files are **kept** alongside .so so that
+    ``__init__.py`` can recompile when the Python version changes.
 
     If Cython is not installed or compilation fails for any module, the
-    original .py sources are kept as a fallback.
+    original .py sources are used directly.
 
     Returns the list of successfully compiled .so paths.
     """
     try:
-        from Cython.Build import cythonize
-        import setuptools  # noqa: F401 — runtime compilation needs setuptools
+        from Cython.Build import cythonize  # noqa: F401
+        import setuptools  # noqa: F401
     except ImportError:
         return []
 
-    entry_points = entry_points or set()
     py_files = sorted(f for f in src_dir.glob("*.py") if f.name not in {"__init__.py"})
     if not py_files:
         return []
@@ -306,41 +370,9 @@ def compile_at_runtime(src_dir: Path, entry_points: set[str] | None = None) -> l
     build_temp = src_dir / "_build_temp"
 
     for py_file in py_files:
-        module_name = py_file.stem
-        temp_src = _preprocess_for_cython(py_file)
-
-        module_setup = (
-            "import sys\n"
-            "from setuptools import setup, Extension\n"
-            "from Cython.Build import cythonize\n"
-            "\n"
-            "extensions = [\n"
-            f'    Extension("{module_name}", ["{temp_src}"]),\n'
-            "]\n"
-            "\n"
-            "setup(\n"
-            f'    name="_ralph_{module_name}",\n'
-            '    ext_modules=cythonize(extensions, compiler_directives={"language_level": "3", "binding": True}, annotate=False, force=True),\n'
-            ")\n"
-        )
-        setup_path = build_temp / f"setup_{module_name}.py"
-        setup_path.parent.mkdir(parents=True, exist_ok=True)
-        setup_path.write_text(module_setup, encoding="utf-8")
-
-        cmd = [
-            sys.executable, str(setup_path),
-            "build_ext", "--build-lib", str(src_dir),
-            "--build-temp", str(build_temp / module_name),
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True)
-
-        so_files = list(src_dir.glob(f"{module_name}*.so")) + list(src_dir.glob(f"{module_name}*.pyd"))
-        if result.returncode == 0 and so_files:
-            compiled.append(so_files[0])
-        else:
-            # Keep .py as fallback, but clean up any partial .so
-            for so in so_files:
-                so.unlink(missing_ok=True)
+        result = _compile_single(py_file, src_dir, build_temp)
+        if result:
+            compiled.append(result)
 
     # Cleanup temp files
     if build_temp.exists():
@@ -348,16 +380,5 @@ def compile_at_runtime(src_dir: Path, entry_points: set[str] | None = None) -> l
     preprocessed_dir = src_dir / "_preprocessed"
     if preprocessed_dir.exists():
         shutil.rmtree(preprocessed_dir, ignore_errors=True)
-
-    # Remove .py sources that were successfully compiled (keep __init__.py + entry points)
-    keep_names = {"__init__.py"} | entry_points
-    for py_file in py_files:
-        if py_file.name not in keep_names:
-            so_exists = any(
-                py_file.stem == so.stem.split(".")[0]
-                for so in compiled
-            )
-            if so_exists:
-                py_file.unlink(missing_ok=True)
 
     return compiled
