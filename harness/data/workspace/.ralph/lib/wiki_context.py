@@ -2,8 +2,7 @@
 
 Checks wiki scopes in priority order:
 1. Project wiki: <project_dir>/wiki/ — project-specific domain knowledge
-2. Workspace wiki: <workspace>/wiki/ — shared knowledge (backward compat)
-3. Harness wiki: <harness_root>/wiki/ — harness architecture, features
+2. Harness wiki: <harness_root>/wiki/ — harness architecture, features
 
 Two modes:
 - Lightweight hint (~50-80 tokens): metadata only, agent queries on demand
@@ -96,8 +95,7 @@ def build_wiki_injection(
 
     Checks wiki scopes in priority order:
     1. project_dir/wiki/ (project-level)
-    2. workspace_root/wiki/ (workspace-level, backward compat)
-    3. harness_root/wiki/ (harness internal)
+    2. harness_root/wiki/ (harness internal)
     Returns an empty string if none exist.
     Output is ~50-80 tokens.
     """
@@ -107,7 +105,6 @@ def build_wiki_injection(
     wiki_dirs: list[tuple[Path, str]] = []
     if project_dir:
         wiki_dirs.append((Path(project_dir) / "wiki", "Project wiki"))
-    wiki_dirs.append((Path(workspace_root) / "wiki", "Workspace wiki"))
     harness_root = _harness_root()
     if harness_root:
         wiki_dirs.append((harness_root / "wiki", "Harness wiki"))
@@ -239,7 +236,6 @@ def build_proactive_wiki_injection(
     wiki_dirs = []
     if project_dir:
         wiki_dirs.append(Path(project_dir) / "wiki")
-    wiki_dirs.append(ws / "wiki")
     wiki_dirs.append(_harness_root_wiki())
 
     for wiki_dir in wiki_dirs:
@@ -312,7 +308,6 @@ def build_file_index_injection(
     wiki_dirs = []
     if project_dir:
         wiki_dirs.append(Path(project_dir) / "wiki")
-    wiki_dirs.append(ws / "wiki")
     wiki_dirs.append(_harness_root_wiki())
 
     for wiki_dir in wiki_dirs:

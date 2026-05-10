@@ -65,7 +65,7 @@ def register_wiki(subparsers: "argparse._SubParsersAction[argparse.ArgumentParse
 
 
 def _wiki_dir(args: argparse.Namespace) -> Path:
-    """Resolve wiki directory — prefer project-level, fallback to workspace/CWD."""
+    """Resolve wiki directory — project-level only."""
     wiki_dir = getattr(args, "wiki_dir", None)
     if wiki_dir:
         return Path(wiki_dir)
@@ -78,24 +78,17 @@ def _wiki_dir(args: argparse.Namespace) -> Path:
 
     # 2. Try to find project-level wiki relative to CWD
     cwd = Path.cwd()
-    # If CWD is inside a project dir (has wiki/), use it
     if (cwd / "wiki").is_dir():
         return cwd / "wiki"
-    # If CWD is workspace root, look for project context
-    from harness.discovery import find_workspace
-    try:
-        ws = find_workspace()
-        if ws:
-            # Check if there's a single project with wiki
-            projects_dir = ws / "projects"
-            if projects_dir.is_dir():
-                for p in projects_dir.iterdir():
-                    if p.is_dir() and (p / "wiki").is_dir():
-                        return p / "wiki"
-    except Exception:
-        pass
 
-    # 3. Default: CWD/wiki (backward compat)
+    # 3. Walk up from CWD looking for a project dir with wiki/
+    candidate = cwd
+    for _ in range(5):
+        if (candidate / "wiki").is_dir():
+            return candidate / "wiki"
+        candidate = candidate.parent
+
+    # Fallback: CWD/wiki (may not exist — callers should check)
     return cwd / "wiki"
 
 
@@ -367,14 +360,14 @@ def _handle_prd_source(args: argparse.Namespace, wiki_dir: Path) -> int:
     if args.workspace:
         wiki_dir = Path(args.workspace) / "wiki"
     if not wiki_dir.is_dir():
-        # Try to auto-detect workspace root from prd path
-        # prd is at .ralph/projects/<name>/state/prd.json
-        # workspace root is 5 levels up
-        candidate = prd_path
+        # Auto-detect from prd path: .ralph/projects/<name>/state/prd.json
+        # project dir = workspace / projects / <name>
+        workspace_root = prd_path
         for _ in range(5):
-            candidate = candidate.parent
-        if (candidate / "wiki").is_dir():
-            wiki_dir = candidate / "wiki"
+            workspace_root = workspace_root.parent
+        project_wiki = workspace_root / "projects" / project_name / "wiki"
+        if project_wiki.is_dir():
+            wiki_dir = project_wiki
         else:
             print(f"  [wiki] No wiki/ directory found — skipping PRD source generation")
             return 0

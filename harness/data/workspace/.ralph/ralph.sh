@@ -275,7 +275,7 @@ cleanup_on_exit() {
   # Batch crystallize error patterns before session ends
   if [ -d "$RALPH_RUNTIME_DIR" ]; then
     python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" crystallize_batch /dev/null \
-      --input "{\"state_dir\":\"$RALPH_RUNTIME_DIR\",\"wiki_dir\":\"${PROJECT_DIR:-${WORKSPACE_ROOT:-}}/wiki\"}" \
+      --input "{\"state_dir\":\"$RALPH_RUNTIME_DIR\",\"wiki_dir\":\"${PROJECT_DIR:+$PROJECT_DIR/wiki}\"}" \
       > /dev/null 2>&1 || true
   fi
   _cleanup_children
@@ -436,9 +436,9 @@ _dashboard_auto_start() {
     return
   fi
 
-  # uvicorn available?
-  if ! python3 -m uvicorn --version > /dev/null 2>&1; then
-    echo "  [dashboard] uvicorn not found — skipping auto-start"
+  # Dashboard dependencies available?
+  if ! python3 -c "import fastapi, uvicorn" > /dev/null 2>&1; then
+    echo "  [dashboard] fastapi/uvicorn not found — skipping auto-start"
     echo "    Install with: pip install harness[dashboard]"
     return
   fi
@@ -488,7 +488,7 @@ if [ "$PENDING_CHECK" -eq 0 ]; then
   state_mark_session_status "$STATE_FILE" "complete" 2>/dev/null || true
 
   # Generate wiki PRD source so /wiki-ingest can process it later
-  _WIKI_ROOT="${PROJECT_DIR:-$WORKSPACE_ROOT}"
+  _WIKI_ROOT="${PROJECT_DIR}"
   if [ -n "$_WIKI_ROOT" ] && [ -d "$_WIKI_ROOT/wiki" ] && [ -f "$PRD_FILE" ]; then
     python3 -m harness wiki prd-source "$PRD_FILE" \
       --project "$PROJECT_NAME" \

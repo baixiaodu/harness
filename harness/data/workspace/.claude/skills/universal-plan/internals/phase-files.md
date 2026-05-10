@@ -74,9 +74,53 @@ branch: agent/$PROJECT_NAME
 - Bullet points (`- `) under heading = acceptance criteria
 - Do NOT use `## Tasks`, `## Dependencies`, `## Verification` — ignored by parser
 
-## Plan Completion Marker (REQUIRED)
+## Final Confirmation (AskUserQuestion)
 
-Immediately after writing manifest.json + all phase-N-plan.md files, set the execution state to `planned`. This enables the **Execution Consistency Guard** in `/implement` to auto-resume if the user never manually triggers implement, or if heartbeat fails to fire.
+**Present this AskUserQuestion IMMEDIATELY after generating the plan text (Step 7). Do NOT write files before user selects an option.**
+
+**Question:** `规划文件已生成 (manifest + N 份 phase 计划)。下一步？`
+**Header:** `下一步` (≤12 chars)
+**multiSelect:** false
+
+**Options (4 entries, in order):**
+
+| # | label | description |
+|---|-------|-------------|
+| 1 | `立即开始执行 (Recommended)` | 写入文件并直接进入 /implement，启动 Ralph 循环 |
+| 2 | `先看看 manifest` | 写入文件后摘要展示 manifest.json 与各 phase-N-plan.md |
+| 3 | `还要改方案` | 不写入文件，回到 Step 7 修订计划 |
+| 4 | `稍后手动启动` | 写入文件并输出命令，由用户自行运行 |
+
+**Action contract — what to do for each selection:**
+
+- **Option 1 (立即开始执行):**
+  1. Write manifest.json + all phase-N-plan.md files (format: §File 1, §File 2)
+  2. Set `planned` marker (§Planned Marker Script)
+  3. The very next tool call MUST be `Skill(skill="implement")`. No extra prompt.
+- **Option 2 (先看看 manifest):**
+  1. Write manifest.json + all phase-N-plan.md files
+  2. Set `planned` marker
+  3. Read manifest + phase files, write a ≤200-token summary
+  4. Re-present the same AskUserQuestion. Max 3 loops, then fall through to option 4.
+- **Option 3 (还要改方案):**
+  1. Do NOT write any files
+  2. Ask which phase / story to change, revise the plan
+  3. Re-present this AskUserQuestion after revision
+- **Option 4 (稍后手动启动):**
+  1. Write manifest.json + all phase-N-plan.md files
+  2. Set `planned` marker
+  3. Print exactly these two lines and end the turn — no extra prose:
+     ```
+     /implement
+     或
+     harness run --manifest projects/.ralph/phases/manifest.json
+     ```
+
+**Why this replaces plain-text confirmation:** plain text forces the user to type a slash command; AskUserQuestion lets them confirm with `Enter` while keeping the manual path available.
+
+## Planned Marker Script
+
+Execute after writing files (options 1, 2, 4) to enable the **Execution Consistency Guard** in `/implement`:
 
 ```bash
 STATE_FILE=".ralph/projects/${PROJECT_NAME}/state/session-state.json"
@@ -95,39 +139,7 @@ with open(state_file, 'w') as f: json.dump(state, f, indent=2)
 echo "[universal-plan] Execution state set to 'planned' — implement will auto-resume"
 ```
 
-**Why:** The previous architecture had a silent stall pattern: plan completes → user doesn't trigger implement → heartbeat doesn't fire (session closed) → task stays dead forever. The `planned` marker tells the next implement invocation (manual or heartbeat) that work is queued and ready to go.
-
-## Final Confirmation (AskUserQuestion)
-
-After all files are written and the `planned` marker is set, present the next-step choice via `AskUserQuestion`.
-
-**Question:** `规划文件已生成 (manifest + N 份 phase 计划)。下一步？`
-**Header:** `下一步` (≤12 chars)
-**multiSelect:** false
-
-**Options (4 entries, in order):**
-
-| # | label | description |
-|---|-------|-------------|
-| 1 | `立即开始执行 (Recommended)` | 直接进入 /implement，自动启动 Ralph 循环 |
-| 2 | `先看看 manifest` | 摘要展示 manifest.json 与各 phase-N-plan.md |
-| 3 | `还要改方案` | 回到 Step 7 修订计划再重写 manifest |
-| 4 | `稍后手动启动` | 仅输出命令，由用户自行运行 |
-
-**Action contract — what to do for each selection:**
-
-- **Option 1 (立即开始执行):** the very next tool call MUST be `Skill(skill="implement")`. No "are you sure" prompt — that defeats the structured choice.
-- **Option 2 (先看看 manifest):** read `projects/.ralph/phases/manifest.json` plus each `phase-N-plan.md`, write a ≤200-token summary, then **re-present the same AskUserQuestion**. Cap the re-show loop at 3 rounds; after that, fall through to option 4 to avoid infinite escalation.
-- **Option 3 (还要改方案):** ask which phase / story changes, revise the plan, rewrite `manifest.json` + affected `phase-N-plan.md`, then re-present this AskUserQuestion.
-- **Option 4 (稍后手动启动):** print exactly the two-line command block below and end the turn — no extra prose, no follow-up question:
-
-  ```
-  /implement
-  或
-  harness run --manifest projects/.ralph/phases/manifest.json
-  ```
-
-**Why this replaces the plain-text instruction:** plain text forces the user to switch hand position and type a slash command; the AskUserQuestion lets them confirm with `Enter` while keeping the manual-launch path available for muscle-memory users.
+**Why:** The `planned` marker tells the next `/implement` invocation (manual or heartbeat) that work is queued and ready. Without it, a stalled session would never resume.
 
 ## Path Enforcement
 

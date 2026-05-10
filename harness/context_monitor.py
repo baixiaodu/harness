@@ -215,15 +215,13 @@ def scan_wiki(workspace_root: Path | None = None) -> dict[str, Any]:
     if workspace_root is None:
         workspace_root = _resolve_workspace_root()
 
-    # Prefer project-level wiki, fallback to workspace-level
+    # Project-level wiki only
     wiki_dir = None
     if workspace_root:
         import os
         project_dir = os.environ.get("PROJECT_DIR")
         if project_dir and (Path(project_dir) / "wiki").is_dir():
             wiki_dir = Path(project_dir) / "wiki"
-        elif (workspace_root / "wiki").is_dir():
-            wiki_dir = workspace_root / "wiki"
     if wiki_dir is None or not wiki_dir.exists():
         return result
 

@@ -833,7 +833,7 @@ PHASE_EOF
     # When a phase completes, extract PRD summary to wiki/sources/ so that
     # /wiki-ingest can process it on the next implement invocation or heartbeat.
     # Non-blocking best-effort — failures are logged but never block advancement.
-    _PHASE_WIKI_ROOT="${PROJECT_DIR:-$WORKSPACE_ROOT}"
+    _PHASE_WIKI_ROOT="${PROJECT_DIR}"
     if [ -n "$_PHASE_WIKI_ROOT" ] && [ -d "$_PHASE_WIKI_ROOT/wiki" ] && [ -f "$PRD_FILE" ]; then
       python3 -m harness wiki prd-source "$PRD_FILE" \
         --project "$PROJECT_NAME" \
@@ -890,7 +890,7 @@ PHASE_EOF
     echo "  [manifest] Phase $PHASE_NUM marked as $PHASE_PROGRESS — advancing to phase $((PHASE_NUM + 1))"
 
     # --- Generate wiki PRD source even for failed phases ---
-    _PHASE_WIKI_ROOT="${PROJECT_DIR:-$WORKSPACE_ROOT}"
+    _PHASE_WIKI_ROOT="${PROJECT_DIR}"
     if [ -n "$_PHASE_WIKI_ROOT" ] && [ -d "$_PHASE_WIKI_ROOT/wiki" ] && [ -f "$PRD_FILE" ]; then
       python3 -m harness wiki prd-source "$PRD_FILE" \
         --project "$PROJECT_NAME" \

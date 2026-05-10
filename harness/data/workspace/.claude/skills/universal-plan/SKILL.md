@@ -85,15 +85,16 @@ Input → Clear ─────────────────────�
 | **6: Deep Analysis** | Conditional. Parallel Implementer+Critic+PM when risk=high, >10 tasks, multi-stack, mixed type. Council → Unified Review Report. | `execution.md` |
 | **7: Generate** | Conversation text only. **Phase rules: (1) Foundation first. (2) API before UI. (3) Test embedded in every story — NOT a separate phase. (4) Parallel max. (5) Integration immediately after core, no gap. (6) Polish last.** | `output-format.md` |
 
-## HARD STOP: Wait for Confirmation
+## HARD STOP: Present AskUserQuestion Immediately
 
-1. Output plan as conversation text only
-2. Ask: "Confirm this plan, or would you like to modify it?"
-3. If changes → revise, then ask again. **Loop until explicit confirmation.**
-4. On confirm: write manifest.json + `phase-N-plan.md` to `projects/.ralph/phases/`
-5. **Confirm next step via `AskUserQuestion`** (no plain text "请运行 /implement"). On `立即开始执行` → immediately invoke `Skill(skill="implement")`. → **Full options + action contract:** `internals/phase-files.md` § Final Confirmation
+1. Output plan as conversation text
+2. **Present confirmation + next-step via `AskUserQuestion`** — do NOT ask plain text "请确认" or "would you like to modify it?".
+   → Full options + action contract: `internals/phase-files.md` § Final Confirmation
+3. **Do NOT write manifest/phase files before user selects an option.** Files are written inside the action contract.
+4. On `立即开始执行`: write files → set `planned` marker → `Skill(skill="implement")`
+5. On `还要改方案`: revise plan → re-present AskUserQuestion
 
-→ **File formats:** `internals/phase-files.md`
+→ **File formats + AskUserQuestion spec:** `internals/phase-files.md`
 
 ## Violations
 
