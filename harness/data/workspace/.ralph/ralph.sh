@@ -423,6 +423,10 @@ _dashboard_auto_start() {
   local host="${RALPH_DASHBOARD_HOST:-127.0.0.1}"
   local url="http://${host}:${port}"
 
+  # Kill stale dashboard processes from previous phases
+  pkill -f "harness dashboard" 2>/dev/null || true
+  sleep 1
+
   # Already running?
   if curl -sf "$url" > /dev/null 2>&1; then
     echo "  [dashboard] Already running at $url"
@@ -1038,7 +1042,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   fi
 
   _trace_span_start "$SESSION_ID" "iter-${i}-state-update" "iter-${i}" "state_update" "{\"story_id\":\"${CURRENT_STORY_ID}\",\"iteration\":${i}}"
-  state_update_iteration "$STATE_FILE" "$i" "$EXIT_CODE" "$ITERATION_DURATION" "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$PENDING_IDS" "ralph-${PROJECT_NAME}" "$STORY_TIMEOUT"
+  state_update_iteration "$STATE_FILE" "$i" "$EXIT_CODE" "$ITERATION_DURATION" "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$PENDING_IDS" "ralph-${PROJECT_NAME}" "$STORY_TIMEOUT" 2>/dev/null || true
   _trace_span_end "$SESSION_ID" "iter-${i}-state-update"
 
   # --- Persist iteration context for cross-iteration continuity ---
@@ -1082,7 +1086,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
         _log_event "INFO" "ralph" "story_completed" "{\"story_id\":\"$sid\",\"story_title\":\"$title\",\"exit_code\":$EXIT_CODE}"
         _plugins_event story_complete "$sid" "$title" "$i"
 
-        state_record_story_complete "$STATE_FILE" "$sid" "$EXIT_CODE" "$ITERATION_DURATION"
+        state_record_story_complete "$STATE_FILE" "$sid" "$EXIT_CODE" "$ITERATION_DURATION" 2>/dev/null || true
 
         # --- Quality gate: independent verification ---
         if [ "${RALPH_SKIP_QUALITY_GATE:-false}" != "true" ]; then
@@ -1148,10 +1152,10 @@ for i in $(seq 1 $MAX_ITERATIONS); do
           # --- Post-commit wiki health check (via .ralph/wiki-lint.sh) ---
           if [ -n "$WORKSPACE_ROOT" ] && [ -f "$RALPH_TEMPLATES_DIR/wiki-lint.sh" ]; then
             WIKI_OUTPUT=$(bash "$RALPH_TEMPLATES_DIR/wiki-lint.sh" "$WORKSPACE_ROOT" 2>/dev/null) || true
-            WIKI_STATUS=$(echo "$WIKI_OUTPUT" | grep "^WIKI_STATUS=" | cut -d= -f2)
-            WIKI_ISSUES=$(echo "$WIKI_OUTPUT" | grep "^WIKI_ISSUES=" | cut -d= -f2)
+            WIKI_STATUS=$(echo "$WIKI_OUTPUT" | { grep "^WIKI_STATUS=" || true; } | cut -d= -f2)
+            WIKI_ISSUES=$(echo "$WIKI_OUTPUT" | { grep "^WIKI_ISSUES=" || true; } | cut -d= -f2)
             if [ "$WIKI_STATUS" = "healthy" ]; then
-              echo "  [wiki] Story $sid: healthy ($(echo "$WIKI_OUTPUT" | grep "^WIKI_PAGES=" | cut -d= -f2) pages)"
+              echo "  [wiki] Story $sid: healthy ($(echo "$WIKI_OUTPUT" | { grep "^WIKI_PAGES=" || true; } | cut -d= -f2) pages)"
             elif [ "$WIKI_STATUS" = "issues" ]; then
               echo "  [wiki] Story $sid: $WIKI_ISSUES issue(s) found"
               echo "$WIKI_OUTPUT" | grep "^WIKI_" | while IFS== read -r key val; do

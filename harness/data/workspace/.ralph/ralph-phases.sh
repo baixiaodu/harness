@@ -531,6 +531,8 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
   if [ "${RALPH_CARRY_FORWARD:-true}" = "true" ] && [ -f "$PRD_FILE" ]; then
     # Find the most recent previous phase archive
     _CARRY_SRC=""
+    # Phase 1 has no predecessors — skip carry-forward search to avoid `seq 0 -1 1` error
+    [ "$PHASE_NUM" -le 1 ] && _CARRY_SRC="" || {
     for _prev_n in $(seq $((PHASE_NUM - 1)) -1 1); do
       _candidate="$RALPH_RUNTIME_DIR/archives/$(date +%Y-%m-%d)/phase-${_prev_n}-leftover/prd.json"
       [ ! -f "$_candidate" ] && _candidate="$RALPH_RUNTIME_DIR/archives/$(date +%Y-%m-%d)/phase-${_prev_n}-partial-complete-agent-$(jq -r '.branchName // "unknown"' "$MANIFEST" 2>/dev/null | sed 's|agent/||')/prd.json"
@@ -556,6 +558,7 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
         _log_event "INFO" "ralph" "carry_forward" "{\"phase\":$PHASE_NUM,\"carried\":$CARRY_COUNT}"
       fi
     fi
+    }
   fi
 
   # --- Workflow guard: validate phase PRD story order ---
