@@ -69,7 +69,7 @@ def _launch_dashboard(project_name: str, workspace: Path, host: str = "127.0.0.1
         return
 
     # Start harness dashboard in background, detached from parent
-    cmd = [sys.executable, "-m", "harness", "dashboard", project_name, "--host", host, "--port", str(port), "--no-open"]
+    cmd = [sys.executable, "-m", "harness", "dashboard", project_name, "--host", host, "--port", str(port), "--no-open", "--workspace", str(workspace)]
     try:
         # Use start_new_session to detach from parent's process group
         subprocess.Popen(

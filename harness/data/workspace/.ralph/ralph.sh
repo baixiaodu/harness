@@ -441,6 +441,7 @@ _dashboard_auto_start() {
 
   # Start dashboard in background, detached from shell
   nohup python3 -m harness dashboard "$project" --host "$host" --port "$port" --no-open \
+    --workspace "$WORKSPACE_ROOT" \
     > /dev/null 2>&1 &
   local pid=$!
   disown $pid 2>/dev/null || true
