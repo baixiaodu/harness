@@ -202,8 +202,15 @@ while true; do
       _log_event "WARN" "overseer" "spinning_alert" "{\"spin_count\":$SPIN_COUNT}"
       ITERATION_ALERTS=$((ITERATION_ALERTS + 1))
       # Auto-heal: if spinning persists, skip the current story
-      RALPH_OVERSEER_SPIN_SKIP="${RALPH_OVERSEER_SPIN_SKIP:-25}"
-      if [ "$AUTO_HEAL" = true ] && [ "$SPIN_COUNT" -ge "$RALPH_OVERSEER_SPIN_SKIP" ] 2>/dev/null; then
+      # Dynamic threshold: scale to iteration timeout so normal long-running
+      # iterations aren't misclassified as spinning. Default: timeout * 1.5 / interval
+      _SPIN_BASE="${RALPH_OVERSEER_SPIN_SKIP:-0}"
+      if [ "$_SPIN_BASE" -eq 0 ] 2>/dev/null; then
+        _CUR_TIMEOUT=$(jq -r '.currentStory.timeoutSeconds // 1200' "$STATE_FILE" 2>/dev/null || echo 1200)
+        _SPIN_BASE=$(( (_CUR_TIMEOUT * 3 / 2) / CHECK_INTERVAL))
+        [ "$_SPIN_BASE" -lt 40 ] && _SPIN_BASE=40
+      fi
+      if [ "$AUTO_HEAL" = true ] && [ "$SPIN_COUNT" -ge "$_SPIN_BASE" ] 2>/dev/null; then
         spin_story_id=$(jq -r '.currentStory.id // ""' "$STATE_FILE" 2>/dev/null || echo "")
         if [ -n "$spin_story_id" ]; then
           _ralph_write_signal "$ACTION_SIGNAL" "SKIP_STORY|$spin_story_id|Spinning detected ($SPIN_COUNT consecutive checks)"

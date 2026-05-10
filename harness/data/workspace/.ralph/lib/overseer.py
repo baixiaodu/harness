@@ -124,6 +124,10 @@ def detect_spinning(state: schemas.SessionState,
         return (None, 0)
 
     last_exit = state.session.last_exit_code
+    # If the last iteration timed out (exit 124), the agent was working hard,
+    # not spinning. Don't accumulate spin count during/after timeouts.
+    if last_exit == 124:
+        return (None, 0)
     pending_count = len(state.pending_stories)
 
     if last_exit == 0 and pending_count == prev_pending_count and prev_pending_count is not None:
