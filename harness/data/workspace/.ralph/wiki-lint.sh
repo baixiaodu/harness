@@ -29,7 +29,9 @@ if [ "${1:-}" = "--json" ]; then
 fi
 
 WORKSPACE_ROOT="${1:-${WORKSPACE_ROOT:-}}"
-WIKI_DIR="$WORKSPACE_ROOT/wiki"
+# Prefer project-level wiki, fallback to workspace-level
+WIKI_DIR="${PROJECT_DIR:+$PROJECT_DIR/wiki}"
+[ ! -d "$WIKI_DIR" ] && WIKI_DIR="$WORKSPACE_ROOT/wiki"
 
 # Guard: no wiki in this workspace
 if [ ! -d "$WIKI_DIR" ]; then

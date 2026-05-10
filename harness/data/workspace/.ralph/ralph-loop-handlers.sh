@@ -318,7 +318,7 @@ handle_crash() {
   # --- Error experience crystallization (auto-learn from repeated failures) ---
   if [ "$CONSECUTIVE_IDENTICAL_ERROR" -ge 2 ]; then
     python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" crystallize_experience /dev/null \
-      --input "{\"state_dir\":\"$RALPH_RUNTIME_DIR\",\"error_signature\":\"$error_sig\",\"failure_type\":\"crash\",\"story_context\":\"$CURRENT_STORY_ID: $CURRENT_STORY_TITLE\",\"wiki_dir\":\"${WORKSPACE_ROOT:-}/wiki\"}" \
+      --input "{\"state_dir\":\"$RALPH_RUNTIME_DIR\",\"error_signature\":\"$error_sig\",\"failure_type\":\"crash\",\"story_context\":\"$CURRENT_STORY_ID: $CURRENT_STORY_TITLE\",\"wiki_dir\":\"${PROJECT_DIR:-${WORKSPACE_ROOT:-}}/wiki\"}" \
       > /dev/null 2>&1 || true
   fi
 

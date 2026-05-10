@@ -275,7 +275,7 @@ cleanup_on_exit() {
   # Batch crystallize error patterns before session ends
   if [ -d "$RALPH_RUNTIME_DIR" ]; then
     python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" crystallize_batch /dev/null \
-      --input "{\"state_dir\":\"$RALPH_RUNTIME_DIR\",\"wiki_dir\":\"${WORKSPACE_ROOT:-}/wiki\"}" \
+      --input "{\"state_dir\":\"$RALPH_RUNTIME_DIR\",\"wiki_dir\":\"${PROJECT_DIR:-${WORKSPACE_ROOT:-}}/wiki\"}" \
       > /dev/null 2>&1 || true
   fi
   _cleanup_children
@@ -483,13 +483,19 @@ if [ "$PENDING_CHECK" -eq 0 ]; then
   state_mark_session_status "$STATE_FILE" "complete" 2>/dev/null || true
 
   # Generate wiki PRD source so /wiki-ingest can process it later
-  if [ -n "$WORKSPACE_ROOT" ] && [ -d "$WORKSPACE_ROOT/wiki" ] && [ -f "$PRD_FILE" ]; then
+  _WIKI_ROOT="${PROJECT_DIR:-$WORKSPACE_ROOT}"
+  if [ -n "$_WIKI_ROOT" ] && [ -d "$_WIKI_ROOT/wiki" ] && [ -f "$PRD_FILE" ]; then
     python3 -m harness wiki prd-source "$PRD_FILE" \
       --project "$PROJECT_NAME" \
       --phase 1 \
-      --workspace "$WORKSPACE_ROOT" \
+      --workspace "$_WIKI_ROOT" \
       --mode single 2>/dev/null || true
   fi
+
+
+
+
+
   rm -f "$HEARTBEAT_PERSISTENT"
   exit 0
 fi
