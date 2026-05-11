@@ -87,11 +87,59 @@ def detect_matching_rules(project_dir: Path, rules_dir: Path) -> list[dict[str, 
     return matched
 
 
+def _get_wiki_rules_summary(project_dir: Path, rules_dir: Path) -> str | None:
+    """Check if a wiki-based rules summary exists and is fresh.
+
+    Returns the summary text if wiki page is newer than the newest rules file,
+    otherwise None (fall back to reading raw rules).
+    """
+    # Look for wiki summary in project's wiki/ or harness package wiki/
+    wiki_candidates = [
+        project_dir / "wiki" / "pages" / "harness-stack-rules.md",
+        project_dir / ".." / "wiki" / "pages" / "harness-stack-rules.md",
+        project_dir / ".." / ".." / "wiki" / "pages" / "harness-stack-rules.md",
+    ]
+    wiki_path: Path | None = None
+    for candidate in wiki_candidates:
+        if candidate.exists():
+            wiki_path = candidate
+            break
+    if wiki_path is None:
+        return None
+
+    # Check freshness: wiki must be newer than newest rules file
+    wiki_mtime = wiki_path.stat().st_mtime
+    newest_rule_mtime = 0.0
+    if rules_dir.is_dir():
+        for f in rules_dir.glob("*.md"):
+            mtime = f.stat().st_mtime
+            if mtime > newest_rule_mtime:
+                newest_rule_mtime = mtime
+    if newest_rule_mtime > wiki_mtime:
+        return None  # Rules changed since wiki was written
+
+    # Read wiki page body (skip frontmatter)
+    text = wiki_path.read_text(encoding="utf-8")
+    if text.startswith("---"):
+        parts = text.split("---", 2)
+        if len(parts) >= 3:
+            text = parts[2].strip()
+    return text
+
+
 def get_prompt_rules(project_dir: Path, rules_dir: Path) -> str:
     """Assemble prompt injection text from all matched rules.
 
     Returns a single markdown-ready string (empty if no rules matched).
+
+    Optimization: if a wiki-based rules summary exists and is fresh,
+    read from wiki instead of parsing all raw rule files (saves ~3k tokens).
     """
+    # Try wiki summary first
+    wiki_summary = _get_wiki_rules_summary(project_dir, rules_dir)
+    if wiki_summary is not None:
+        return wiki_summary
+
     matched = detect_matching_rules(project_dir, rules_dir)
     lines: list[str] = []
     for rule in matched:

@@ -1356,6 +1356,8 @@ def handle_dashboard(args: argparse.Namespace) -> int:
     except ImportError as e:
         print(error("Dashboard dependencies not installed."), file=sys.stderr)
         print(info("  pip install harness[dashboard]"), file=sys.stderr)
+        print(info("  # or if using uv:"), file=sys.stderr)
+        print(info("  uv pip install harness[dashboard]"), file=sys.stderr)
         return 1
 
     workspace = Path(args.workspace).resolve() if args.workspace else find_workspace(Path.cwd())

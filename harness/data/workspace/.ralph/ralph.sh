@@ -438,8 +438,10 @@ _dashboard_auto_start() {
 
   # Dashboard dependencies available?
   if ! python3 -c "import fastapi, uvicorn" > /dev/null 2>&1; then
-    echo "  [dashboard] fastapi/uvicorn not found — skipping auto-start"
-    echo "    Install with: pip install harness[dashboard]"
+    if [ "${RALPH_VERBOSE:-}" = "1" ] || [ "${DEBUG:-}" = "1" ]; then
+      echo "  [dashboard] fastapi/uvicorn not found — skipping auto-start"
+      echo "    Install with: pip install harness[dashboard]"
+    fi
     return
   fi
 

@@ -18,11 +18,13 @@
 | [tool-audit.md](pages/tool-audit.md) | Tool Audit System | concept | audit, tool, deny-list, validation, safety, constraints | harness/data/workspace/.ralph/lib/tool_audit.py, harness/data/workspace/.ralph/lib/tool_schemas.py | 2026-04-29 |
 | [wiki-engine.md](pages/wiki-engine.md) | Wiki Engine | entity | wiki, page, index, lint, sync, knowledge-base, frontmatter | harness/wiki/page.py, harness/wiki/index.py, harness/wiki/lint.py, harness/wiki/sync.py, harness/wiki/log.py | 2026-05-08 |
 | [wiki-skills-boundary.md](pages/wiki-skills-boundary.md) | Wiki Skills & Memory Boundary | concept | wiki, memory, boundary, ingest, lint, query | harness/data/workspace/.ralph/lib/wiki_context.py, harness/data/workspace/.ralph/lib/prompt_assembly.py | 2026-05-08 |
+| [harness-project-structure.md](pages/harness-project-structure.md) | Harness CLI Project Structure | concept | harness, cli, project-structure, python, architecture | harness/cli.py, harness/commands/, harness/wiki/, harness/discovery.py | 2026-05-11 |
+| [harness-stack-rules.md](pages/harness-stack-rules.md) | Harness Stack Rules | concept | harness, rules, stack, typescript, vue, python, go, git, testing | harness/data/workspace/.claude/rules/*.md | 2026-05-11 |
 
 ## Statistics
 
-- Total pages: 16
+- Total pages: 18
 - Entity pages: 1
-- Concept pages: 15
+- Concept pages: 17
 - Synthesis pages: 0
-- Last updated: 2026-05-08
+- Last updated: 2026-05-11
