@@ -169,15 +169,16 @@ def convert_plan_to_prd(
     if not has_final and stories:
         max_prio = max((s.get("priority", 0) for s in stories), default=0)
         stories.append({
-            "id": "US-FINAL",
-            "title": "Archive run, create feature branch, and verify CI",
-            "description": "Archive Ralph artifacts, create feature branch with MERGE_REQUEST.md, verify local CI passes.",
+            "id": f"US-FINAL-P{phase_num}",
+            "title": "Archive run, create feature branch, verify CI, and run browser audit",
+            "description": "Archive Ralph artifacts, create feature branch with MERGE_REQUEST.md, verify local CI passes, and run Chrome DevTools audit for web apps.",
             "acceptanceCriteria": [
                 "Create archive directory and move prd.json + progress.txt",
                 "Create feature branch (git checkout -b feat/<id>-<desc>)",
                 "Write MERGE_REQUEST.md with task reference",
                 "Run local CI and verify exit code 0",
                 "If $WORKSPACE_ROOT/wiki/ exists: run wiki-lint check and report any issues",
+                "If project is a web app (has package.json with dev script): start dev server, run Chrome DevTools Lighthouse audit on every route/page, save results to $RALPH_RUNTIME_DIR/audit-results.json",
             ],
             "priority": max_prio + 1,
             "passes": False,

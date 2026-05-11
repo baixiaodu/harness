@@ -154,6 +154,38 @@ Before marking US-FINAL as `passes: true`, you MUST verify ALL of these:
 
 If ANY of these fail, fix them before marking complete. Do NOT mark passes: true and move on.
 
+## Browser Audit (Web Apps Only)
+
+If the project is a web app (has `package.json` with a dev script), run a Chrome DevTools audit before marking US-FINAL complete.
+
+**Agent responsibility:**
+1. Start dev server (`npm run dev`, `yarn dev`, or `pnpm dev`)
+2. Wait for server ready (`curl` to localhost)
+3. Use Chrome DevTools MCP tools to audit every route/page
+4. Save results to `$RALPH_RUNTIME_DIR/audit-results.json`
+
+**Do NOT call any Skill.** Do NOT generate repair plans yourself. Write the audit results and mark US-FINAL done — ralph-phases.sh will automatically detect issues and spawn an audit-fix phase.
+
+### audit-results.json format
+```json
+{
+  "phase": 1,
+  "project": "$PROJECT_NAME",
+  "branchName": "agent/$PROJECT_NAME",
+  "timestamp": "2026-01-01T00:00:00Z",
+  "routes": [
+    {
+      "path": "/",
+      "lighthouse": { "accessibility": 95, "performance": 78, "bestPractices": 100, "seo": 90 },
+      "issues": [
+        { "severity": "warning", "category": "performance", "title": "LCP > 2.5s" }
+      ]
+    }
+  ],
+  "summary": { "totalIssues": 5, "errorCount": 1, "warningCount": 4 }
+}
+```
+
 ## US-FINAL Split Decision Tree
 
 Use the single US-FINAL by default. Split into A/B/C only when:

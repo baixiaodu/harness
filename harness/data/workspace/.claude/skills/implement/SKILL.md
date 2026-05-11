@@ -252,7 +252,7 @@ jq empty "$PRD_FILE" || exit 1
 
 ```bash
 PRD=".ralph/projects/${PROJECT_NAME}/state/prd.json"
-HAS_FINAL=$(jq '[.userStories[].id] | contains(["US-FINAL"])' "$PRD")
+HAS_FINAL=$(jq '[.userStories[].id] | any(startswith("US-FINAL"))' "$PRD")
 if [ "$HAS_FINAL" = "true" ]; then
   echo "US-FINAL already present — skip"
 else

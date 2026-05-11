@@ -48,15 +48,16 @@ TASK_ID_PADDED=$(printf '%03d' $TASK_ID)
 **Single US-FINAL** — append to `.userStories`:
 ```json
 {
-  "id": "US-FINAL",
-  "title": "Archive Ralph run, create feature branch, and verify local CI green",
+  "id": "US-FINAL-P{phase_num}",
+  "title": "Archive Ralph run, create feature branch, verify local CI green, and run browser audit",
   "acceptanceCriteria": [
     "Archive prd.json + progress.txt to .ralph/projects/$PROJECT_NAME/archives/YYYY-MM-DD/<feature>/",
     "Create feat/<TASK_ID_PADDED>-<shortdesc> from agent/$PROJECT_NAME",
     "Create MERGE_REQUEST.md with Closes task reference and Roadmap Context",
     "Run $WORKSPACE_ROOT/.claude/skills/ci-status/ci-local.sh — must exit 0",
     "Verify dev server returns HTTP 200",
-    "If $PROJECT_DIR/wiki/ or $WORKSPACE_ROOT/wiki/ exists: run wiki-lint check (bash $WORKSPACE_ROOT/.ralph/wiki-lint.sh $WORKSPACE_ROOT), report any issues in progress.txt"
+    "If $PROJECT_DIR/wiki/ or $WORKSPACE_ROOT/wiki/ exists: run wiki-lint check (bash $WORKSPACE_ROOT/.ralph/wiki-lint.sh $WORKSPACE_ROOT), report any issues in progress.txt",
+    "If project is a web app (has package.json with dev script): start dev server, run Chrome DevTools Lighthouse audit on every route/page, save results to .ralph/projects/$PROJECT_NAME/audit-results.json"
   ],
   "priority": "<MAX_P + 1>",
   "passes": false

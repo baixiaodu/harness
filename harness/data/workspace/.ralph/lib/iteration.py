@@ -566,7 +566,7 @@ def check_post_recovery(
 # ---------------------------------------------------------------------------
 
 
-def ensure_us_final(prd_path: Path, project_name: str, branch_name: str) -> bool:
+def ensure_us_final(prd_path: Path, project_name: str, branch_name: str, phase_num: int = 1) -> bool:
     """Append US-FINAL story to PRD if not already present.
 
     Returns True if appended, False if already present.
@@ -580,25 +580,28 @@ def ensure_us_final(prd_path: Path, project_name: str, branch_name: str) -> bool
         return False
 
     stories = prd.get("userStories", [])
+    us_final_id = f"US-FINAL-P{phase_num}"
     for story in stories:
-        if story.get("id") == "US-FINAL":
+        if story.get("id", "").startswith("US-FINAL"):
             return False
 
     us_final = {
-        "id": "US-FINAL",
-        "title": "Final: create feature branch, archive, and verify CI",
+        "id": us_final_id,
+        "title": "Final: create feature branch, archive, verify CI, and run browser audit",
         "description": (
             "Create feature branch from current work, write MERGE_REQUEST.md, "
-            "archive the Ralph run, and verify CI is green."
+            "archive the Ralph run, verify CI is green, and run Chrome DevTools "
+            "audit for web apps."
         ),
         "acceptanceCriteria": [
             "Feature branch exists",
             "MERGE_REQUEST.md written",
             "Ralph run archived",
             "CI check passes",
+            "If project is a web app (has package.json with dev script): start dev server, run Chrome DevTools Lighthouse audit on every route/page, save results to $RALPH_RUNTIME_DIR/audit-results.json",
         ],
         "passes": False,
-        "timeout": 1200,
+        "timeout": 1800,
     }
     stories.append(us_final)
     prd["userStories"] = stories

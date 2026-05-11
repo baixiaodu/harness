@@ -1339,6 +1339,7 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
             prd_path,
             data.get("project_name", ""),
             data.get("branch_name", ""),
+            data.get("phase_num", 1),
         )
         return {"appended": appended}
 

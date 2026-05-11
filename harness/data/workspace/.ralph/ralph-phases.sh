@@ -514,7 +514,7 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
   # Delegated to Python for atomic write and idempotency.
   if [ -f "$PHASE_PRD" ]; then
     US_FINAL_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" phase_ensure_us_final "$PHASE_PRD" \
-      --input "{\"prd_path\":\"$PHASE_PRD\",\"project_name\":\"$PROJECT_NAME\",\"branch_name\":\"$BRANCH_NAME\"}" \
+      --input "{\"prd_path\":\"$PHASE_PRD\",\"project_name\":\"$PROJECT_NAME\",\"branch_name\":\"$BRANCH_NAME\",\"phase_num\":$PHASE_NUM}" \
       2>/dev/null || echo '{"appended": false}')
     US_FINAL_APPENDED=$(echo "$US_FINAL_RESULT" | jq -r '.appended // false')
     if [ "$US_FINAL_APPENDED" = "true" ]; then
@@ -840,6 +840,49 @@ PHASE_EOF
         --phase "$PHASE_NUM" \
         --workspace "$_PHASE_WIKI_ROOT" \
         --mode multi 2>/dev/null || echo "  [wiki] WARN: PRD source generation failed (non-blocking)"
+    fi
+
+    # --- Chrome DevTools Audit Fix (interstitial phase) ---
+    # If US-FINAL wrote audit-results.json with issues, run a repair phase
+    # BEFORE advancing to the next original phase. No manifest changes needed.
+    AUDIT_RESULTS="$RALPH_RUNTIME_DIR/audit-results.json"
+    if [ -f "$AUDIT_RESULTS" ]; then
+      AUDIT_ISSUES=$(jq '.summary.totalIssues // 0' "$AUDIT_RESULTS" 2>/dev/null || echo "0")
+      if [ "$AUDIT_ISSUES" -gt 0 ] 2>/dev/null; then
+        echo "  [audit] Found $AUDIT_ISSUES issue(s) — generating audit-fix phase"
+        python3 "$RALPH_TEMPLATES_DIR/lib/audit_plan.py" "$AUDIT_RESULTS" \
+          --output-prd "$RALPH_RUNTIME_DIR/phases/audit-fix-prd.json" 2>/dev/null || true
+
+        if [ -f "$RALPH_RUNTIME_DIR/phases/audit-fix-prd.json" ]; then
+          # Archive current prd.json so we can restore it after audit-fix
+          [ -f "$PRD_FILE" ] && cp "$PRD_FILE" "$RALPH_RUNTIME_DIR/phases/.phase-${PHASE_NUM}-prd-backup.json"
+          # Copy audit-fix prd.json into active state
+          cp "$RALPH_RUNTIME_DIR/phases/audit-fix-prd.json" "$PRD_FILE"
+          echo "  [audit] Running audit-fix phase ..."
+          set +e
+          bash "$RALPH_TEMPLATES_DIR/ralph.sh" --tool claude $MAX_ITER
+          AUDIT_FIX_EXIT=$?
+          set -e
+          if [ $AUDIT_FIX_EXIT -eq 0 ]; then
+            echo "  [audit] Audit-fix phase completed successfully"
+          else
+            echo "  [audit] Audit-fix phase exited with code $AUDIT_FIX_EXIT"
+          fi
+          # Restore original next-phase prd.json if backed up
+          if [ -f "$RALPH_RUNTIME_DIR/phases/.phase-${PHASE_NUM}-prd-backup.json" ]; then
+            mv "$RALPH_RUNTIME_DIR/phases/.phase-${PHASE_NUM}-prd-backup.json" "$PRD_FILE"
+          fi
+          # Archive audit artifacts
+          AUDIT_ARCHIVE="$RALPH_RUNTIME_DIR/archives/$(date +%Y-%m-%d)/audit-fix"
+          mkdir -p "$AUDIT_ARCHIVE"
+          [ -f "$AUDIT_RESULTS" ] && mv "$AUDIT_RESULTS" "$AUDIT_ARCHIVE/"
+          [ -f "$RALPH_RUNTIME_DIR/phases/audit-fix-prd.json" ] && mv "$RALPH_RUNTIME_DIR/phases/audit-fix-prd.json" "$AUDIT_ARCHIVE/"
+          echo "  [audit] Audit artifacts archived to $AUDIT_ARCHIVE"
+        fi
+      else
+        echo "  [audit] Chrome DevTools audit clean — no issues found"
+        rm -f "$AUDIT_RESULTS"
+      fi
     fi
 
     # --- Auto-restart for next phase ---

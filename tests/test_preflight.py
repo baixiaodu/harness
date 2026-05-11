@@ -46,7 +46,7 @@ def sample_prd(tmp_path):
         "userStories": [
             {"id": "US-001", "title": "Setup project", "description": "Init and scaffold", "acceptanceCriteria": ["npm install completes", "Typecheck passes"], "passes": False},
             {"id": "US-002", "title": "Login page", "description": "Build login form", "acceptanceCriteria": ["form renders", "validation works"], "passes": False},
-            {"id": "US-FINAL", "title": "Finalize", "description": "Archive and CI check", "acceptanceCriteria": ["CI passes"], "passes": False},
+            {"id": "US-FINAL-P1", "title": "Finalize", "description": "Archive and CI check", "acceptanceCriteria": ["CI passes"], "passes": False},
         ],
     }
     prd_file = tmp_path / "prd.json"
@@ -184,7 +184,7 @@ class TestTimeoutResolution:
     def test_us_final_timeout(self, sample_prd):
         from lib.iteration import resolve_timeout
 
-        result = resolve_timeout(sample_prd, "US-FINAL", "Finalize")
+        result = resolve_timeout(sample_prd, "US-FINAL-P1", "Finalize")
         assert result.timeout_seconds == 1200
         assert result.reason == "us_final"
 
