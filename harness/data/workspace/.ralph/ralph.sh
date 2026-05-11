@@ -422,13 +422,30 @@ _dashboard_auto_start() {
   local port="${RALPH_DASHBOARD_PORT:-8080}"
   local host="${RALPH_DASHBOARD_HOST:-127.0.0.1}"
   local url="http://${host}:${port}"
+  local pid_file="${RALPH_RUNTIME_DIR}/state/.dashboard.pid"
+  local log_file="${RALPH_RUNTIME_DIR}/logs/dashboard.log"
 
-  # Kill stale dashboard processes from previous phases
-  pkill -f "harness dashboard" 2>/dev/null || true
-  sleep 1
+  mkdir -p "$(dirname "$log_file")" "$(dirname "$pid_file")" 2>/dev/null || true
 
-  # Already running?
-  if curl -sf "$url" > /dev/null 2>&1; then
+  # Kill only our own dashboard (via PID file), never user instances
+  if [ -f "$pid_file" ]; then
+    local old_pid
+    old_pid=$(cat "$pid_file" 2>/dev/null || echo "")
+    if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+      kill "$old_pid" 2>/dev/null || true
+      local _t=0
+      while kill -0 "$old_pid" 2>/dev/null && [ $_t -lt 6 ]; do
+        sleep 0.5
+        _t=$((_t + 1))
+      done
+      kill -9 "$old_pid" 2>/dev/null || true
+    fi
+    rm -f "$pid_file"
+  fi
+
+  # Health check via actual endpoint (avoids false positives from other services on :8080)
+  local health_url="${url}/api/projects"
+  if curl -sf "$health_url" > /dev/null 2>&1; then
     echo "  [dashboard] Already running at $url"
     if command -v open > /dev/null 2>&1; then
       open "$url" > /dev/null 2>&1 || true
@@ -445,18 +462,19 @@ _dashboard_auto_start() {
     return
   fi
 
-  # Start dashboard in background, detached from shell
+  # Start dashboard in background with logs preserved
   nohup python3 -m harness dashboard "$project" --host "$host" --port "$port" --no-open \
     --workspace "$WORKSPACE_ROOT" \
-    > /dev/null 2>&1 &
+    >> "$log_file" 2>&1 &
   local pid=$!
   disown $pid 2>/dev/null || true
+  echo "$pid" > "$pid_file"
 
   # Wait for dashboard to be ready (up to 10 seconds)
   local ready=false
   for _ in $(seq 1 20); do
     sleep 0.5
-    if curl -sf "$url" > /dev/null 2>&1; then
+    if curl -sf "$health_url" > /dev/null 2>&1; then
       ready=true
       break
     fi
@@ -468,7 +486,7 @@ _dashboard_auto_start() {
       open "$url" > /dev/null 2>&1 || true
     fi
   else
-    echo "  [dashboard] Failed to start (PID $pid may still be running)"
+    echo "  [dashboard] Failed to start (PID $pid). See: $log_file"
   fi
 }
 

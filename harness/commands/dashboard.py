@@ -1353,6 +1353,7 @@ def register_dashboard(subparsers: "argparse._SubParsersAction[argparse.Argument
 def handle_dashboard(args: argparse.Namespace) -> int:
     try:
         from uvicorn import Config, Server
+        import fastapi  # noqa: F401 — verify fastapi is available before create_app()
     except ImportError as e:
         print(error("Dashboard dependencies not installed."), file=sys.stderr)
         print(info("  pip install harness[dashboard]"), file=sys.stderr)
