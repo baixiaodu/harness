@@ -219,6 +219,14 @@ _cleanup_children() {
   pkill -P $$ 2>/dev/null || true
 }
 
+# Check ralph-spawned claude concurrency via Python detector.
+# Returns JSON to stdout; empty string on failure (caller fail-opens).
+# Pass current bash PID so detector can exclude self when invoked via subshell.
+_check_concurrency() {
+  python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" check_concurrency "" \
+    --input "{\"self_pid\":$$}" 2>/dev/null
+}
+
 # --- Plugin pipeline helpers ---
 PLUGIN_ERROR_LOG="${RALPH_RUNTIME_DIR:-/tmp}/logs/plugin-errors.log"
 _plugins_event() {
@@ -668,20 +676,25 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.pause_cycles = 0')
   fi
 
-  # Detect concurrent claude processes — hard gate to prevent OOM
-  CONCURRENT_CLAUDE=$(pgrep -f "claude --dangerously" 2>/dev/null | wc -l | tr -d ' ')
-  if [ "$CONCURRENT_CLAUDE" -ge 4 ] 2>/dev/null; then
+  # Detect concurrent ralph-spawned claude processes — hard gate to prevent OOM.
+  # Tight fingerprint (both flags) avoids matching interactive Claude Code sessions.
+  # Fail-open: detector errors -> empty output -> 0 count -> gate falls through.
+  CONCURRENCY_JSON=$(_check_concurrency)
+  CONCURRENT_CLAUDE=$(echo "$CONCURRENCY_JSON" | jq -r '.count // 0' 2>/dev/null || echo 0)
+  CONCURRENCY_THRESHOLD=$(echo "$CONCURRENCY_JSON" | jq -r '.threshold // 4' 2>/dev/null || echo 4)
+  if [ "$CONCURRENT_CLAUDE" -ge "$CONCURRENCY_THRESHOLD" ] 2>/dev/null; then
     echo ""
-    echo "ABORT: $CONCURRENT_CLAUDE claude processes detected (threshold: 3)."
+    echo "ABORT: $CONCURRENT_CLAUDE ralph-claude processes detected (threshold: $CONCURRENCY_THRESHOLD)."
     echo "  High concurrency causes API errors and OOM kills."
-    echo "  Close other Claude sessions, or this iteration will retry after a delay."
-    _log_event "WARN" "ralph" "high_concurrency_abort" "{\"claude_processes\":$CONCURRENT_CLAUDE}"
+    echo "  Close other ralph runners, or this iteration will retry after a delay."
+    _log_event "WARN" "ralph" "high_concurrency_abort" "{\"claude_processes\":$CONCURRENT_CLAUDE,\"threshold\":$CONCURRENCY_THRESHOLD}"
     sleep 60
     # Re-check — if still too many, skip this iteration and retry next loop
-    CONCURRENT_CLAUDE=$(pgrep -f "claude --dangerously" 2>/dev/null | wc -l | tr -d ' ')
-    if [ "$CONCURRENT_CLAUDE" -ge 4 ] 2>/dev/null; then
+    CONCURRENCY_JSON=$(_check_concurrency)
+    CONCURRENT_CLAUDE=$(echo "$CONCURRENCY_JSON" | jq -r '.count // 0' 2>/dev/null || echo 0)
+    if [ "$CONCURRENT_CLAUDE" -ge "$CONCURRENCY_THRESHOLD" ] 2>/dev/null; then
       echo "  Still $CONCURRENT_CLAUDE processes active — skipping iteration"
-      _log_event "WARN" "ralph" "high_concurrency_skip" "{\"claude_processes\":$CONCURRENT_CLAUDE}"
+      _log_event "WARN" "ralph" "high_concurrency_skip" "{\"claude_processes\":$CONCURRENT_CLAUDE,\"threshold\":$CONCURRENCY_THRESHOLD}"
       continue
     fi
     echo "  Process count reduced to $CONCURRENT_CLAUDE — resuming"

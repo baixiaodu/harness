@@ -458,7 +458,9 @@ viability_gate() {
   fi
 
   local concurrent_claude
-  concurrent_claude=$(pgrep -f "claude --dangerously" 2>/dev/null | wc -l | tr -d ' ')
+  # Use shared helper (defined in ralph.sh) for tight-pattern detector; fail-open to 0.
+  concurrent_claude=$(_check_concurrency 2>/dev/null | jq -r '.count // 0' 2>/dev/null || echo 0)
+  [ -z "$concurrent_claude" ] && concurrent_claude=0
 
   local free_mb
   free_mb=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" get_memory_free_mb /dev/null 2>/dev/null || echo "4096")
