@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "harness"
-version = "0.1.102"
+version = "0.1.103"
 description = "Open Harness CLI — autonomous agent orchestration toolkit"
 readme = "README.md"
 license = {text = "MIT"}
