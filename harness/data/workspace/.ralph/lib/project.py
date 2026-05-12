@@ -151,7 +151,8 @@ def convert_plan_to_prd(
             break
 
     # Extract branch name from first line containing "branch"
-    branch = f"agent/{project_name or 'unknown'}"
+    # Default: feat/phase{N}-{slug} instead of agent/{project}
+    branch = f"feat/phase{phase_num}-{project_name or 'unknown'}"
     for line in lines:
         if "branch" in line.lower():
             # Extract after "branch:" or "branch "
@@ -174,7 +175,8 @@ def convert_plan_to_prd(
             "description": "Archive Ralph artifacts, create feature branch with MERGE_REQUEST.md, verify local CI passes, and run Chrome DevTools audit for web apps.",
             "acceptanceCriteria": [
                 "Create archive directory and move prd.json + progress.txt",
-                "Create feature branch (git checkout -b feat/<id>-<desc>)",
+                "Ensure main branch exists (create from current HEAD if absent)",
+                "Merge feature branch into main with --no-ff (git checkout main && git merge --no-ff <branch>)",
                 "Write MERGE_REQUEST.md with task reference",
                 "Run local CI and verify exit code 0",
                 "If $WORKSPACE_ROOT/wiki/ exists: run wiki-lint check and report any issues",

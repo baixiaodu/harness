@@ -242,6 +242,150 @@ def has_uncommitted_changes(project_dir: Path) -> bool:
     return bool(result.stdout.strip())
 
 
+def branch_exists(project_dir: Path, branch_name: str) -> bool:
+    """Check if a local branch exists."""
+    result = _run_git(project_dir, ["branch", "--list", branch_name])
+    return branch_name in result.stdout.strip()
+
+
+def current_branch(project_dir: Path) -> str:
+    """Return current branch name, or '' if detached HEAD."""
+    result = _run_git(project_dir, ["branch", "--show-current"])
+    if result.returncode == 0:
+        return result.stdout.strip()
+    return ""
+
+
+def ensure_main_branch(project_dir: Path) -> dict[str, Any]:
+    """Ensure a main branch exists. Create from current HEAD if absent.
+
+    Returns: {"created": bool, "branch": str}
+    """
+    if not project_dir.is_dir() or not (project_dir / ".git").is_dir():
+        return {"created": False, "branch": "", "error": "not a git repo"}
+
+    for name in ("main", "master"):
+        if branch_exists(project_dir, name):
+            return {"created": False, "branch": name}
+
+    # No main or master — create main from current HEAD
+    result = _run_git(project_dir, ["checkout", "-b", "main"])
+    return {
+        "created": result.returncode == 0,
+        "branch": "main",
+        "error": result.stderr if result.returncode != 0 else "",
+    }
+
+
+def checkout_branch(project_dir: Path, branch_name: str) -> dict[str, Any]:
+    """Checkout an existing branch.
+
+    Returns: {"ok": bool, "branch": str, "error": str}
+    """
+    if not project_dir.is_dir() or not (project_dir / ".git").is_dir():
+        return {"ok": False, "branch": "", "error": "not a git repo"}
+
+    result = _run_git(project_dir, ["checkout", branch_name])
+    return {
+        "ok": result.returncode == 0,
+        "branch": branch_name if result.returncode == 0 else current_branch(project_dir),
+        "error": result.stderr if result.returncode != 0 else "",
+    }
+
+
+def create_feature_branch(
+    project_dir: Path,
+    branch_name: str,
+    base_branch: str = "main",
+) -> dict[str, Any]:
+    """Create a feature branch from base_branch and check it out.
+
+    If the branch already exists, checks it out instead.
+    Returns: {"ok": bool, "branch": str, "base": str, "created": bool, "error": str}
+    """
+    if not project_dir.is_dir() or not (project_dir / ".git").is_dir():
+        return {"ok": False, "branch": "", "base": base_branch, "created": False, "error": "not a git repo"}
+
+    # Ensure base branch exists
+    if not branch_exists(project_dir, base_branch):
+        ensure_result = ensure_main_branch(project_dir)
+        base_branch = ensure_result.get("branch", "main")
+
+    # If branch already exists, just checkout
+    if branch_exists(project_dir, branch_name):
+        result = _run_git(project_dir, ["checkout", branch_name])
+        return {
+            "ok": result.returncode == 0,
+            "branch": branch_name,
+            "base": base_branch,
+            "created": False,
+            "error": result.stderr if result.returncode != 0 else "",
+        }
+
+    # Create from base
+    result = _run_git(project_dir, ["checkout", "-b", branch_name, base_branch])
+    return {
+        "ok": result.returncode == 0,
+        "branch": branch_name,
+        "base": base_branch,
+        "created": result.returncode == 0,
+        "error": result.stderr if result.returncode != 0 else "",
+    }
+
+
+def merge_feature_branch(
+    project_dir: Path,
+    branch_name: str,
+    message: str = "",
+    delete_after: bool = True,
+) -> dict[str, Any]:
+    """Merge a feature branch into main with --no-ff for comb history.
+
+    Returns: {"ok": bool, "merge_commit": str, "deleted": bool, "error": str}
+    """
+    if not project_dir.is_dir() or not (project_dir / ".git").is_dir():
+        return {"ok": False, "merge_commit": "", "deleted": False, "error": "not a git repo"}
+
+    # Stash any uncommitted changes before switching
+    had_uncommitted = has_uncommitted_changes(project_dir)
+    if had_uncommitted:
+        _run_git(project_dir, ["stash", "push", "-m", f"ralph-auto-stash-before-merge-{branch_name}"])
+
+    # Ensure main (or master) exists and get its name
+    main_result = ensure_main_branch(project_dir)
+    main_branch = main_result.get("branch", "main")
+
+    # Checkout main/master
+    checkout_result = _run_git(project_dir, ["checkout", main_branch])
+    if checkout_result.returncode != 0:
+        if had_uncommitted:
+            _run_git(project_dir, ["stash", "pop"])
+        return {"ok": False, "merge_commit": "", "deleted": False, "error": checkout_result.stderr}
+
+    merge_msg = message or f"Merge branch '{branch_name}'"
+    merge_result = _run_git(project_dir, ["merge", "--no-ff", branch_name, "-m", merge_msg])
+
+    merge_commit = ""
+    if merge_result.returncode == 0:
+        merge_commit = get_head_hash(project_dir)
+
+    deleted = False
+    if merge_result.returncode == 0 and delete_after:
+        del_result = _run_git(project_dir, ["branch", "-d", branch_name])
+        deleted = del_result.returncode == 0
+
+    # Pop stash if we stashed
+    if had_uncommitted:
+        _run_git(project_dir, ["stash", "pop"])
+
+    return {
+        "ok": merge_result.returncode == 0,
+        "merge_commit": merge_commit,
+        "deleted": deleted,
+        "error": merge_result.stderr if merge_result.returncode != 0 else "",
+    }
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------

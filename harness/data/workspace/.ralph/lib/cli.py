@@ -109,6 +109,11 @@ CMD_MAP = {
     "git_check_no_changes",
     "git_head_hash",
     "git_has_changes",
+    "git_ensure_main_branch",
+    "git_checkout_branch",
+    "git_create_feature_branch",
+    "git_merge_feature_branch",
+    "git_current_branch",
     # Phase management commands
     "signal_skip_story",
     "phase_ensure_us_final",
@@ -1334,6 +1339,35 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
         from lib import git_ops as go
         has = go.has_uncommitted_changes(Path(data["project_dir"]) if data.get("project_dir") else path)
         return {"has_changes": has}
+
+    if command == "git_ensure_main_branch":
+        from lib import git_ops as go
+        return go.ensure_main_branch(Path(data["project_dir"]))
+
+    if command == "git_checkout_branch":
+        from lib import git_ops as go
+        return go.checkout_branch(Path(data["project_dir"]), data["branch_name"])
+
+    if command == "git_create_feature_branch":
+        from lib import git_ops as go
+        return go.create_feature_branch(
+            Path(data["project_dir"]),
+            data["branch_name"],
+            base_branch=data.get("base_branch", "main"),
+        )
+
+    if command == "git_merge_feature_branch":
+        from lib import git_ops as go
+        return go.merge_feature_branch(
+            Path(data["project_dir"]),
+            data["branch_name"],
+            message=data.get("message", ""),
+            delete_after=data.get("delete_after", True),
+        )
+
+    if command == "git_current_branch":
+        from lib import git_ops as go
+        return {"branch": go.current_branch(Path(data["project_dir"]))}
 
     # Phase management / signal commands
     if command == "signal_skip_story":

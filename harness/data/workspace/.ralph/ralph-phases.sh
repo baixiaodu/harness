@@ -495,6 +495,29 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
   echo "============================================================"
   _log_event "INFO" "ralph" "phase_start" "{\"phase\":$PHASE_NUM,\"total_phases\":$TOTAL_PHASES,\"title\":\"$PHASE_TITLE\",\"branch\":\"$PHASE_BRANCH\"}"
 
+  # --- Ensure feature branch exists from main ---
+  # Each phase gets its own feature branch; agent commits directly to it.
+  # Phase end merges --no-ff back to main so next phase builds on the full history.
+  if [ -d "$PROJECT_DIR/.git" ]; then
+    echo "  [git] Ensuring main branch exists..."
+    python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" git_ensure_main_branch /dev/null \
+      --input "{\"project_dir\":\"$PROJECT_DIR\"}" 2>/dev/null || true
+
+    echo "  [git] Creating feature branch: $PHASE_BRANCH from main"
+    FB_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" git_create_feature_branch /dev/null \
+      --input "{\"project_dir\":\"$PROJECT_DIR\",\"branch_name\":\"$PHASE_BRANCH\",\"base_branch\":\"main\"}" 2>/dev/null || echo '{"ok":false}')
+    if echo "$FB_RESULT" | jq -e '.ok' > /dev/null 2>&1; then
+      FB_CREATED=$(echo "$FB_RESULT" | jq -r '.created // false')
+      if [ "$FB_CREATED" = "true" ]; then
+        echo "  [git] Feature branch $PHASE_BRANCH created from main"
+      else
+        echo "  [git] Feature branch $PHASE_BRANCH already exists — checked out"
+      fi
+    else
+      echo "  [git] WARNING: Failed to create feature branch $PHASE_BRANCH"
+    fi
+  fi
+
   # --- Archive previous phase's prd.json before overwriting ---
   # Prevents cross-phase contamination: if Phase 1 failed and left prd.json,
   # copying Phase 2's PRD on top would lose Phase 1's state.
@@ -795,6 +818,21 @@ PHASE_EOF
     jq --argjson num "$PHASE_NUM" '.currentPhase = ($num + 1) | .lastCompletedPhase = $num' \
       "$MANIFEST" > "$TMP_MANIFEST" && mv "${TMP_MANIFEST}" "$MANIFEST"
     echo "  [manifest] Phase $PHASE_NUM marked complete — advancing to phase $((PHASE_NUM + 1))"
+
+    # --- Merge feature branch into main for comb history ---
+    if [ -d "$PROJECT_DIR/.git" ]; then
+      echo "  [git] Merging $PHASE_BRANCH into main ( --no-ff )"
+      MERGE_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" git_merge_feature_branch /dev/null \
+        --input "{\"project_dir\":\"$PROJECT_DIR\",\"branch_name\":\"$PHASE_BRANCH\",\"message\":\"Merge branch '$PHASE_BRANCH'\",\"delete_after\":true}" 2>/dev/null || echo '{"ok":false}')
+      if echo "$MERGE_RESULT" | jq -e '.ok' > /dev/null 2>&1; then
+        MERGE_COMMIT=$(echo "$MERGE_RESULT" | jq -r '.merge_commit // ""')
+        echo "  [git] Merge complete: $MERGE_COMMIT"
+      else
+        MERGE_ERR=$(echo "$MERGE_RESULT" | jq -r '.error // "unknown"')
+        echo "  [git] WARNING: Merge failed — $MERGE_ERR"
+        _log_event "WARN" "ralph" "merge_failed" "{\"phase\":$PHASE_NUM,\"branch\":\"$PHASE_BRANCH\",\"error\":\"$MERGE_ERR\"}"
+      fi
+    fi
 
     # Auto-generate ROADMAP.md in project root (survives session death, human-readable status)
     ROADMAP_DIR="${PROJECT_DIR:-$WORKSPACE_ROOT/projects/$PROJECT_NAME}"
