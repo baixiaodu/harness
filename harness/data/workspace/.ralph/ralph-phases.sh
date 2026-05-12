@@ -814,12 +814,9 @@ PHASE_EOF
       echo "  [archive] Phase $PHASE_NUM artifacts saved to $ARCHIVE_FOLDER"
     fi
 
-    TMP_MANIFEST="${MANIFEST}.tmp"
-    jq --argjson num "$PHASE_NUM" '.currentPhase = ($num + 1) | .lastCompletedPhase = $num' \
-      "$MANIFEST" > "$TMP_MANIFEST" && mv "${TMP_MANIFEST}" "$MANIFEST"
-    echo "  [manifest] Phase $PHASE_NUM marked complete — advancing to phase $((PHASE_NUM + 1))"
-
     # --- Merge feature branch into main for comb history ---
+    # MUST succeed before advancing manifest — otherwise next phase builds on stale code.
+    MERGE_OK=true
     if [ -d "$PROJECT_DIR/.git" ]; then
       echo "  [git] Merging $PHASE_BRANCH into main ( --no-ff )"
       MERGE_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" git_merge_feature_branch /dev/null \
@@ -829,9 +826,21 @@ PHASE_EOF
         echo "  [git] Merge complete: $MERGE_COMMIT"
       else
         MERGE_ERR=$(echo "$MERGE_RESULT" | jq -r '.error // "unknown"')
-        echo "  [git] WARNING: Merge failed — $MERGE_ERR"
-        _log_event "WARN" "ralph" "merge_failed" "{\"phase\":$PHASE_NUM,\"branch\":\"$PHASE_BRANCH\",\"error\":\"$MERGE_ERR\"}"
+        echo "  [git] FATAL: Merge failed — $MERGE_ERR"
+        echo "  [git] Phase $PHASE_NUM will NOT be marked complete. Fix conflicts manually on branch $PHASE_BRANCH, then retry."
+        _log_event "ERROR" "ralph" "merge_failed" "{\"phase\":$PHASE_NUM,\"branch\":\"$PHASE_BRANCH\",\"error\":\"$MERGE_ERR\"}"
+        MERGE_OK=false
       fi
+    fi
+
+    # Only advance manifest if merge succeeded (or no git repo)
+    if [ "$MERGE_OK" = "true" ]; then
+      TMP_MANIFEST="${MANIFEST}.tmp"
+      jq --argjson num "$PHASE_NUM" '.currentPhase = ($num + 1) | .lastCompletedPhase = $num' \
+        "$MANIFEST" > "$TMP_MANIFEST" && mv "${TMP_MANIFEST}" "$MANIFEST"
+      echo "  [manifest] Phase $PHASE_NUM marked complete — advancing to phase $((PHASE_NUM + 1))"
+    else
+      echo "  [manifest] Phase $PHASE_NUM NOT advanced — merge blocked"
     fi
 
     # Auto-generate ROADMAP.md in project root (survives session death, human-readable status)

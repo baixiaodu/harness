@@ -1197,8 +1197,17 @@ for i in $(seq 1 $MAX_ITERATIONS); do
         fi
 
         # Auto-commit via Python IPC (pass prev hash to detect Claude's own commits)
+        # expected_branch ensures commits land on the correct feature branch, not main
+        CURRENT_BRANCH=$(jq -r '.branchName // empty' "$PRD_FILE" 2>/dev/null || echo "")
         COMMIT_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" git_auto_commit /dev/null \
-          --input "{\"project_dir\":\"$PROJECT_DIR\",\"story_id\":\"$sid\",\"story_title\":\"$title\",\"prev_hash\":\"$ITERATION_START_HASH\"}" 2>/dev/null || echo '{"committed":false}')
+          --input "{\"project_dir\":\"$PROJECT_DIR\",\"story_id\":\"$sid\",\"story_title\":\"$title\",\"prev_hash\":\"$ITERATION_START_HASH\",\"expected_branch\":\"$CURRENT_BRANCH\"}" 2>/dev/null || echo '{"committed":false,"branch_ok":true}')
+        BRANCH_OK=$(echo "$COMMIT_RESULT" | jq -r '.branch_ok // true')
+        if [ "$BRANCH_OK" != "true" ]; then
+          BRANCH_ERR=$(echo "$COMMIT_RESULT" | jq -r '.branch_error // "unknown"')
+          echo "  [git] BRANCH GUARD BLOCKED: $BRANCH_ERR"
+          _log_event "WARN" "ralph" "commit_branch_guard" "{\"story_id\":\"$sid\",\"error\":\"$BRANCH_ERR\"}"
+          continue
+        fi
         if echo "$COMMIT_RESULT" | jq -e '.committed' > /dev/null 2>&1; then
           FILES_CHANGED=$(echo "$COMMIT_RESULT" | jq -r '.files_changed // 0')
           PRE_COMMITTED=$(echo "$COMMIT_RESULT" | jq -r '.pre_committed // false')

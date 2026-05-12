@@ -17,7 +17,7 @@ from typing import Any
 
 
 def auto_commit_story(project_dir: Path, story_id: str, story_title: str,
-                      prev_hash: str = "") -> dict[str, Any]:
+                      prev_hash: str = "", expected_branch: str = "") -> dict[str, Any]:
     """Stage all changes and commit for a completed story.
 
     If prev_hash is provided and HEAD has advanced since then, checks whether
@@ -25,12 +25,28 @@ def auto_commit_story(project_dir: Path, story_id: str, story_title: str,
     the false-negative where the working tree is clean (Claude committed) but
     the old logic reported ``committed: False`` and caused a rollback.
 
+    If expected_branch is provided and the current branch does not match,
+    attempts to checkout to the expected branch before committing.
+
     Returns: {"committed": bool, "files_changed": int, "commit_hash": str,
-              "pre_committed": bool}
+              "pre_committed": bool, "branch_ok": bool, "branch_error": str}
     """
     if not project_dir.is_dir() or not (project_dir / ".git").is_dir():
         return {"committed": False, "files_changed": 0, "commit_hash": "",
-                "pre_committed": False}
+                "pre_committed": False, "branch_ok": True, "branch_error": ""}
+
+    # Branch guard: ensure we're on the expected feature branch
+    branch_ok = True
+    branch_error = ""
+    if expected_branch:
+        current = current_branch(project_dir)
+        if current != expected_branch:
+            checkout_result = checkout_branch(project_dir, expected_branch)
+            if not checkout_result["ok"]:
+                branch_ok = False
+                branch_error = f"Expected {expected_branch} but on {current}; checkout failed: {checkout_result['error']}"
+                return {"committed": False, "files_changed": 0, "commit_hash": "",
+                        "pre_committed": False, "branch_ok": branch_ok, "branch_error": branch_error}
 
     curr_hash = get_head_hash(project_dir)
 
@@ -48,13 +64,15 @@ def auto_commit_story(project_dir: Path, story_id: str, story_title: str,
                     "files_changed": -1,
                     "commit_hash": curr_hash,
                     "pre_committed": True,
+                    "branch_ok": branch_ok,
+                    "branch_error": branch_error,
                 }
 
     # 2. No story-specific commit found — check for uncommitted changes.
     changed = _count_changed_files(project_dir)
     if changed == 0:
         return {"committed": False, "files_changed": 0, "commit_hash": curr_hash,
-                "pre_committed": False}
+                "pre_committed": False, "branch_ok": branch_ok, "branch_error": branch_error}
 
     message = f"feat({story_id}): {story_title}"
     _run_git(project_dir, ["add", "-A"])
@@ -62,7 +80,8 @@ def auto_commit_story(project_dir: Path, story_id: str, story_title: str,
 
     commit_hash = get_head_hash(project_dir)
     return {"committed": result.returncode == 0, "files_changed": changed,
-            "commit_hash": commit_hash, "pre_committed": False}
+            "commit_hash": commit_hash, "pre_committed": False,
+            "branch_ok": branch_ok, "branch_error": branch_error}
 
 
 def ensure_gitignore(project_dir: Path, entries: list[str] | None = None) -> dict[str, Any]:
@@ -243,9 +262,14 @@ def has_uncommitted_changes(project_dir: Path) -> bool:
 
 
 def branch_exists(project_dir: Path, branch_name: str) -> bool:
-    """Check if a local branch exists."""
+    """Check if a local or remote-tracking branch exists."""
+    # Local branch
     result = _run_git(project_dir, ["branch", "--list", branch_name])
-    return branch_name in result.stdout.strip()
+    if branch_name in result.stdout.strip():
+        return True
+    # Remote-tracking branch (e.g. origin/main)
+    remote_result = _run_git(project_dir, ["branch", "--list", "--remote", f"origin/{branch_name}"])
+    return f"origin/{branch_name}" in remote_result.stdout.strip()
 
 
 def current_branch(project_dir: Path) -> str:
@@ -257,7 +281,7 @@ def current_branch(project_dir: Path) -> str:
 
 
 def ensure_main_branch(project_dir: Path) -> dict[str, Any]:
-    """Ensure a main branch exists. Create from current HEAD if absent.
+    """Ensure a main branch exists. Prefer origin/main, then origin/master, then current HEAD.
 
     Returns: {"created": bool, "branch": str}
     """
@@ -265,10 +289,21 @@ def ensure_main_branch(project_dir: Path) -> dict[str, Any]:
         return {"created": False, "branch": "", "error": "not a git repo"}
 
     for name in ("main", "master"):
-        if branch_exists(project_dir, name):
+        if _local_branch_exists(project_dir, name):
             return {"created": False, "branch": name}
 
-    # No main or master — create main from current HEAD
+    # No local main/master — try to create from origin/main or origin/master
+    for name in ("main", "master"):
+        remote_result = _run_git(project_dir, ["branch", "--list", "--remote", f"origin/{name}"])
+        if f"origin/{name}" in remote_result.stdout.strip():
+            checkout_result = _run_git(project_dir, ["checkout", "-b", name, f"origin/{name}"])
+            return {
+                "created": checkout_result.returncode == 0,
+                "branch": name,
+                "error": checkout_result.stderr if checkout_result.returncode != 0 else "",
+            }
+
+    # No remote tracking either — create main from current HEAD
     result = _run_git(project_dir, ["checkout", "-b", "main"])
     return {
         "created": result.returncode == 0,
@@ -293,6 +328,12 @@ def checkout_branch(project_dir: Path, branch_name: str) -> dict[str, Any]:
     }
 
 
+def _local_branch_exists(project_dir: Path, branch_name: str) -> bool:
+    """Check only local branches (excludes remote-tracking refs)."""
+    result = _run_git(project_dir, ["branch", "--list", branch_name])
+    return branch_name in result.stdout.strip()
+
+
 def create_feature_branch(
     project_dir: Path,
     branch_name: str,
@@ -301,18 +342,19 @@ def create_feature_branch(
     """Create a feature branch from base_branch and check it out.
 
     If the branch already exists, checks it out instead.
+    Ensures base_branch exists locally (falls back to main/master if needed).
     Returns: {"ok": bool, "branch": str, "base": str, "created": bool, "error": str}
     """
     if not project_dir.is_dir() or not (project_dir / ".git").is_dir():
         return {"ok": False, "branch": "", "base": base_branch, "created": False, "error": "not a git repo"}
 
-    # Ensure base branch exists
-    if not branch_exists(project_dir, base_branch):
+    # Ensure base branch exists locally (remote-only is not enough for checkout -b)
+    if not _local_branch_exists(project_dir, base_branch):
         ensure_result = ensure_main_branch(project_dir)
         base_branch = ensure_result.get("branch", "main")
 
     # If branch already exists, just checkout
-    if branch_exists(project_dir, branch_name):
+    if _local_branch_exists(project_dir, branch_name):
         result = _run_git(project_dir, ["checkout", branch_name])
         return {
             "ok": result.returncode == 0,
@@ -341,15 +383,17 @@ def merge_feature_branch(
 ) -> dict[str, Any]:
     """Merge a feature branch into main with --no-ff for comb history.
 
+    On merge failure, aborts the merge to leave main in a clean state.
+
     Returns: {"ok": bool, "merge_commit": str, "deleted": bool, "error": str}
     """
     if not project_dir.is_dir() or not (project_dir / ".git").is_dir():
         return {"ok": False, "merge_commit": "", "deleted": False, "error": "not a git repo"}
 
-    # Stash any uncommitted changes before switching
+    # Stash any uncommitted changes (including untracked) before switching
     had_uncommitted = has_uncommitted_changes(project_dir)
     if had_uncommitted:
-        _run_git(project_dir, ["stash", "push", "-m", f"ralph-auto-stash-before-merge-{branch_name}"])
+        _run_git(project_dir, ["stash", "push", "--include-untracked", "-m", f"ralph-auto-stash-before-merge-{branch_name}"])
 
     # Ensure main (or master) exists and get its name
     main_result = ensure_main_branch(project_dir)
@@ -368,13 +412,16 @@ def merge_feature_branch(
     merge_commit = ""
     if merge_result.returncode == 0:
         merge_commit = get_head_hash(project_dir)
+    else:
+        # Abort the failed merge to leave main in a clean state
+        _run_git(project_dir, ["merge", "--abort"])
 
     deleted = False
     if merge_result.returncode == 0 and delete_after:
         del_result = _run_git(project_dir, ["branch", "-d", branch_name])
         deleted = del_result.returncode == 0
 
-    # Pop stash if we stashed
+    # Pop stash if we stashed (after merge abort, we're back on main)
     if had_uncommitted:
         _run_git(project_dir, ["stash", "pop"])
 

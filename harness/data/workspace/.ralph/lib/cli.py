@@ -1296,6 +1296,7 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
             Path(data["project_dir"]),
             data["story_id"], data["story_title"],
             prev_hash=data.get("prev_hash", ""),
+            expected_branch=data.get("expected_branch", ""),
         )
 
     if command == "git_ensure_gitignore":

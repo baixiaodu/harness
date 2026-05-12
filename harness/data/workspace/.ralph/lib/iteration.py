@@ -587,15 +587,15 @@ def ensure_us_final(prd_path: Path, project_name: str, branch_name: str, phase_n
 
     us_final = {
         "id": us_final_id,
-        "title": "Final: merge feature branch, archive, verify CI, and run browser audit",
+        "title": "Final: verify merge, archive, verify CI, and run browser audit",
         "description": (
-            "Ensure the feature branch is merged into main with --no-ff for comb history, "
-            "write MERGE_REQUEST.md, archive the Ralph run, verify CI is green, "
-            "and run Chrome DevTools audit for web apps."
+            "The feature branch merge into main is handled automatically by ralph-phases.sh. "
+            "Agent verifies the merge commit exists, writes MERGE_REQUEST.md, "
+            "archives the Ralph run, verifies CI is green, and runs Chrome DevTools audit for web apps."
         ),
         "acceptanceCriteria": [
             "Ensure main branch exists",
-            "Merge feature branch into main with --no-ff",
+            "Verify feature branch was merged into main with --no-ff (ralph-phases.sh performs the merge; agent checks git log)",
             "MERGE_REQUEST.md written",
             "Ralph run archived",
             "CI check passes",

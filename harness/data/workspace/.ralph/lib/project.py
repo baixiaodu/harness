@@ -176,7 +176,7 @@ def convert_plan_to_prd(
             "acceptanceCriteria": [
                 "Create archive directory and move prd.json + progress.txt",
                 "Ensure main branch exists (create from current HEAD if absent)",
-                "Merge feature branch into main with --no-ff (git checkout main && git merge --no-ff <branch>)",
+                "Verify feature branch was merged into main with --no-ff (ralph-phases.sh handles the merge automatically; agent only verifies git log shows the merge commit)",
                 "Write MERGE_REQUEST.md with task reference",
                 "Run local CI and verify exit code 0",
                 "If $WORKSPACE_ROOT/wiki/ exists: run wiki-lint check and report any issues",
