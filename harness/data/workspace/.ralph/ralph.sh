@@ -312,6 +312,28 @@ cleanup_on_exit() {
 }
 trap cleanup_on_exit EXIT SIGTERM SIGINT
 
+# Stale PID file cleanup — handle crashed previous instance.
+# If file holds a live PID, refuse to start. If dead, clear and continue.
+if [ -f "$RALPH_PID_FILE" ]; then
+  OLD_PID=$(cat "$RALPH_PID_FILE" 2>/dev/null | tr -d ' \t\n')
+  if [ -n "$OLD_PID" ] && [ "$OLD_PID" -eq "$OLD_PID" ] 2>/dev/null; then
+    if kill -0 "$OLD_PID" 2>/dev/null; then
+      echo "[state] ABORT: another ralph instance already running (PID $OLD_PID)" >&2
+      _log_event "ERROR" "ralph" "duplicate_instance" "{\"existing_pid\":$OLD_PID}"
+      exit 1
+    else
+      echo "[state] Clearing stale PID file (PID $OLD_PID is dead)"
+      _log_event "INFO" "ralph" "stale_pid_cleared" "{\"stale_pid\":$OLD_PID}"
+      rm -f "$RALPH_PID_FILE"
+    fi
+  else
+    # File present but unreadable / non-numeric — treat as stale
+    echo "[state] Clearing unreadable PID file"
+    _log_event "WARN" "ralph" "stale_pid_cleared" "{\"reason\":\"unreadable\"}"
+    rm -f "$RALPH_PID_FILE"
+  fi
+fi
+
 # Write PID file so overseer can detect orphans
 echo $$ > "$RALPH_PID_FILE"
 
