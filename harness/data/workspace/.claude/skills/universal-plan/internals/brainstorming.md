@@ -22,12 +22,12 @@ Referenced by SKILL.md Phase 0 when user input is vague or exploratory.
 
 3. **Chinese planning requests (MUST enter Phase 0):**
    - Any input in Chinese containing `规划`, `设计`, `方案`, `想想`, `讨论`, `你觉得`, `帮我想`
-   - This overrides the "action verb" check — even "帮我规划一个店铺" → Phase 0
+   - **This overrides ALL skip conditions below** — even if tech-stack, action verbs, and scope are fully specified. When a user says `规划` or `设计`, they are signaling intent to discuss and refine, not requesting a one-shot plan dump. A detailed input with `规划` is a well-prepared starting point for brainstorming, not a reason to skip it.
 
 4. **User explicitly requests brainstorming**:
    - "Let's brainstorm", "help me think through", "我们先讨论一下", "帮我分析一下需求"
 
-**Skip Phase 0 (backwards compatible) ONLY when:**
+**Skip Phase 0 ONLY when NONE of the above 4 conditions match AND one of:**
 
 - Input has specific tech-stack references + concrete action verbs + clear scope (e.g., "Add JWT auth with refresh tokens to NestJS /auth endpoints")
 - User explicitly says "skip brainstorming", "直接开始", "不用讨论了"

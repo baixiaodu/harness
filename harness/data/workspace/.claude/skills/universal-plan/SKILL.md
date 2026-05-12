@@ -38,9 +38,9 @@ Input → Clear ─────────────────────�
 
 **Enter when ANY:** user says brainstorm/我想讨论/帮我分析; Chinese contains 规划/设计/方案/讨论/你觉得; input <3 sentences, vague, no tech stack; describes a concept without concrete requirements.
 
-**Chinese rule:** 规划/设计/方案/想想/讨论/你觉得/帮我想 → MUST Phase 0, even with action verbs. Exception: "直接开始" / "skip brainstorming".
+**Chinese rule:** 规划/设计/方案/想想/讨论/你觉得/帮我想 → MUST Phase 0, **overrides ALL skip conditions**. The only exception is user explicitly saying "直接开始" or "skip brainstorming".
 
-**Skip only:** specific tech-stack + concrete action verbs + clear scope boundaries.
+**Skip only when:** NONE of the Enter conditions match AND input has specific tech-stack + concrete action verbs + clear scope boundaries.
 
 → **Full heuristics:** `internals/brainstorming.md`
 
