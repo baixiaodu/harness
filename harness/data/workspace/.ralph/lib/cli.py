@@ -158,6 +158,8 @@ CMD_MAP = {
     # Proactive prediction
     "overseer_predict_memory",
     "overseer_predict_story_risk",
+    # Concurrency gate
+    "check_concurrency",
 }
 
 # ---------------------------------------------------------------------------
@@ -730,6 +732,17 @@ def _cmd_overseer_predict_story_risk(path: Path | None, data: dict) -> object:
             pass
     result = predict_story_risk(history, data.get("story_id", ""), state)
     return json.loads(result.model_dump_json())
+
+
+@register("check_concurrency")
+def _cmd_check_concurrency(path: Path | None, data: dict) -> object:
+    from lib.concurrency import detect
+    self_pid_raw = data.get("self_pid")
+    try:
+        self_pid = int(self_pid_raw) if self_pid_raw else None
+    except (TypeError, ValueError):
+        self_pid = None
+    return detect(self_pid=self_pid)
 
 
 def _dispatch(command: str, path: Path | None, data: dict) -> object:
