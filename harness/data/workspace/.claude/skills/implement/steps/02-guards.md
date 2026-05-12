@@ -29,7 +29,7 @@ Detect "plan ready but Ralph never started" — the root cause of silent stalls.
 ```bash
 STATE_FILE=".ralph/projects/${PROJECT_NAME}/state/session-state.json"
 PRD_FILE=".ralph/projects/${PROJECT_NAME}/state/prd.json"
-MANIFEST_FILE="projects/.ralph/phases/manifest.json"
+MANIFEST_FILE=".ralph/projects/${PROJECT_NAME}/phases/manifest.json"
 
 # Case A: prd.json exists but no session-state → plan completed, implement never ran
 if [ -f "$PRD_FILE" ] && [ ! -f "$STATE_FILE" ]; then

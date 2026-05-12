@@ -108,7 +108,7 @@ WORKSPACE_ROOT="$(pwd)"
 
 # Resolve MANIFEST_FILE to absolute path before passing to tmux.
 # tmux CWD will be projects/$PROJECT_NAME/, so workspace-root-relative
-# paths like "projects/.ralph/phases/manifest.json" will NOT resolve.
+# manifest paths will NOT resolve — always use absolute paths.
 ABS_MANIFEST=""
 if [ "$MODE" = "multi" ] && [ -n "$MANIFEST_FILE" ]; then
   ABS_MANIFEST="$(pwd)/$MANIFEST_FILE"
@@ -119,8 +119,7 @@ if [ "$MODE" = "multi" ] && [ -n "$MANIFEST_FILE" ]; then
 fi
 
 # Pre-create and export RALPH_RUNTIME_DIR so downstream scripts don't
-# need to derive it from MANIFEST_FILE path (which is wrong for
-# shared-phases layout at projects/.ralph/phases/).
+# need to derive it from MANIFEST_FILE path.
 RALPH_RUNTIME_DIR="$(pwd)/.ralph/projects/${PROJECT_NAME}"
 mkdir -p "$RALPH_RUNTIME_DIR/state" "$RALPH_RUNTIME_DIR/diagnostics" "$RALPH_RUNTIME_DIR/logs"
 

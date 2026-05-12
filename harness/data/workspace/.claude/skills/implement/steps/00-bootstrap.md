@@ -91,34 +91,29 @@ PRD_FILE="$RALPH_RUNTIME_DIR/state/prd.json"
 
 Before proceeding, ensure `projects/$PROJECT_NAME/` has everything `/implement` needs. **Auto-repair instead of failing.**
 
-All shared `.ralph/` content is **symlinked** from workspace root; only runtime-only dirs (e.g. `logs/`) are created locally.
+Runtime state lives at `.ralph/projects/$PROJECT_NAME/` — no `.ralph/` directories in the project folder.
 
 ```bash
 PROJECT_DIR="projects/$PROJECT_NAME"
 REPAIRS=()
 
-# 1. Ensure .ralph/ is symlinked from workspace root
-if [ ! -L "$PROJECT_DIR/.ralph/ralph-state.sh" ]; then
-  mkdir -p "$PROJECT_DIR/.ralph"
-  for item in .ralph/*; do
-    [ -e "$item" ] || continue
-    name=$(basename "$item")
-    dst="$PROJECT_DIR/.ralph/$name"
-    # Skip macOS metadata
-    [ "$name" = ".DS_Store" ] && continue
-    # Runtime-only dir: create real directory
-    if [ "$name" = "logs" ] && [ -d "$item" ]; then
-      mkdir -p "$dst"
-      continue
-    fi
-    # Remove existing file/dir before creating symlink
-    [ -e "$dst" ] && rm -rf "$dst"
-    ln -s "$(pwd)/$item" "$dst" 2>/dev/null || true
-  done
-  REPAIRS+=(".ralph/ linked")
+# 1. Ensure runtime state directory exists
+RUNTIME_DIR=".ralph/projects/$PROJECT_NAME"
+mkdir -p "$RUNTIME_DIR/state" "$RUNTIME_DIR/phases" "$RUNTIME_DIR/logs" "$RUNTIME_DIR/diagnostics" "$RUNTIME_DIR/archives"
+
+# 2. Clean up stale project-level .ralph/ (legacy migration)
+if [ -d "$PROJECT_DIR/.ralph" ] || [ -L "$PROJECT_DIR/.ralph" ]; then
+  rm -rf "$PROJECT_DIR/.ralph"
+  REPAIRS+=("removed stale project .ralph/")
 fi
 
-# 2. Ensure IDENTITY.md exists
+# 3. Clean up legacy projects/.ralph/ if exists
+if [ -d "projects/.ralph" ]; then
+  rm -rf "projects/.ralph"
+  REPAIRS+=("removed legacy projects/.ralph/")
+fi
+
+# 4. Ensure IDENTITY.md exists
 if [ ! -f "$PROJECT_DIR/IDENTITY.md" ]; then
   cat > "$PROJECT_DIR/IDENTITY.md" << EOF
 # $PROJECT_NAME — Identity
@@ -134,14 +129,7 @@ EOF
   REPAIRS+=("IDENTITY.md created")
 fi
 
-# 3. Ensure phases/ symlink exists
-if [ ! -L "$PROJECT_DIR/.ralph/phases" ] && [ ! -d "$PROJECT_DIR/.ralph/phases" ]; then
-  mkdir -p "projects/.ralph/phases"
-  ln -s "$(pwd)/projects/.ralph/phases" "$PROJECT_DIR/.ralph/phases" 2>/dev/null || true
-  REPAIRS+=("phases/ linked")
-fi
-
-# 4. Report repairs
+# 5. Report repairs
 if [ ${#REPAIRS[@]} -gt 0 ]; then
   echo "[implement] Auto-repaired: ${REPAIRS[*]}"
 fi

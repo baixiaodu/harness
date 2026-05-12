@@ -99,7 +99,7 @@ Input → Clear ─────────────────────�
 ## Violations
 
 - Writing source code (`.prisma`, Vue, React, API controllers) during planning
-- Writing plans to `templates/` — output to `projects/.ralph/phases/` AFTER confirmation
+- Writing plans to `templates/` — output to `.ralph/projects/$PROJECT_NAME/phases/` AFTER confirmation
 - Claude Code task list → manifest is SSOT
 - Spawning execution agents during planning
 

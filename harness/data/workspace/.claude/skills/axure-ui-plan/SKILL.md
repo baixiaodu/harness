@@ -55,8 +55,8 @@ The sole output is a plan document + a confirmation question. Execution happens 
 10. Wait for user confirmation → revise if needed
     │
 11. After explicit confirmation ("go ahead", "start", "looks good"):
-    ├── Generate projects/.ralph/phases/manifest.json (phase list, titles, branch names)
-    ├── Generate projects/.ralph/phases/phase-N-plan.md for each phase (markdown plan, NOT prd.json)
+    ├── Generate .ralph/projects/$PROJECT_NAME/phases/manifest.json (phase list, titles, branch names)
+    ├── Generate .ralph/projects/$PROJECT_NAME/phases/phase-N-plan.md for each phase (markdown plan, NOT prd.json)
     └── Trigger /implement (detects manifest → launches Ralph in multi-phase mode)
         └── ralph-phases.sh converts phase-N-plan.md → phase-N-prd.json on-demand when each phase starts
 ```
@@ -370,8 +370,8 @@ Ralph runs all phases sequentially in a single tmux session — no manual trigge
 
 1. `/axure-ui-plan` analyzes pages → generates plan (with UI compare checklists) → waits for user confirmation
 2. User confirms → skill generates:
-   - `projects/.ralph/phases/manifest.json` — phase list with titles, descriptions, page refs
-   - `projects/.ralph/phases/phase-N-plan.md` for each phase (markdown plan with user stories — NOT prd.json)
+   - `.ralph/projects/$PROJECT_NAME/phases/manifest.json` — phase list with titles, descriptions, page refs
+   - `.ralph/projects/$PROJECT_NAME/phases/phase-N-plan.md` for each phase (markdown plan with user stories — NOT prd.json)
    - `projects/$PROJECT_NAME/.ui-diff/{page}-checklist.json` for each page in the phase (visual verification checklist)
 2b. **Resolve $PROJECT_NAME** — the project that will contain the implementation:
    - Scan `projects/*/` for directories with `.git` AND (`backend/` OR `frontend/` OR `package.json`)
@@ -379,19 +379,14 @@ Ralph runs all phases sequentially in a single tmux session — no manual trigge
    - If multiple projects exist, use the one with the most recent `.git` activity
    - If no project found, FATAL — ask user which project to target
 
-2c. **Copy Ralph execution scripts** (if `projects/$PROJECT_NAME/.ralph/ralph.sh` does not exist):
-   - Copy `.ralph/ralph.sh` → `projects/$PROJECT_NAME/.ralph/ralph.sh`
-   - Copy `.ralph/ralph-phases.sh` → `projects/$PROJECT_NAME/.ralph/ralph-phases.sh`
-   - Copy `.ralph/ralph-state.sh` → `projects/$PROJECT_NAME/.ralph/ralph-state.sh`
-   - Copy `.ralph/ralph-recovery.sh` → `projects/$PROJECT_NAME/.ralph/ralph-recovery.sh`
-   - Copy `.ralph/CLAUDE.md` → `projects/$PROJECT_NAME/.ralph/CLAUDE.md`
-   - Copy `.ralph/AGENTS.md` → `projects/$PROJECT_NAME/.ralph/AGENTS.md`
-   - Copy `.ralph/prompt.md` → `projects/$PROJECT_NAME/.ralph/prompt.md`
-   - **Why**: Each project must be self-contained with its own Ralph execution environment. The tmux session runs `./ralph.sh` from within the project directory.
+2c. **Ensure runtime state directory exists**:
+   - Create `.ralph/projects/$PROJECT_NAME/phases/` if missing
+   - Ralph scripts run from workspace `.ralph/` — no copying into projects
+   - **Why**: Runtime state lives at `.ralph/projects/<name>/`, scripts at workspace `.ralph/`
 3. `/implement` detects manifest → launches Ralph with `--manifest` flag
 4. Ralph loop (per phase, managed by `ralph-phases.sh`):
    - Reads manifest, starts at phase 1
-   - **On-demand**: converts `phase-1-plan.md` → `phase-1-prd.json` → copies to `projects/$PROJECT_NAME/.ralph/prd.json`
+   - **On-demand**: converts `phase-1-plan.md` → `phase-1-prd.json` → writes to `.ralph/projects/$PROJECT_NAME/state/prd.json`
    - **Backend stories** → implement APIs → tests pass
    - **Frontend stories** → implement page → **UI compare loop** (capture → diff → fix → re-diff) → visual pass
    - **E2E stories** → end-to-end flow verification

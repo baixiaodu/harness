@@ -40,7 +40,7 @@ Query signal data from local sources before scoring:
 
 ```bash
 # Check manifest.json for phase status and task counts
-cat projects/.ralph/phases/manifest.json 2>/dev/null | jq '.phases[] | {number, title, status, tasks}'
+cat .ralph/projects/$PROJECT_NAME/phases/manifest.json 2>/dev/null | jq '.phases[] | {number, title, status, tasks}'
 
 # Check ROADMAP.md for current priorities
 cat ROADMAP.md 2>/dev/null

@@ -4,8 +4,8 @@
 
 After user confirmation, the skill generates:
 
-1. `projects/.ralph/phases/manifest.json` — phase list with titles, branch names
-2. `projects/.ralph/phases/phase-N-plan.md` for each phase
+1. `.ralph/projects/$PROJECT_NAME/phases/manifest.json` — phase list with titles, branch names
+2. `.ralph/projects/$PROJECT_NAME/phases/phase-N-plan.md` for each phase
 
 ## Execution Flow
 
@@ -103,7 +103,7 @@ if no_progress_turns > STALL_THRESHOLD:
 **File lock mechanism (prevents multiple Ralph instances):**
 ```bash
 # On Ralph start:
-LOCK_FILE="projects/$PROJECT_NAME/.ralph/ralph.lock"
+LOCK_FILE=".ralph/projects/$PROJECT_NAME/ralph.lock"
 if [ -f "$LOCK_FILE" ]; then
     PID=$(cat "$LOCK_FILE")
     if kill -0 "$PID" 2>/dev/null; then

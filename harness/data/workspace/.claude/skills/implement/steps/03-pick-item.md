@@ -4,15 +4,11 @@
 
 ```bash
 resolve_manifest_file() {
-  local shared="projects/.ralph/phases/manifest.json"
-  local project_local="projects/$PROJECT_NAME/.ralph/phases/manifest.json"
+  local shared=".ralph/projects/$PROJECT_NAME/phases/manifest.json"
 
   if [ -f "$shared" ]; then
     echo "$shared"
     echo "[implement] manifest source: shared ($shared)" >&2
-  elif [ -f "$project_local" ]; then
-    echo "$project_local"
-    echo "[implement] manifest source: project-local ($project_local)" >&2
   else
     echo ""
   fi

@@ -59,22 +59,13 @@ git log --oneline -1
 
 Expected output: `feat: initial project scaffold`
 
-### 4. Sync Ralph scripts
+### 4. Create Runtime State Directory
 
-After project creation, ensure `projects/.ralph/` has the latest scripts:
+After project creation, ensure runtime state directory exists:
 
 ```bash
-PROJECT_RALPH_DIR="projects/.ralph"
-ROOT_RALPH_DIR=".ralph"
-mkdir -p "$PROJECT_RALPH_DIR"
-cp "$ROOT_RALPH_DIR/ralph.sh" "$PROJECT_RALPH_DIR/"
-cp "$ROOT_RALPH_DIR/ralph-phases.sh" "$PROJECT_RALPH_DIR/" 2>/dev/null || true
-cp "$ROOT_RALPH_DIR/ralph-state.sh" "$PROJECT_RALPH_DIR/"
-cp "$ROOT_RALPH_DIR/ralph-recovery.sh" "$PROJECT_RALPH_DIR/"
-cp "$ROOT_RALPH_DIR/CLAUDE.md" "$PROJECT_RALPH_DIR/"
-cp "$ROOT_RALPH_DIR/AGENTS.md" "$PROJECT_RALPH_DIR/"
-cp "$ROOT_RALPH_DIR/prompt.md" "$PROJECT_RALPH_DIR/"
-chmod +x "$PROJECT_RALPH_DIR/ralph.sh" "$PROJECT_RALPH_DIR/ralph-state.sh" "$PROJECT_RALPH_DIR/ralph-recovery.sh"
+RUNTIME_DIR=".ralph/projects/$PROJECT_NAME"
+mkdir -p "$RUNTIME_DIR/state" "$RUNTIME_DIR/phases" "$RUNTIME_DIR/logs" "$RUNTIME_DIR/diagnostics"
 ```
 
 ## Critical: Git CWD Guard
@@ -91,4 +82,4 @@ pwd | grep -q "projects/" || { echo "FATAL: git ops must run inside projects/<na
 - [ ] `projects/$PROJECT_NAME/README.md` exists
 - [ ] `cd "projects/$PROJECT_NAME" && git log --oneline -1` shows commit
 - [ ] `cd "projects/$PROJECT_NAME" && git status` is clean
-- [ ] `projects/.ralph/` has latest scripts synced
+- [ ] `.ralph/projects/$PROJECT_NAME/` runtime state directory created

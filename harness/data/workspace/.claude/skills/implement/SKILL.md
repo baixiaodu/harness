@@ -99,7 +99,7 @@ The session-state.json now tracks execution readiness:
 
 ```bash
 # Use resolve_manifest_file() from steps/03-pick-item.md — checks both
-# shared (projects/.ralph/phases/) and project-local locations.
+# shared (.ralph/projects/$PROJECT_NAME/phases/) location.
 # $MANIFEST_FILE and $MODE_DEFAULT are set by Step 4a there.
 MODE_DEFAULT="single"; [ -n "$MANIFEST_FILE" ] && MODE_DEFAULT="multi"
 ```
@@ -177,7 +177,7 @@ PHASES_DIR="$RALPH_RUNTIME_DIR/phases"
 # Validate phase plan files
 for i in $(seq 1 "$(jq '.totalPhases' "$MANIFEST_FILE")"); do
   PLAN=$(jq -r ".phases[$((i-1))].planFile" "$MANIFEST_FILE")
-  [ -f "projects/.ralph/phases/$PLAN" ] || { echo "FATAL: missing $PLAN"; exit 1; }
+  [ -f ".ralph/projects/$PROJECT_NAME/phases/$PLAN" ] || { echo "FATAL: missing $PLAN"; exit 1; }
 done
 
 # Archive previous run BEFORE overwriting (same logic as Step 5a in 05-prd.md)
@@ -202,7 +202,7 @@ phases_dir.mkdir(parents=True, exist_ok=True)
 for phase in manifest['phases']:
     pnum = phase.get('number', phase.get('phase', 1))
     plan_file = phase['planFile']
-    plan_path = Path('projects/.ralph/phases') / plan_file
+    plan_path = Path('.ralph/projects') / '$PROJECT_NAME' / 'phases' / plan_file
     prd = convert_plan_to_prd(plan_path, int(pnum), int(total), '$PROJECT_NAME')
     out_path = phases_dir / f'phase-{pnum}-prd.json'
     out_path.write_text(json.dumps(prd, indent=2, ensure_ascii=False))
@@ -293,7 +293,7 @@ Launch: `tmux new-session -d -s "ralph-${PROJECT_NAME}" -c "projects/$PROJECT_NA
 
 | Resource | Path |
 |----------|------|
-| Manifest | `projects/.ralph/phases/manifest.json` |
+| Manifest | `.ralph/projects/$PROJECT_NAME/phases/manifest.json` |
 | Ralph (source) | `.ralph/ralph.sh` |
 | Runtime state | `.ralph/projects/$PROJECT_NAME/state/` |
 | Archives | `.ralph/projects/$PROJECT_NAME/archives/` |

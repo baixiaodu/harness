@@ -36,25 +36,34 @@ done
 echo "[implement] Workspace .ralph/ verified — all core files present and executable"
 ```
 
-**Shared phases directory:**
+**Project runtime directory:**
 
 ```bash
-mkdir -p "$(pwd)/projects/.ralph/phases"
-echo "[implement] Shared phases directory ready: projects/.ralph/phases/"
+mkdir -p "$(pwd)/.ralph/projects/$PROJECT_NAME/phases"
+echo "[implement] Runtime directory ready: .ralph/projects/$PROJECT_NAME/"
 ```
 
-**Clean up any stale project-level .ralph/ (legacy migration):**
+**Clean up any stale legacy .ralph/ directories (migration):**
 
 ```bash
-RALPH_DST="$(pwd)/projects/$PROJECT_NAME/.ralph"
-if [ -d "$RALPH_DST" ]; then
-  echo "[implement] Removing stale project-level .ralph/ (scripts now run from workspace .ralph/)"
-  rm -rf "$RALPH_DST"
+# Remove legacy projects/.ralph/ if it exists (pre-April-2026 layout)
+LEGACY_RALPH="$(pwd)/projects/.ralph"
+if [ -d "$LEGACY_RALPH" ]; then
+  echo "[implement] Removing legacy projects/.ralph/ (state now lives at .ralph/projects/<name>/)"
+  rm -rf "$LEGACY_RALPH"
+fi
+
+# Remove stale per-project .ralph/ symlinks
+LEGACY_PROJECT_RALPH="$(pwd)/projects/$PROJECT_NAME/.ralph"
+if [ -d "$LEGACY_PROJECT_RALPH" ] || [ -L "$LEGACY_PROJECT_RALPH" ]; then
+  echo "[implement] Removing stale project .ralph/ entry"
+  rm -rf "$LEGACY_PROJECT_RALPH"
 fi
 ```
 
 **Key rules**:
 - Workspace root `.ralph/` is the source of truth — Ralph scripts run from here directly
-- `phases/` is shared across all projects at `projects/.ralph/phases/`
+- Runtime state lives at `.ralph/projects/<name>/` — one directory per project
 - Do NOT copy `.ralph/` into project directories — it creates copy-then-delete churn
+- Do NOT create `projects/.ralph/` — this is a legacy layout that causes path resolution bugs
 - Missing files or non-executable scripts are FATAL — do not proceed

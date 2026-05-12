@@ -78,11 +78,9 @@ for proj_dir in projects/*/; do
     "$proj_dir.ralph/ralph-state.sh" "$proj_dir.ralph/ralph-recovery.sh" \
     "$proj_dir.ralph/ralph-overseer.sh" "$proj_dir.ralph/ralph-resume.sh" 2>/dev/null || true
 
-  # Create symlink to shared phases directory
-  if [ ! -L "$proj_dir.ralph/phases" ] && [ ! -d "$proj_dir.ralph/phases" ]; then
-    mkdir -p "projects/.ralph/phases"
-    ln -s "$(pwd)/projects/.ralph/phases" "$proj_dir.ralph/phases" 2>/dev/null || true
-  fi
+  # Ensure runtime state directory exists
+  proj_name=$(basename "$proj_dir")
+  mkdir -p ".ralph/projects/$proj_name/phases"
 done
 ```
 
@@ -130,11 +128,9 @@ for proj_dir in projects/*/; do
   chmod +x "$proj_dir.ralph/ralph-recovery.sh" 2>/dev/null || true
   chmod +x "$proj_dir.ralph/ralph-overseer.sh" 2>/dev/null || true
 
-  # Link to shared phases directory
-  mkdir -p "projects/.ralph/phases"
-  if [ ! -L "$proj_dir.ralph/phases" ] && [ ! -d "$proj_dir.ralph/phases" ]; then
-    ln -s "$(pwd)/projects/.ralph/phases" "$proj_dir.ralph/phases" 2>/dev/null || true
-  fi
+  # Ensure runtime state directory exists
+  proj_name=$(basename "$proj_dir")
+  mkdir -p ".ralph/projects/$proj_name/phases"
 
   echo "[bootstrap] Synced .ralph/ → $proj_dir.ralph/"
 done
@@ -233,6 +229,6 @@ Output summary:
 | Resource | Path |
 |----------|------|
 | Root Ralph scripts | `.ralph/` |
-| Project Ralph scripts (runtime) | `projects/$PROJECT_NAME/.ralph/` |
-| Shared phases directory | `projects/.ralph/phases/` (symlinked) |
+| Project runtime state | `.ralph/projects/$PROJECT_NAME/` |
+| Phase plans | `.ralph/projects/$PROJECT_NAME/phases/` |
 | Health report | `~/.claude/memory/ralph-state/health-report.json` |

@@ -30,7 +30,7 @@ Phase file output:
 
 ## File 1: manifest.json
 
-Path: `projects/.ralph/phases/manifest.json`
+Path: `.ralph/projects/$PROJECT_NAME/phases/manifest.json`
 
 ```json
 {
@@ -52,7 +52,7 @@ Path: `projects/.ralph/phases/manifest.json`
 
 ## File 2: phase-N-plan.md
 
-Path: `projects/.ralph/phases/phase-N-plan.md`
+Path: `.ralph/projects/$PROJECT_NAME/phases/phase-N-plan.md`
 
 **MUST match `convert_plan_to_prd` parser format.** Stories identified by `## US-XXX` headings. Bullet points under each heading become acceptance criteria.
 
@@ -113,7 +113,7 @@ branch: agent/$PROJECT_NAME
      ```
      /implement
      或
-     harness run --manifest projects/.ralph/phases/manifest.json
+     harness run --manifest .ralph/projects/$PROJECT_NAME/phases/manifest.json
      ```
 
 **Why this replaces plain-text confirmation:** plain text forces the user to type a slash command; AskUserQuestion lets them confirm with `Enter` while keeping the manual path available.
@@ -143,8 +143,8 @@ echo "[universal-plan] Execution state set to 'planned' — implement will auto-
 
 ## Path Enforcement
 
-- manifest.json → `projects/.ralph/phases/manifest.json`
-- phase plans → `projects/.ralph/phases/phase-N-plan.md`
+- manifest.json → `.ralph/projects/$PROJECT_NAME/phases/manifest.json`
+- phase plans → `.ralph/projects/$PROJECT_NAME/phases/phase-N-plan.md`
 - **NEVER write to** `projects/$PROJECT_NAME/src/` or any source directory
 
 **NEVER write source code, schema files, or component code at this stage. Implementation is handled by `/implement` or `harness run`.**

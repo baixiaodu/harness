@@ -48,13 +48,13 @@ Before critiquing, gather your own signal data from local sources:
 
 ```bash
 # Check manifest.json for phase status
-cat projects/.ralph/phases/manifest.json 2>/dev/null | jq '.phases[] | {number, title, status}'
+cat .ralph/projects/$PROJECT_NAME/phases/manifest.json 2>/dev/null | jq '.phases[] | {number, title, status}'
 
 # Check ROADMAP.md for current priorities
 cat ROADMAP.md 2>/dev/null
 
 # Check Ralph progress
-cat projects/$PROJECT_NAME/.ralph/progress.txt 2>/dev/null
+cat .ralph/projects/$PROJECT_NAME/state/prd.json 2>/dev/null
 ```
 
 Cross-reference what the council CLAIMED with what the actual progress SHOWS.

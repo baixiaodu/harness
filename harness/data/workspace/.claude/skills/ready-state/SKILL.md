@@ -161,10 +161,9 @@ fi
 
 ```bash
 for PROJECT_NAME in $PROJECTS; do
-  MANIFEST_SHARED="projects/.ralph/phases/manifest.json"
-  MANIFEST_LOCAL="projects/$PROJECT_NAME/.ralph/phases/manifest.json"
+  MANIFEST_FILE=".ralph/projects/$PROJECT_NAME/phases/manifest.json"
   HAS_MANIFEST=false
-  [ -f "$MANIFEST_SHARED" ] || [ -f "$MANIFEST_LOCAL" ] && HAS_MANIFEST=true
+  [ -f "$MANIFEST_FILE" ] && HAS_MANIFEST=true
 
   HAS_ROADMAP=false
   [ -f "projects/$PROJECT_NAME/ROADMAP.md" ] && HAS_ROADMAP=true
