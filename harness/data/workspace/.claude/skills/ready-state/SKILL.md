@@ -103,7 +103,7 @@ echo "[ready] Generated minimal ROADMAP.md — will trigger /strategic-proposal 
 **Read the health report to know which projects are healthy**:
 
 ```bash
-HEALTH_REPORT=~/.claude/memory/ralph-state/health-report.json
+HEALTH_REPORT=.ralph/memory/health-report.json
 
 if [ -f "$HEALTH_REPORT" ]; then
   PROJECTS=$(jq -r '.healthyProjects[]' "$HEALTH_REPORT" 2>/dev/null)
@@ -181,7 +181,7 @@ done
 ### 4. Write Ready-State Report
 
 ```bash
-mkdir -p ~/.claude/memory/ralph-state
+mkdir -p .ralph/memory
 
 # Determine overall status
 if [ -f "ROADMAP.md" ] && [ ${#BRANCHES_IN_PROGRESS[@]} -eq 0 ] || [ ${#BRANCHES_NEED_MERGE[@]} -gt 0 ]; then
@@ -190,7 +190,7 @@ else
   STATUS="READY"  # Even with in-progress branches, we can pick other tasks
 fi
 
-cat > ~/.claude/memory/ralph-state/ready-state.json << EOF
+cat > .ralph/memory/ready-state.json << EOF
 {
   "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "status": "$STATUS",
@@ -229,8 +229,8 @@ EOF
 
 | Resource | Path |
 |----------|------|
-| Health report | `~/.claude/memory/ralph-state/health-report.json` |
-| Ready-state report | `~/.claude/memory/ralph-state/ready-state.json` |
+| Health report | `.ralph/memory/health-report.json` |
+| Ready-state report | `.ralph/memory/ready-state.json` |
 | ROADMAP.md | `ROADMAP.md` (workspace root) |
 | Merge skill | `.claude/skills/merge-completed/SKILL.md` |
 | CI checker | `.claude/skills/ci-status/ci-local.sh` |

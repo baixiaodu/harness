@@ -547,6 +547,14 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
   # Copy phase PRD to active prd.json
   cp "$PHASE_PRD" "$PRD_FILE"
 
+  # Defensive: verify the copy succeeded and the PRD is valid JSON
+  if [ ! -f "$PRD_FILE" ] || ! jq -e '.userStories' "$PRD_FILE" >/dev/null 2>&1; then
+    echo "CRITICAL: Phase $PHASE_NUM PRD copy failed — $PRD_FILE is missing or invalid"
+    _log_event "CRITICAL" "ralph" "prd_copy_failed" "{\"phase\":$PHASE_NUM,\"source\":\"$PHASE_PRD\",\"dest\":\"$PRD_FILE\"}"
+    PHASE_NUM=$((PHASE_NUM + 1))
+    continue
+  fi
+
   # --- Carry forward deferred stories from previous phase ---
   # Re-inject stories that were skipped (not truly completed) into the current phase
   # so they get another chance. Controlled by RALPH_CARRY_FORWARD (default: true).

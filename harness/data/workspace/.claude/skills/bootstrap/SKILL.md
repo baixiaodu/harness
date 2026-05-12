@@ -191,10 +191,10 @@ done
 Save scan results for downstream skills to read:
 
 ```bash
-mkdir -p ~/.claude/memory/ralph-state
+mkdir -p .ralph/memory
 
 # Build JSON report
-cat > ~/.claude/memory/ralph-state/health-report.json << EOF
+cat > .ralph/memory/health-report.json << EOF
 {
   "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "infrastructure": "OK",
@@ -207,7 +207,7 @@ cat > ~/.claude/memory/ralph-state/health-report.json << EOF
 }
 EOF
 
-echo "[bootstrap] Health report saved to ~/.claude/memory/ralph-state/health-report.json"
+echo "[bootstrap] Health report saved to .ralph/memory/health-report.json"
 ```
 
 ### 4. Report
@@ -231,4 +231,4 @@ Output summary:
 | Root Ralph scripts | `.ralph/` |
 | Project runtime state | `.ralph/projects/$PROJECT_NAME/` |
 | Phase plans | `.ralph/projects/$PROJECT_NAME/phases/` |
-| Health report | `~/.claude/memory/ralph-state/health-report.json` |
+| Health report | `.ralph/memory/health-report.json` |

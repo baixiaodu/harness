@@ -143,9 +143,9 @@ fi
 ### 5. Write Merge Report
 
 ```bash
-mkdir -p ~/.claude/memory/ralph-state
+mkdir -p .ralph/memory
 
-cat > ~/.claude/memory/ralph-state/merge-report.json << EOF
+cat > .ralph/memory/merge-report.json << EOF
 {
   "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "merged": ["$(echo $MERGED_BRANCHES | tr ' ' ', ')"],
@@ -180,7 +180,7 @@ EOF
 
 | Resource | Path |
 |----------|------|
-| Health report | `~/.claude/memory/ralph-state/health-report.json` |
-| Merge report | `~/.claude/memory/ralph-state/merge-report.json` |
+| Health report | `.ralph/memory/health-report.json` |
+| Merge report | `.ralph/memory/merge-report.json` |
 | CI checker | `.claude/skills/ci-status/ci-local.sh` |
 | ROADMAP.md | `ROADMAP.md` (workspace root) |

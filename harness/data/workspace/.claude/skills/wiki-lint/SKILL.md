@@ -277,7 +277,7 @@ append_log(
 
 **c) Update wiki health overview** — if wiki exists and result is meaningful:
 
-Ensure `~/.claude/memory/projects.md` has a `## Wiki Health` section. Update or create it:
+Ensure `.ralph/memory/projects.md` has a `## Wiki Health` section. Update or create it:
 
 ```markdown
 ## Wiki Health

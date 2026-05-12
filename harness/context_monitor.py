@@ -1,10 +1,10 @@
 """Context monitoring — collects and scores health metrics for the distributed context system.
 
 Scans:
-- ~/.claude/memory/today.md — daily session log
-- ~/.claude/memory/projects.md — cross-project status + wiki health
+- .ralph/memory/today.md — daily session log (fallback: ~/.claude/memory/today.md)
+- .ralph/memory/projects.md — cross-project status + wiki health
 - wiki/ (workspace-level) — structured knowledge pages
-- Ralph session-state.json files — per-project execution data
+- .ralph/projects/<name>/state/session-state.json — per-project execution data
 
 Produces a composite health score (0-100) and structured metrics.
 """
@@ -16,7 +16,7 @@ import os
 import re
 import subprocess
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -24,10 +24,16 @@ from harness._tz import CST8, now_dt, now_iso
 from harness.logger import get_logger
 
 
-MEMORY_DIR = Path.home() / ".claude" / "memory"
-TODAY_PATH = MEMORY_DIR / "today.md"
-PROJECTS_PATH = MEMORY_DIR / "projects.md"
-RALPH_STATE_DIR = MEMORY_DIR / "ralph-state"
+LEGACY_MEMORY_DIR = Path.home() / ".claude" / "memory"
+
+
+def _memory_dir(workspace_root: Path | None = None) -> Path | None:
+    """Resolve .ralph/memory/ under workspace root."""
+    if workspace_root is None:
+        workspace_root = _resolve_workspace_root()
+    if workspace_root:
+        return workspace_root / ".ralph" / "memory"
+    return None
 
 
 def _today() -> str:
@@ -58,7 +64,7 @@ def _days_since(dt: datetime | None) -> int:
 # ---------------------------------------------------------------------------
 
 
-def scan_today() -> dict[str, Any]:
+def scan_today(workspace_root: Path | None = None) -> dict[str, Any]:
     """Scan today.md for session/wk entries and compute metrics."""
     result = {
         "entry_count": 0,
@@ -73,11 +79,18 @@ def scan_today() -> dict[str, Any]:
         "file_size_bytes": 0,
     }
 
-    if not TODAY_PATH.exists():
-        return result
+    memory_dir = _memory_dir(workspace_root)
+    today_path = memory_dir / "today.md" if memory_dir else None
 
-    result["file_size_bytes"] = TODAY_PATH.stat().st_size
-    text = TODAY_PATH.read_text(encoding="utf-8")
+    if not today_path or not today_path.exists():
+        legacy = LEGACY_MEMORY_DIR / "today.md"
+        if legacy.exists():
+            today_path = legacy
+        else:
+            return result
+
+    result["file_size_bytes"] = today_path.stat().st_size
+    text = today_path.read_text(encoding="utf-8")
 
     # Count entry types
     result["entry_count"] = len(re.findall(r"^### \w+\s", text, re.MULTILINE))
@@ -119,7 +132,7 @@ def scan_today() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def scan_projects() -> dict[str, Any]:
+def scan_projects(workspace_root: Path | None = None) -> dict[str, Any]:
     """Scan projects.md for active project statuses and wiki health."""
     result = {
         "active_project_count": 0,
@@ -128,10 +141,17 @@ def scan_projects() -> dict[str, Any]:
         "missing_memory_routes": False,
     }
 
-    if not PROJECTS_PATH.exists():
-        return result
+    memory_dir = _memory_dir(workspace_root)
+    projects_path = memory_dir / "projects.md" if memory_dir else None
 
-    text = PROJECTS_PATH.read_text(encoding="utf-8")
+    if not projects_path or not projects_path.exists():
+        legacy = LEGACY_MEMORY_DIR / "projects.md"
+        if legacy.exists():
+            projects_path = legacy
+        else:
+            return result
+
+    text = projects_path.read_text(encoding="utf-8")
     lines = text.splitlines()
 
     in_active = False
@@ -275,8 +295,8 @@ def scan_wiki(workspace_root: Path | None = None) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def scan_ralph() -> dict[str, Any]:
-    """Scan ralph-state.json files for session health metrics."""
+def scan_ralph(workspace_root: Path | None = None) -> dict[str, Any]:
+    """Scan ralph-state JSON files and session-state.json for session health metrics."""
     result = {
         "active_session_count": 0,
         "completed_sessions_7d": 0,
@@ -286,11 +306,16 @@ def scan_ralph() -> dict[str, Any]:
         "total_sessions": 0,
     }
 
+    if workspace_root is None:
+        workspace_root = _resolve_workspace_root()
+
     cutoff = now_dt() - timedelta(days=7)
 
-    # Scan ralph-state/ for health/ready state
-    if RALPH_STATE_DIR.exists():
-        for state_file in RALPH_STATE_DIR.glob("*.json"):
+    # Scan .ralph/memory/ for health/ready state JSON files
+    memory_dir = _memory_dir(workspace_root)
+    state_dir = memory_dir if memory_dir else None
+    if state_dir and state_dir.exists():
+        for state_file in state_dir.glob("*.json"):
             try:
                 data = json.loads(state_file.read_text(encoding="utf-8"))
                 ts_str = data.get("timestamp", "")
@@ -300,71 +325,107 @@ def scan_ralph() -> dict[str, Any]:
                 result["total_sessions"] += 1
             except Exception:
                 continue
+    else:
+        # Legacy fallback: ~/.claude/memory/ralph-state/
+        legacy = LEGACY_MEMORY_DIR / "ralph-state"
+        if legacy.exists():
+            for state_file in legacy.glob("*.json"):
+                try:
+                    data = json.loads(state_file.read_text(encoding="utf-8"))
+                    ts_str = data.get("timestamp", "")
+                    ts = _parse_date(ts_str)
+                    if ts and ts < cutoff:
+                        continue
+                    result["total_sessions"] += 1
+                except Exception:
+                    continue
 
     # Scan project session-state.json files for deeper metrics
-    # Look under ~/.claude/projects/ for session-state.json
-    projects_base = Path.home() / ".claude" / "projects"
-    if not projects_base.exists():
-        return result
-
     failure_counter: Counter[str] = Counter()
     total_stories = 0
     completed_stories = 0
+    processed_projects: set[str] = set()
 
-    for project_dir in projects_base.iterdir():
-        session_file = project_dir / "memory" / "session-state.json"
-        if not session_file.exists():
-            # Check in workspace/.ralph/projects/<name>/
-            from harness.discovery import find_templates_dir
-            templates = find_templates_dir()
-            if templates:
-                session_file = templates / "projects" / project_dir.name / "session-state.json"
-        if not session_file.exists():
-            continue
-
-        try:
-            data = json.loads(session_file.read_text(encoding="utf-8"))
-            session = data.get("session", {})
-            status = session.get("status", "")
-            if status == "running":
-                result["active_session_count"] += 1
-
-            session_ts = session.get("startTime", "")
-            if session_ts:
+    # Primary: .ralph/projects/<name>/state/session-state.json
+    if workspace_root:
+        projects_runtime = workspace_root / ".ralph" / "projects"
+        if projects_runtime.exists():
+            for project_dir in projects_runtime.iterdir():
+                if not project_dir.is_dir():
+                    continue
+                session_file = project_dir / "state" / "session-state.json"
+                if not session_file.exists():
+                    continue
+                processed_projects.add(project_dir.name)
                 try:
-                    dt = datetime.fromisoformat(session_ts.replace("Z", "+00:00"))
-                    if dt.tzinfo is None:
-                        dt = dt.replace(tzinfo=timezone.utc)
-                    if dt.astimezone(CST8) >= cutoff:
-                        if status == "complete":
-                            result["completed_sessions_7d"] += 1
-                        elif status in ("crashed", "timed_out", "unrecoverable"):
-                            result["crashed_sessions_7d"] += 1
+                    data = json.loads(session_file.read_text(encoding="utf-8"))
+                    _process_session_data(data, result, cutoff, failure_counter)
+                    completed = data.get("completedStories", [])
+                    pending = data.get("pendingStories", [])
+                    skipped = data.get("skippedStories", [])
+                    total_stories += len(completed) + len(pending) + len(skipped)
+                    completed_stories += len(completed)
                 except Exception:
-                    pass
+                    continue
 
-            completed = data.get("completedStories", [])
-            pending = data.get("pendingStories", [])
-            skipped = data.get("skippedStories", [])
-            failures = data.get("failureHistory", [])
-
-            total_stories += len(completed) + len(pending) + len(skipped)
-            completed_stories += len(completed)
-
-            for f in failures:
-                ft = f.get("failureType", f.get("failure_type", "unknown"))
-                if ft:
-                    failure_counter[ft] += 1
-
-        except Exception:
-            continue
+    # Legacy fallback: ~/.claude/projects/<name>/memory/session-state.json
+    legacy_projects = Path.home() / ".claude" / "projects"
+    if legacy_projects.exists():
+        for project_dir in legacy_projects.iterdir():
+            if project_dir.name in processed_projects:
+                continue
+            session_file = project_dir / "memory" / "session-state.json"
+            if not session_file.exists():
+                continue
+            try:
+                data = json.loads(session_file.read_text(encoding="utf-8"))
+                _process_session_data(data, result, cutoff, failure_counter)
+                completed = data.get("completedStories", [])
+                pending = data.get("pendingStories", [])
+                skipped = data.get("skippedStories", [])
+                total_stories += len(completed) + len(pending) + len(skipped)
+                completed_stories += len(completed)
+            except Exception:
+                continue
 
     if total_stories > 0:
         result["avg_story_completion_rate"] = round(completed_stories / total_stories * 100, 1)
 
     result["failure_types"] = dict(failure_counter)
-
     return result
+
+
+def _process_session_data(
+    data: dict[str, Any],
+    result: dict[str, Any],
+    cutoff: datetime,
+    failure_counter: Counter[str],
+) -> None:
+    """Extract session metrics from parsed session-state data."""
+    session = data.get("session", {})
+    status = session.get("status", "")
+    if status == "running":
+        result["active_session_count"] += 1
+
+    session_ts = session.get("startTime", "")
+    if session_ts:
+        try:
+            dt = datetime.fromisoformat(session_ts.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            if dt.astimezone(CST8) >= cutoff:
+                if status == "complete":
+                    result["completed_sessions_7d"] += 1
+                elif status in ("crashed", "timed_out", "unrecoverable"):
+                    result["crashed_sessions_7d"] += 1
+        except Exception:
+            pass
+
+    failures = data.get("failureHistory", [])
+    for f in failures:
+        ft = f.get("failureType", f.get("failure_type", "unknown"))
+        if ft:
+            failure_counter[ft] += 1
 
 
 # ---------------------------------------------------------------------------
@@ -452,10 +513,12 @@ def compute_health(
 
 def scan_all(workspace_root: Path | None = None) -> dict[str, Any]:
     """Run all scanners and return combined result."""
-    today = scan_today()
-    projects = scan_projects()
+    if workspace_root is None:
+        workspace_root = _resolve_workspace_root()
+    today = scan_today(workspace_root)
+    projects = scan_projects(workspace_root)
     wiki = scan_wiki(workspace_root)
-    ralph = scan_ralph()
+    ralph = scan_ralph(workspace_root)
     health = compute_health(today, projects, wiki, ralph)
 
     result = {
@@ -514,12 +577,16 @@ def _resolve_workspace_root() -> Path | None:
     return None
 
 
-def write_alert_to_today(health: dict[str, Any]) -> None:
+def write_alert_to_today(health: dict[str, Any], workspace_root: Path | None = None) -> None:
     """Write an alert entry to today.md if health is degraded/critical."""
     if health["status"] not in ("degraded", "critical"):
         return
-    if not TODAY_PATH.exists():
+
+    memory_dir = _memory_dir(workspace_root)
+    if memory_dir is None:
         return
+    memory_dir.mkdir(parents=True, exist_ok=True)
+    today_path = memory_dir / "today.md"
 
     now = now_dt()
     lines = [
@@ -530,5 +597,5 @@ def write_alert_to_today(health: dict[str, Any]) -> None:
         "- **Action**: run `harness context` for details",
     ]
 
-    with TODAY_PATH.open("a", encoding="utf-8") as f:
+    with today_path.open("a", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")

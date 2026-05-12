@@ -43,14 +43,18 @@ run_tool_iteration() {
   # in PROJECT_DIR so Claude can access them with relative paths.
   # Create/update symlinks for runtime state files
   for _rt_file in prd.json progress.txt session-state.json; do
+    _link="$PROJECT_DIR/$_rt_file"
     if [ -f "$RALPH_RUNTIME_DIR/state/$_rt_file" ]; then
-      _link="$PROJECT_DIR/$_rt_file"
       # Update existing symlink or create new; skip if it's a real file (user-created)
       if [ -L "$_link" ]; then
         ln -sf "$RALPH_RUNTIME_DIR/state/$_rt_file" "$_link"
       elif [ ! -e "$_link" ]; then
         ln -s "$RALPH_RUNTIME_DIR/state/$_rt_file" "$_link"
       fi
+    elif [ -L "$_link" ]; then
+      # Source file missing — remove broken symlink to prevent
+      # Claude from encountering a dangling symlink
+      rm -f "$_link"
     fi
   done
 

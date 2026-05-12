@@ -23,7 +23,7 @@ Run `/bootstrap` skill to verify Ralph infrastructure integrity.
 
 - Checks `.ralph/` for 7 core files — auto-repairs if missing
 - Scans `projects/*/` for runnable projects (`.git/` required; classifies as RUNNING vs SCAFFOLD)
-- Writes `~/.claude/memory/ralph-state/health-report.json`
+- Writes `.ralph/memory/health-report.json`
 
 **If bootstrap reports 0 runnable projects**: log `FATAL: no runnable projects found` → Memory Protocol (Result: FATAL) → exit.
 
@@ -142,7 +142,7 @@ Run `/ready-state` skill to validate execution prerequisites.
 - Checks `ROADMAP.md` exists — generates minimal version if missing
 - Scans `feat/*` branches — calls `/merge-completed` for completed ones
 - Ensures `_backlog/` has tasks ready for `/implement` to pick (manifest or ROADMAP)
-- Writes `~/.claude/memory/ralph-state/ready-state.json`
+- Writes `.ralph/memory/ready-state.json`
 
 **If ready-state reports NOT_READY**: log the blocking reason → Memory Protocol (Result: FATAL) → exit.
 

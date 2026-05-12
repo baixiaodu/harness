@@ -212,7 +212,7 @@ def handle_context(args: argparse.Namespace) -> int:
             "score": data["score"],
             "status": data["status"],
             "warnings": data.get("warnings", []),
-        })
+        }, workspace_root)
 
     return 0
 

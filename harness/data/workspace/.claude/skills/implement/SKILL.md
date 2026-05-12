@@ -297,5 +297,5 @@ Launch: `tmux new-session -d -s "ralph-${PROJECT_NAME}" -c "projects/$PROJECT_NA
 | Ralph (source) | `.ralph/ralph.sh` |
 | Runtime state | `.ralph/projects/$PROJECT_NAME/state/` |
 | Archives | `.ralph/projects/$PROJECT_NAME/archives/` |
-| Health | `~/.claude/memory/ralph-state/health-report.json` |
+| Health | `.ralph/memory/health-report.json` |
 | Daily logs | `projects/$PROJECT_NAME/memory/YYYY-MM-DD.md` |

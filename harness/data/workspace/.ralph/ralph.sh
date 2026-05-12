@@ -1141,8 +1141,6 @@ for i in $(seq 1 $MAX_ITERATIONS); do
         _log_event "INFO" "ralph" "story_completed" "{\"story_id\":\"$sid\",\"story_title\":\"$title\",\"exit_code\":$EXIT_CODE}"
         _plugins_event story_complete "$sid" "$title" "$i"
 
-        state_record_story_complete "$STATE_FILE" "$sid" "$EXIT_CODE" "$ITERATION_DURATION" 2>/dev/null || true
-
         # --- Quality gate: independent verification ---
         if [ "${RALPH_SKIP_QUALITY_GATE:-false}" != "true" ]; then
           QUALITY_RESULT=$(python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" quality_check /dev/null \
@@ -1212,6 +1210,8 @@ for i in $(seq 1 $MAX_ITERATIONS); do
           FILES_CHANGED=$(echo "$COMMIT_RESULT" | jq -r '.files_changed // 0')
           PRE_COMMITTED=$(echo "$COMMIT_RESULT" | jq -r '.pre_committed // false')
           _log_event "INFO" "ralph" "story_committed" "{\"story_id\":\"$sid\",\"files_changed\":$FILES_CHANGED,\"pre_committed\":$PRE_COMMITTED}"
+
+          state_record_story_complete "$STATE_FILE" "$sid" "$EXIT_CODE" "$ITERATION_DURATION" 2>/dev/null || true
 
           # --- Post-commit wiki health check (via .ralph/wiki-lint.sh) ---
           if [ -n "$WORKSPACE_ROOT" ] && [ -f "$RALPH_TEMPLATES_DIR/wiki-lint.sh" ]; then
