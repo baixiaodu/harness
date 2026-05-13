@@ -22,6 +22,7 @@ _VALID_TRANSITIONS: dict[str, set[str]] = {
     "running": {
         "complete",
         "recovering",
+        "stopped",
         "stopped_max_iterations",
         "stopped_all_skipped",
         "stopped_empty_run",
@@ -30,7 +31,7 @@ _VALID_TRANSITIONS: dict[str, set[str]] = {
         "crashed",
         "needs_review",
     },
-    "recovering": {"running", "complete", "needs_review", "stopped_max_iterations"},
+    "recovering": {"running", "complete", "needs_review", "stopped_max_iterations", "stopped"},
     "complete": set(),
     "needs_review": set(),
     "stopped_max_iterations": set(),
@@ -39,6 +40,7 @@ _VALID_TRANSITIONS: dict[str, set[str]] = {
     "stopped_memory_starvation": set(),
     "timed_out": set(),
     "crashed": set(),
+    "stopped": set(),
     "unrecoverable": set(),
 }
 

@@ -291,7 +291,6 @@ cleanup_on_exit() {
     # Only update if still "running" — don't overwrite explicit terminal states
     CURRENT_STATUS=$(jq -r '.session.status // "running"' "$STATE_FILE" 2>/dev/null || echo "running")
     if [ "$CURRENT_STATUS" = "running" ]; then
-      local tmp="${STATE_FILE}.tmp"
       local status_label="crashed"
       if [ "$exit_code" -eq 0 ]; then
         status_label="complete"
@@ -300,12 +299,7 @@ cleanup_on_exit() {
       elif [ "$exit_code" -eq 1 ]; then
         status_label="stopped"
       fi
-      (
-        _flock_x 200
-        jq --arg st "$status_label" --arg now "$(date -u +%Y-%m-%dT%H:%M:%S+08:00)" \
-          '.session.status = $st | .session.lastIterationEnd = $now' \
-          "$STATE_FILE" > "$tmp" 2>/dev/null && mv "$tmp" "$STATE_FILE"
-      ) 200>"${STATE_FILE}.lock"
+      state_mark_session_status "$STATE_FILE" "$status_label" 2>/dev/null || true
     fi
   fi
   rm -f "$HEARTBEAT_PERSISTENT" "$RALPH_PID_FILE"
@@ -392,11 +386,7 @@ if [ -f "$STATE_FILE" ]; then
   # Reset state to running so we don't re-enter recovery checks next restart
   PREV_STATUS=$(jq -r '.session.status // ""' "$STATE_FILE" 2>/dev/null || echo "")
   if [ "$PREV_STATUS" = "recovering" ]; then
-    STATE_TMP="${STATE_FILE}.tmp"
-    (
-      _flock_x 200
-      jq '.session.status = "running"' "$STATE_FILE" > "$STATE_TMP" 2>/dev/null && mv "$STATE_TMP" "$STATE_FILE"
-    ) 200>"${STATE_FILE}.lock"
+    state_mark_session_status "$STATE_FILE" "running" 2>/dev/null || true
   fi
 fi
 

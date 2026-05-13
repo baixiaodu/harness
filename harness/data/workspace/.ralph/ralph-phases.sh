@@ -199,10 +199,8 @@ cleanup_session_state() {
   # Update session state to reflect process termination.
   # Without this, session-state.json stays at status="running" indefinitely
   # after the process dies, causing overseer to never detect the failure.
-  if [ "$CLEAN_EXIT" != "true" ] && [ -f "$STATE_FILE" ] && [ -n "${PHASE_NUM:-}" ]; then
-    jq --arg status "stopped" --arg reason "process_terminated" --argjson phase "$PHASE_NUM" \
-      '.status = $status | .stopReason = $reason | .stoppedAt = (now | todate) | .currentPhase = $phase' \
-      "$STATE_FILE" > "${STATE_FILE}.tmp" 2>/dev/null && mv "${STATE_FILE}.tmp" "$STATE_FILE" 2>/dev/null || true
+  if [ "$CLEAN_EXIT" != "true" ] && [ -f "$STATE_FILE" ]; then
+    state_mark_session_status "$STATE_FILE" "stopped" 2>/dev/null || true
     echo "  [session] State updated: status=stopped (process terminated)" >&2
   fi
 }
