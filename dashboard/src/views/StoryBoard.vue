@@ -14,7 +14,9 @@ const name = computed(() => route.params.name as string)
 
 const filterText = ref('')
 const filterStatus = ref<'all' | 'passed' | 'pending' | 'skipped'>('all')
-const filterPhase = ref<number | 'all'>('all')
+const filterPhase = ref<number | 'all'>(
+  route.query.phase ? Number(route.query.phase) : 'all'
+)
 
 const allPhases = computed(() => {
   const phases = new Set<number>()

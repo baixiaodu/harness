@@ -2,13 +2,14 @@
 import { onMounted, onUnmounted, computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  Card, Row, Col, Button, Spin, Progress, Tag, Radio, message, Popconfirm, Collapse, CollapsePanel, Steps, Step,
+  Card, Row, Col, Button, Spin, Progress, Tag, Radio, message, Popconfirm, Collapse, CollapsePanel,
 } from 'ant-design-vue'
 import {
   CheckCircleOutlined, ClockCircleOutlined, PauseCircleOutlined,
   FileTextOutlined, LineChartOutlined, ThunderboltOutlined,
   SettingOutlined, UserOutlined, TeamOutlined,
-  PlayCircleOutlined, StopOutlined,
+  PlayCircleOutlined, StopOutlined, CloseCircleOutlined,
+  DownOutlined, RightOutlined, BranchesOutlined, ScheduleOutlined,
 } from '@ant-design/icons-vue'
 import { useProjectStore } from '@/stores/project'
 import { getRunMode, setRunMode, startProject, stopProject, pauseProject, resumeProject, getPendingApproval, approveRequest, rejectRequest, getRecovery, getPhases, getContextHistory, type ApprovalRequest, type RecoveryStatus, type PhaseInfo, type ContextHistoryEntry } from '@/api/client'
@@ -29,6 +30,7 @@ const showProgress = ref<string[]>([])
 const recoveryState = ref<RecoveryStatus>({ blocked: false, reason: '', retry_after: 0 })
 const phases = ref<PhaseInfo[]>([])
 const phasesLoading = ref(false)
+const expandedPhases = ref<Set<number>>(new Set())
 const contextHistory = ref<ContextHistoryEntry[]>([])
 const contextHistoryLoading = ref(false)
 let approvalInterval: ReturnType<typeof setInterval> | null = null
@@ -80,6 +82,51 @@ const progressPercent = computed(() => {
   if (total === 0) return 0
   return Math.round((store.completedCount / total) * 100)
 })
+
+const enrichedPhases = computed(() => {
+  const stories = store.currentState?.stories ?? []
+  return phases.value.map(p => {
+    const phaseStories = stories.filter(s => s.phase === p.number)
+    const completed = phaseStories.filter(s => s.passes && !s.skipped).length
+    const total = phaseStories.length || p.story_count
+    const percent = total > 0 ? Math.round((completed / total) * 100) : 0
+    return {
+      ...p,
+      completed,
+      total,
+      percent,
+      stories: phaseStories,
+    }
+  })
+})
+
+function togglePhaseExpand(phaseNum: number) {
+  const next = new Set(expandedPhases.value)
+  if (next.has(phaseNum)) {
+    next.delete(phaseNum)
+  } else {
+    next.add(phaseNum)
+  }
+  expandedPhases.value = next
+}
+
+function statusColor(status: string) {
+  switch (status) {
+    case 'done': return '#52c41a'
+    case 'in_progress': return '#1890ff'
+    case 'failed': return '#ff4d4f'
+    default: return '#d9d9d9'
+  }
+}
+
+function statusLabel(status: string) {
+  switch (status) {
+    case 'done': return 'Done'
+    case 'in_progress': return 'In Progress'
+    case 'failed': return 'Failed'
+    default: return 'Pending'
+  }
+}
 
 const stats = computed(() => {
   const s = store.currentState
@@ -620,40 +667,189 @@ onUnmounted(() => {
       <Row :gutter="[16, 16]" style="margin-top: 20px;" v-if="phases.length">
         <Col :span="24">
           <Card
-            title="Phase Roadmap"
             style="border-radius: 12px;"
             :head-style="{ fontWeight: 600, fontSize: '15px' }"
           >
+            <template #title>
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <ScheduleOutlined style="color: #1890ff; font-size: 18px;" />
+                <span>Phase Roadmap</span>
+                <Tag color="blue" style="margin-left: 4px;">{{ phases.length }} phases</Tag>
+              </div>
+            </template>
             <Spin :spinning="phasesLoading">
-              <Steps
-                :current="phases.filter(p => p.status === 'done').length"
-                direction="horizontal"
-                size="small"
-                style="overflow-x: auto;"
-              >
-                <Step
-                  v-for="p in phases"
+              <div class="phase-timeline">
+                <div
+                  v-for="(p, idx) in enrichedPhases"
                   :key="p.number"
-                  :title="p.title"
-                  :description="`#${p.number} ${p.branch}`"
-                  :status="p.status === 'done' ? 'finish' : p.status === 'in_progress' ? 'process' : p.status === 'failed' ? 'error' : 'wait'"
-                />
-              </Steps>
-              <div
-                v-for="p in phases.filter(p => p.status === 'in_progress' || p.status === 'failed')"
-                :key="p.number"
-                style="margin-top: 12px; padding: 10px 12px; background: #f6f8fa; border-radius: 6px;"
-              >
-                <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
-                  <Tag :color="p.status === 'failed' ? 'red' : 'blue'">{{ p.status }}</Tag>
-                  <strong style="font-size: 13px;">{{ p.title }}</strong>
-                </div>
-                <div style="font-size: 12px; color: #666;">
-                  Branch: <code style="background: #fff; padding: 1px 4px; border-radius: 3px;">{{ p.branch }}</code>
-                  <span v-if="p.story_count"> · {{ p.story_count }} stories</span>
-                </div>
-                <div v-if="p.description" style="font-size: 12px; color: #888; margin-top: 4px;">
-                  {{ p.description }}
+                  class="phase-timeline-item"
+                  :class="{ 'phase-last': idx === enrichedPhases.length - 1 }"
+                >
+                  <!-- Timeline node -->
+                  <div class="phase-timeline-node">
+                    <div
+                      class="phase-timeline-dot"
+                      :style="{
+                        borderColor: statusColor(p.status),
+                        background: p.status === 'in_progress' ? statusColor(p.status) : '#fff',
+                      }"
+                    >
+                      <CheckCircleOutlined
+                        v-if="p.status === 'done'"
+                        :style="{ color: statusColor(p.status), fontSize: '14px' }"
+                      />
+                      <CloseCircleOutlined
+                        v-else-if="p.status === 'failed'"
+                        :style="{ color: statusColor(p.status), fontSize: '14px' }"
+                      />
+                      <ClockCircleOutlined
+                        v-else-if="p.status === 'pending'"
+                        :style="{ color: statusColor(p.status), fontSize: '14px' }"
+                      />
+                      <div
+                        v-else
+                        class="phase-pulse"
+                        :style="{ background: statusColor(p.status) }"
+                      />
+                    </div>
+                    <div
+                      v-if="idx < enrichedPhases.length - 1"
+                      class="phase-timeline-line"
+                      :style="{
+                        background: p.status === 'done'
+                          ? statusColor('done')
+                          : `${statusColor('done')}40`,
+                      }"
+                    />
+                  </div>
+
+                  <!-- Phase card -->
+                  <div
+                    class="phase-card"
+                    :class="{ 'phase-card-active': p.status === 'in_progress' }"
+                    :style="{
+                      borderLeftColor: statusColor(p.status),
+                    }"
+                  >
+                    <!-- Header row -->
+                    <div
+                      class="phase-card-header"
+                      @click="togglePhaseExpand(p.number)"
+                    >
+                      <div style="display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0;">
+                        <span
+                          class="phase-number-badge"
+                          :style="{ background: statusColor(p.status), color: '#fff' }"
+                        >
+                          {{ p.number }}
+                        </span>
+                        <div style="flex: 1; min-width: 0;">
+                          <div style="display: flex; align-items: center; gap: 8px;">
+                            <strong
+                              style="font-size: 14px; color: #1f1f1f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
+                            >
+                              {{ p.title }}
+                            </strong>
+                            <Tag
+                              :color="p.status === 'done' ? 'green' : p.status === 'in_progress' ? 'blue' : p.status === 'failed' ? 'red' : 'default'"
+                              style="flex-shrink: 0; font-size: 11px;"
+                            >
+                              {{ statusLabel(p.status) }}
+                            </Tag>
+                          </div>
+                          <div style="display: flex; align-items: center; gap: 12px; margin-top: 4px; font-size: 12px; color: #888;">
+                            <span style="display: flex; align-items: center; gap: 4px;">
+                              <BranchesOutlined />
+                              <code style="font-size: 11px; background: #f5f5f5; padding: 1px 5px; border-radius: 3px;">{{ p.branch }}</code>
+                            </span>
+                            <span>{{ p.completed }}/{{ p.total }} stories</span>
+                          </div>
+                        </div>
+                      </div>
+                      <component
+                        :is="expandedPhases.has(p.number) ? DownOutlined : RightOutlined"
+                        style="color: #bfbfbf; font-size: 12px; flex-shrink: 0;"
+                      />
+                    </div>
+
+                    <!-- Progress bar -->
+                    <div style="padding: 0 16px 8px;">
+                      <div style="display: flex; align-items: center; gap: 8px;">
+                        <Progress
+                          :percent="p.percent"
+                          :stroke-color="statusColor(p.status)"
+                          :trail-color="p.status === 'done' ? '#f6ffed' : '#f5f5f5'"
+                          :stroke-width="6"
+                          :show-info="false"
+                          style="flex: 1;"
+                        />
+                        <span
+                          style="font-size: 12px; font-weight: 500; color: #595959; flex-shrink: 0; min-width: 36px; text-align: right;"
+                        >
+                          {{ p.percent }}%
+                        </span>
+                      </div>
+                    </div>
+
+                    <!-- Description -->
+                    <div v-if="p.description" style="padding: 0 16px 8px; font-size: 12px; color: #888; line-height: 1.5;">
+                      {{ p.description }}
+                    </div>
+
+                    <!-- Expandable story list -->
+                    <div v-if="expandedPhases.has(p.number)" class="phase-stories">
+                      <div
+                        v-if="p.stories.length === 0"
+                        style="padding: 16px; text-align: center; color: #bfbfbf; font-size: 12px;"
+                      >
+                        No stories loaded yet
+                      </div>
+                      <div
+                        v-for="story in p.stories"
+                        :key="story.id"
+                        class="phase-story-item"
+                        @click="router.push({ name: 'story', params: { name, id: story.id } })"
+                      >
+                        <div style="display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;">
+                          <CheckCircleOutlined
+                            v-if="story.passes && !story.skipped"
+                            style="color: #52c41a; font-size: 14px; flex-shrink: 0;"
+                          />
+                          <CloseCircleOutlined
+                            v-else-if="story.skipped"
+                            style="color: #ff4d4f; font-size: 14px; flex-shrink: 0;"
+                          />
+                          <ClockCircleOutlined
+                            v-else
+                            style="color: #faad14; font-size: 14px; flex-shrink: 0;"
+                          />
+                          <span style="font-family: monospace; font-size: 11px; color: #8c8c8c; flex-shrink: 0;">{{ story.id }}</span>
+                          <span
+                            style="font-size: 13px; color: #262626; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
+                          >
+                            {{ story.title }}
+                          </span>
+                        </div>
+                        <span style="font-size: 11px; color: #bfbfbf; flex-shrink: 0;">
+                          {{ story.attempts }} attempt{{ story.attempts !== 1 ? 's' : '' }}
+                        </span>
+                      </div>
+                    </div>
+
+                    <!-- Footer actions -->
+                    <div
+                      v-if="p.stories.length > 0"
+                      style="padding: 6px 16px 12px; display: flex; gap: 8px;"
+                    >
+                      <Button
+                        size="small"
+                        type="link"
+                        @click="router.push({ name: 'stories', params: { name }, query: { phase: String(p.number) } })"
+                      >
+                        View in Story Board
+                      </Button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </Spin>
@@ -757,3 +953,136 @@ onUnmounted(() => {
     </div>
   </Spin>
 </template>
+
+<style scoped>
+.phase-timeline {
+  position: relative;
+  padding: 4px 0;
+}
+
+.phase-timeline-item {
+  display: flex;
+  gap: 16px;
+}
+
+.phase-timeline-item + .phase-timeline-item {
+  margin-top: 0;
+}
+
+/* Timeline node (dot + line) */
+.phase-timeline-node {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 32px;
+  flex-shrink: 0;
+  padding-top: 16px;
+}
+
+.phase-timeline-dot {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2.5px solid;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #fff;
+  flex-shrink: 0;
+  z-index: 1;
+}
+
+.phase-timeline-line {
+  width: 2.5px;
+  flex: 1;
+  min-height: 24px;
+  margin: 4px 0;
+  border-radius: 2px;
+}
+
+.phase-last .phase-timeline-line {
+  display: none;
+}
+
+/* Pulse animation for active phase */
+.phase-pulse {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  animation: phase-pulse-anim 1.5s ease-in-out infinite;
+}
+
+@keyframes phase-pulse-anim {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.5; transform: scale(0.75); }
+}
+
+/* Phase card */
+.phase-card {
+  flex: 1;
+  min-width: 0;
+  background: #fff;
+  border: 1px solid #f0f0f0;
+  border-left: 3px solid;
+  border-radius: 10px;
+  margin-bottom: 16px;
+  transition: box-shadow 0.2s, border-color 0.2s;
+  overflow: hidden;
+}
+
+.phase-card:hover {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+}
+
+.phase-card-active {
+  border-color: #e6f7ff;
+  box-shadow: 0 0 0 2px rgba(24, 144, 255, 0.08);
+}
+
+.phase-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 8px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.phase-number-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+/* Expandable story list */
+.phase-stories {
+  border-top: 1px solid #f5f5f5;
+  background: #fafafa;
+}
+
+.phase-story-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  cursor: pointer;
+  transition: background 0.15s;
+  border-bottom: 1px solid #f5f5f5;
+}
+
+.phase-story-item:last-child {
+  border-bottom: none;
+}
+
+.phase-story-item:hover {
+  background: #f0f5ff;
+}
+</style>
