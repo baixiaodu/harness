@@ -347,38 +347,8 @@ def compile_module_at_runtime(src_py: Path, dst_dir: Path) -> Path | None:
 def compile_at_runtime(src_dir: Path, entry_points: set[str] | None = None) -> list[Path]:
     """Compile all .py files in ``src_dir`` to .so for the current Python ABI.
 
-    Compilation is done *in-place*: .so files are written directly into
-    ``src_dir``.  Source .py files are **kept** alongside .so so that
-    ``__init__.py`` can recompile when the Python version changes.
-
-    If Cython is not installed or compilation fails for any module, the
-    original .py sources are used directly.
-
-    Returns the list of successfully compiled .so paths.
+    **Cython .so compilation is disabled.** Python source .py is the single
+    source of truth. This function always returns an empty list — callers
+    fall back to using the original .py sources directly.
     """
-    try:
-        from Cython.Build import cythonize  # noqa: F401
-        import setuptools  # noqa: F401
-    except ImportError:
-        return []
-
-    py_files = sorted(f for f in src_dir.glob("*.py") if f.name not in {"__init__.py"})
-    if not py_files:
-        return []
-
-    compiled: list[Path] = []
-    build_temp = src_dir / "_build_temp"
-
-    for py_file in py_files:
-        result = _compile_single(py_file, src_dir, build_temp)
-        if result:
-            compiled.append(result)
-
-    # Cleanup temp files
-    if build_temp.exists():
-        shutil.rmtree(build_temp, ignore_errors=True)
-    preprocessed_dir = src_dir / "_preprocessed"
-    if preprocessed_dir.exists():
-        shutil.rmtree(preprocessed_dir, ignore_errors=True)
-
-    return compiled
+    return []
