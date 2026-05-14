@@ -152,6 +152,25 @@ _safe_state_op() {
     rm -f "$_stderr"
     echo "  [state] WARNING: $op_name failed (exit=$_ec): $_err" >&2
     _log_event "WARN" "ralph" "state_op_failed" "{\"operation\":\"$op_name\",\"exit_code\":$_ec}" 2>/dev/null || true
+
+    # Exit code 2 = Pydantic ValidationError (state corruption) → auto-heal
+    if [ "$_ec" -eq 2 ] && [[ "$_err" == *"validation error"* || "$_err" == *"ValidationError"* || "$_err" == *"state corruption"* ]]; then
+      echo "  [self-heal] State corruption detected — attempting auto-repair..." >&2
+      if [ -n "${RALPH_RUNTIME_DIR:-}" ] && [ -d "$RALPH_RUNTIME_DIR" ]; then
+        HEAL_RESULT=$(state_self_heal "$RALPH_RUNTIME_DIR" 2>/dev/null || echo '{"healed":0}')
+        HEAL_COUNT=$(echo "$HEAL_RESULT" | jq -r '.healed // 0')
+        if [ "$HEAL_COUNT" -gt 0 ] 2>/dev/null; then
+          echo "  [self-heal] Repaired $HEAL_COUNT issue(s) — retrying $op_name..." >&2
+          _log_event "INFO" "ralph" "self_heal_retry" "{\"operation\":\"$op_name\",\"healed\":$HEAL_COUNT}" 2>/dev/null || true
+          # Retry the operation once
+          if "$@" 2>/dev/null; then
+            echo "  [self-heal] Retry succeeded" >&2
+            return 0
+          fi
+          echo "  [self-heal] Retry still failed" >&2
+        fi
+      fi
+    fi
     return $_ec
   fi
 }
@@ -706,6 +725,17 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     _log_event "INFO" "ralph" "iteration_resumed" "{\"free_mb\":$_PAUSE_MEM_MB,\"prior_reason\":\"$PAUSE_REASON\",\"pause_cycles\":$_PAUSE_CYCLES}"
     rm -f "$RALPH_RUNTIME_DIR/state/.pause"
     COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.pause_cycles = 0')
+  fi
+
+  # --- Self-healing: pre-iteration health check ---
+  if [ -d "$RALPH_RUNTIME_DIR" ]; then
+    SELF_HEAL_RESULT=$(state_self_heal "$RALPH_RUNTIME_DIR" 2>/dev/null || echo '{"healed":0,"findings":[]}')
+    SELF_HEAL_COUNT=$(echo "$SELF_HEAL_RESULT" | jq -r '.healed // 0')
+    if [ "$SELF_HEAL_COUNT" -gt 0 ] 2>/dev/null; then
+      echo "  [self-heal] Repaired $SELF_HEAL_COUNT issue(s) before iteration $i"
+      echo "$SELF_HEAL_RESULT" | jq -r '.findings[] | select(.repaired == true) | "    ✓ \(.action)"'
+      _log_event "INFO" "ralph" "self_heal" "{\"iteration\":$i,\"healed\":$SELF_HEAL_COUNT,\"findings\":$SELF_HEAL_RESULT}"
+    fi
   fi
 
   # Detect concurrent ralph-spawned claude processes — hard gate to prevent OOM.

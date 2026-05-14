@@ -112,6 +112,16 @@ handle_idle_loop() {
   echo "  → Auto-recovery: snapshot + restart with simplified approach"
   _log_event "WARN" "ralph" "idle_loop_detected" "{\"consecutive_idle\":$MAX_CONSECUTIVE_IDLE,\"threshold\":$idle_threshold,\"story_id\":\"$CURRENT_STORY_ID\"}"
 
+  # --- Self-healing: repair state before idle-loop recovery ---
+  if [ -d "$RALPH_RUNTIME_DIR" ]; then
+    SELF_HEAL_RESULT=$(state_self_heal "$RALPH_RUNTIME_DIR" 2>/dev/null || echo '{"healed":0,"findings":[]}')
+    SELF_HEAL_COUNT=$(echo "$SELF_HEAL_RESULT" | jq -r '.healed // 0')
+    if [ "$SELF_HEAL_COUNT" -gt 0 ] 2>/dev/null; then
+      echo "  [self-heal] Repaired $SELF_HEAL_COUNT issue(s) before idle recovery"
+      _log_event "INFO" "ralph" "self_heal_idle" "{\"healed\":$SELF_HEAL_COUNT,\"consecutive_idle\":$MAX_CONSECUTIVE_IDLE}" 2>/dev/null || true
+    fi
+  fi
+
   state_snapshot_working_tree "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" "$CURRENT_STORY_ID" 2>/dev/null || true
 
   state_record_failure "$RALPH_RUNTIME_DIR/diagnostics/failure-snapshot.json" "$STATE_FILE" \
@@ -151,6 +161,32 @@ handle_timeout() {
   echo ""
   echo "WARNING: Iteration $iter TIMED OUT after ${CURRENT_TIMEOUT}s (consecutive: $CONSECUTIVE_TIMEOUTS)"
   _log_event "WARN" "ralph" "timeout_detected" "{\"iteration\":$iter,\"timeout\":$CURRENT_TIMEOUT,\"consecutive_timeouts\":$CONSECUTIVE_TIMEOUTS,\"story_id\":\"$CURRENT_STORY_ID\"}"
+
+  # --- Self-healing: repair state before recovery ---
+  if [ -d "$RALPH_RUNTIME_DIR" ]; then
+    SELF_HEAL_RESULT=$(state_self_heal "$RALPH_RUNTIME_DIR" 2>/dev/null || echo '{"healed":0,"findings":[]}')
+    SELF_HEAL_COUNT=$(echo "$SELF_HEAL_RESULT" | jq -r '.healed // 0')
+    if [ "$SELF_HEAL_COUNT" -gt 0 ] 2>/dev/null; then
+      echo "  [self-heal] Repaired $SELF_HEAL_COUNT issue(s) after timeout"
+      _log_event "INFO" "ralph" "self_heal_timeout" "{\"healed\":$SELF_HEAL_COUNT,\"iteration\":$iter}" 2>/dev/null || true
+    fi
+  fi
+
+  # --- Adaptive timeout: double on repeat timeouts (cap at 4x original) ---
+  local original_timeout="${STORY_TIMEOUT:-900}"
+  if [ "$CONSECUTIVE_TIMEOUTS" -ge 2 ]; then
+    local new_timeout=$((CURRENT_TIMEOUT * 2))
+    local max_timeout=$((original_timeout * 4))
+    if [ "$new_timeout" -gt "$max_timeout" ]; then
+      new_timeout=$max_timeout
+    fi
+    if [ "$new_timeout" -gt "$CURRENT_TIMEOUT" ]; then
+      echo "  [adaptive] Timeout doubled: ${CURRENT_TIMEOUT}s → ${new_timeout}s (consecutive: $CONSECUTIVE_TIMEOUTS)"
+      CURRENT_TIMEOUT=$new_timeout
+      set_timeout_override "$RALPH_RUNTIME_DIR/diagnostics/recovery-config.json" "$CURRENT_STORY_ID" "$new_timeout"
+      _log_event "INFO" "ralph" "timeout_adapted" "{\"old\":$((CURRENT_TIMEOUT / 2)),\"new\":$CURRENT_TIMEOUT,\"consecutive\":$CONSECUTIVE_TIMEOUTS,\"story_id\":\"$CURRENT_STORY_ID\"}" 2>/dev/null || true
+    fi
+  fi
 
   local should_halt
   should_halt=$(echo "$timeout_result" | jq -r '.should_halt // false')
@@ -257,6 +293,16 @@ handle_crash() {
   echo "Last 20 lines of output:"
   echo "$OUTPUT" | tail -20
   echo "Possible causes: OOM kill, network error, permission denied, missing binary"
+
+  # --- Self-healing: repair state after crash ---
+  if [ -d "$RALPH_RUNTIME_DIR" ]; then
+    SELF_HEAL_RESULT=$(state_self_heal "$RALPH_RUNTIME_DIR" 2>/dev/null || echo '{"healed":0,"findings":[]}')
+    SELF_HEAL_COUNT=$(echo "$SELF_HEAL_RESULT" | jq -r '.healed // 0')
+    if [ "$SELF_HEAL_COUNT" -gt 0 ] 2>/dev/null; then
+      echo "  [self-heal] Repaired $SELF_HEAL_COUNT issue(s) after crash"
+      _log_event "INFO" "ralph" "self_heal_crash" "{\"healed\":$SELF_HEAL_COUNT,\"iteration\":$iter,\"exit_code\":$exit_code}" 2>/dev/null || true
+    fi
+  fi
 
   local dump_dir="$RALPH_RUNTIME_DIR/diagnostics/crash-dumps"
   mkdir -p "$dump_dir"

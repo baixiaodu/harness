@@ -172,6 +172,9 @@ CMD_MAP = {
     # Adaptive phase generation
     "adaptive_compute_phases",
     "adaptive_analyze_plan",
+    # Self-healing
+    "self_heal_check",
+    "self_heal_repair",
 }
 
 # ---------------------------------------------------------------------------
@@ -361,6 +364,21 @@ def _cmd_overseer_auto_heal(path: Path | None, data: dict) -> object:
     project_dir = Path(data.get("project_dir", str(path.parent)))
     ralph_dir = Path(data.get("ralph_dir", str(path.parent / ".ralph")))
     return json.loads(run_auto_heal(path, project_dir, ralph_dir).model_dump_json())
+
+
+@register("self_heal_check")
+def _cmd_self_heal_check(path: Path | None, data: dict) -> object:
+    from lib.self_heal import self_heal_check
+    runtime_dir = Path(data.get("runtime_dir", str(path or Path.cwd())))
+    return self_heal_check(runtime_dir)
+
+
+@register("self_heal_repair")
+def _cmd_self_heal_repair(path: Path | None, data: dict) -> object:
+    from lib.self_heal import self_heal_repair
+    runtime_dir = Path(data.get("runtime_dir", str(path or Path.cwd())))
+    problems = data.get("problems")
+    return self_heal_repair(runtime_dir, problems)
 
 
 @register("plugins_init")

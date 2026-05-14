@@ -303,3 +303,11 @@ state_build_recovery_context() {
   [ -n "$prd_file" ] && [ -f "$prd_file" ] && prd_path="\"$prd_file\""
   _python_cli build_recovery_context "$state_file" --input "{\"prd_path\":$prd_path}"
 }
+
+# --- Self-healing ---
+
+state_self_heal() {
+  local runtime_dir="${1:-$RALPH_RUNTIME_DIR}"
+  [ -d "$runtime_dir" ] || { echo '{"error":"no runtime dir"}'; return 1; }
+  _python_cli self_heal_check /dev/null --input "{\"runtime_dir\":\"$runtime_dir\"}"
+}
