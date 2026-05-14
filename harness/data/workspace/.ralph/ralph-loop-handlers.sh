@@ -172,6 +172,21 @@ handle_timeout() {
     fi
   fi
 
+  # --- Story retry with rollback: rollback to pre-story state and retry (max 3) ---
+  local story_retries
+  story_retries=$(state_story_retry_increment "$STATE_FILE" "$CURRENT_STORY_ID" 2>/dev/null || echo "1")
+  local max_story_retries=3
+  if [ "$story_retries" -le "$max_story_retries" ] 2>/dev/null; then
+    echo "  [retry] Story $CURRENT_STORY_ID timeout — retry $story_retries/$max_story_retries with rollback to pre-story state"
+    _log_event "INFO" "ralph" "story_retry_timeout" "{\"story_id\":\"$CURRENT_STORY_ID\",\"retry\":$story_retries,\"max\":$max_story_retries,\"iteration\":$iter}"
+    state_restore_pre_story "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" "$CURRENT_STORY_ID" 2>/dev/null || {
+      echo "  [retry] WARNING: pre-story restore failed — proceeding without rollback"
+    }
+    # Reset loop counters to avoid cascading state from failed attempts
+    COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_timeouts = 0 | .consecutive_idle = 0 | .consecutive_no_changes = 0')
+    return 0
+  fi
+
   # --- Adaptive timeout: double on repeat timeouts (cap at 4x original) ---
   local original_timeout="${STORY_TIMEOUT:-900}"
   if [ "$CONSECUTIVE_TIMEOUTS" -ge 2 ]; then
@@ -204,6 +219,9 @@ handle_timeout() {
     python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" signal_skip_story "$STATE_FILE" \
       --input "{\"story_id\":\"$CURRENT_STORY_ID\",\"reason\":\"Timed out $CONSECUTIVE_TIMEOUTS consecutive times\",\"prd_path\":\"$PRD_FILE\"}" \
       > /dev/null 2>&1 || echo "  [warn] signal_skip_story failed for $CURRENT_STORY_ID"
+
+    # Discard pre-story snapshot — story skipped, no rollback needed
+    state_discard_pre_story_snapshot "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" "$CURRENT_STORY_ID" 2>/dev/null || true
 
     # Reset counters so the next story starts fresh
     COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_timeouts = 0 | .consecutive_idle = 0 | .consecutive_no_changes = 0 | .consecutive_identical_error = 0')
@@ -284,6 +302,20 @@ handle_crash() {
       return 0
     fi
     echo "  → First API error — retrying immediately"
+    return 0
+  fi
+
+  # --- Story retry with rollback on crash (max 3) ---
+  local story_retries
+  story_retries=$(state_story_retry_increment "$STATE_FILE" "$CURRENT_STORY_ID" 2>/dev/null || echo "1")
+  local max_story_retries=3
+  if [ "$story_retries" -le "$max_story_retries" ] 2>/dev/null; then
+    echo "  [retry] Story $CURRENT_STORY_ID crashed — retry $story_retries/$max_story_retries with rollback to pre-story state"
+    _log_event "INFO" "ralph" "story_retry_crash" "{\"story_id\":\"$CURRENT_STORY_ID\",\"retry\":$story_retries,\"max\":$max_story_retries,\"exit_code\":$exit_code,\"iteration\":$iter}"
+    state_restore_pre_story "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" "$CURRENT_STORY_ID" 2>/dev/null || {
+      echo "  [retry] WARNING: pre-story restore failed — proceeding without rollback"
+    }
+    COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_timeouts = 0 | .consecutive_idle = 0 | .consecutive_no_changes = 0')
     return 0
   fi
 
@@ -602,6 +634,9 @@ handle_story_budget() {
   state_record_failure "$RALPH_RUNTIME_DIR/diagnostics/failure-snapshot.json" "$STATE_FILE" \
     "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$iter" 1 0 0 "" "$PROGRESS_FILE" "budget_exhausted"
 
+  # Discard pre-story snapshot — story skipped
+  state_discard_pre_story_snapshot "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" "$CURRENT_STORY_ID" 2>/dev/null || true
+
   bash "$RALPH_TEMPLATES_DIR/ralph-recovery.sh" "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" 2>/dev/null || true
   COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_timeouts = 0 | .consecutive_idle = 0 | .consecutive_no_changes = 0 | .consecutive_identical_error = 0')
   rm -f "$LAST_ERROR_HASH_FILE"
@@ -773,4 +808,167 @@ self_heal_state() {
     echo "[self-heal] Reinitializing session state from prd.json"
     state_init "$STATE_FILE" "$PROJECT_NAME" "$PROJECT_DIR" "ralph-${PROJECT_NAME}" "$TOOL" "$MAX_ITERATIONS"
   fi
+}
+
+# ---------------------------------------------------------------------------
+# Lifecycle handlers — user-initiated control signals (.lifecycle file)
+# ---------------------------------------------------------------------------
+
+# handle_lifecycle_pause_user — enter sleep-poll loop until RESUME or STOP_GRACEFUL
+handle_lifecycle_pause_user() {
+  local reason="${1:-user_requested}"
+  echo ""
+  echo "PAUSED by user: $reason"
+  _log_event "INFO" "ralph" "lifecycle_pause_user" "{\"reason\":\"$reason\",\"iteration\":$i}"
+  state_mark_session_status "$STATE_FILE" "paused_by_user"
+
+  while true; do
+    sleep 5
+    # Check for new lifecycle signal
+    local lc
+    lc=$(_ralph_read_signal "$RALPH_RUNTIME_DIR/state/.lifecycle" 2>/dev/null || echo "")
+    if [ -n "$lc" ]; then
+      local lc_type="${lc%%|*}"
+      case "$lc_type" in
+        RESUME)
+          echo "RESUMED by user"
+          _log_event "INFO" "ralph" "lifecycle_resume" "{\"iteration\":$i}"
+          state_mark_session_status "$STATE_FILE" "running"
+          return 0
+          ;;
+        STOP_GRACEFUL)
+          echo "STOPPING (graceful) during pause"
+          _log_event "INFO" "ralph" "lifecycle_stop_graceful_during_pause" "{\"iteration\":$i}"
+          handle_lifecycle_stop_graceful "${lc#*|}"
+          ;;
+      esac
+    fi
+    # Check if process was killed externally
+    if [ ! -f "$RALPH_RUNTIME_DIR/state/.ralph.pid" ]; then
+      echo "PID file gone — exiting pause loop"
+      return 1
+    fi
+  done
+}
+
+# handle_lifecycle_resume — clear pause, mark running, continue
+handle_lifecycle_resume() {
+  echo ""
+  echo "RESUMED by user signal"
+  _log_event "INFO" "ralph" "lifecycle_resume" "{\"iteration\":$i}"
+  state_mark_session_status "$STATE_FILE" "running"
+}
+
+# handle_lifecycle_stop_graceful — snapshot, mark stopped_graceful, exit 0
+handle_lifecycle_stop_graceful() {
+  local reason="${1:-user_requested}"
+  echo ""
+  echo "STOPPING gracefully: $reason"
+  _log_event "INFO" "ralph" "lifecycle_stop_graceful" "{\"reason\":\"$reason\",\"iteration\":$i}"
+
+  # Snapshot working tree
+  state_snapshot_working_tree "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" "$CURRENT_STORY_ID" 2>/dev/null || true
+
+  # Discard pre-story snapshot for current story (will be re-created on resume)
+  if [ -n "$CURRENT_STORY_ID" ]; then
+    state_discard_pre_story_snapshot "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" "$CURRENT_STORY_ID" 2>/dev/null || true
+  fi
+
+  state_mark_session_status "$STATE_FILE" "stopped_graceful"
+  rm -f "$HEARTBEAT_FILE"
+  _log_event "INFO" "ralph" "session_stopped_graceful" "{\"reason\":\"$reason\",\"iteration\":$i,\"story_id\":\"$CURRENT_STORY_ID\"}"
+  exit 0
+}
+
+# handle_lifecycle_retry_story — restore pre-story snapshot, reset counters, re-execute
+handle_lifecycle_retry_story() {
+  local story_id="$1"
+  echo ""
+  echo "RETRY: Rolling back $story_id to pre-story state and re-executing"
+  _log_event "INFO" "ralph" "lifecycle_retry_story" "{\"story_id\":\"$story_id\",\"iteration\":$i}"
+
+  # Restore pre-story working tree
+  state_restore_pre_story "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" "$story_id" 2>/dev/null || {
+    echo "  [retry] WARNING: pre-story restore failed for $story_id — skipping"
+    _log_event "WARN" "ralph" "retry_restore_failed" "{\"story_id\":\"$story_id\"}"
+    # Fall through to next story
+    CURRENT_STORY_ID=$(jq -r '.userStories[] | select(.passes == false) | .id' "$PRD_FILE" 2>/dev/null | head -1 || echo "")
+    CURRENT_STORY_TITLE=$(jq -r --arg sid "$CURRENT_STORY_ID" '.userStories[] | select(.id == $sid) | .title' "$PRD_FILE" 2>/dev/null || echo "")
+    return
+  }
+
+  # Reset retry counter and all loop counters
+  state_story_retry_reset "$STATE_FILE" "$story_id"
+  COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_timeouts = 0 | .consecutive_idle = 0 | .consecutive_no_changes = 0 | .consecutive_identical_error = 0')
+  rm -f "$LAST_ERROR_HASH_FILE"
+
+  # Reset to this story so it re-executes
+  CURRENT_STORY_ID="$story_id"
+  CURRENT_STORY_TITLE=$(jq -r --arg sid "$story_id" '.userStories[] | select(.id == $sid) | .title // ""' "$PRD_FILE" 2>/dev/null || echo "")
+  echo "  [retry] $story_id reset to pre-story state — will re-execute"
+}
+
+# handle_lifecycle_rollback — restore pre-story snapshot, mark pending, move on
+handle_lifecycle_rollback() {
+  local story_id="$1"
+  echo ""
+  echo "ROLLBACK: Restoring $story_id to pre-story state and marking pending"
+  _log_event "INFO" "ralph" "lifecycle_rollback" "{\"story_id\":\"$story_id\",\"iteration\":$i}"
+
+  state_restore_pre_story "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" "$story_id" 2>/dev/null || {
+    echo "  [rollback] WARNING: pre-story restore failed for $story_id"
+    _log_event "WARN" "ralph" "rollback_restore_failed" "{\"story_id\":\"$story_id\"}"
+  }
+
+  # Reset counters
+  COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_timeouts = 0 | .consecutive_idle = 0 | .consecutive_no_changes = 0 | .consecutive_identical_error = 0')
+  rm -f "$LAST_ERROR_HASH_FILE"
+  state_story_retry_reset "$STATE_FILE" "$story_id"
+
+  # Move to next story
+  CURRENT_STORY_ID=$(jq -r '.userStories[] | select(.passes == false) | .id' "$PRD_FILE" 2>/dev/null | head -1 || echo "")
+  CURRENT_STORY_TITLE=$(jq -r --arg sid "$CURRENT_STORY_ID" '.userStories[] | select(.id == $sid) | .title' "$PRD_FILE" 2>/dev/null || echo "")
+  echo "  [rollback] $story_id rolled back — next story: ${CURRENT_STORY_ID:-none}"
+}
+
+# handle_lifecycle_reset — wipe state, git clean, exit
+handle_lifecycle_reset() {
+  local keep_prd="${1:-false}"
+  echo ""
+  echo "RESET: Wiping Ralph state and restoring project to pre-Ralph state"
+  _log_event "INFO" "ralph" "lifecycle_reset" "{\"keep_prd\":\"$keep_prd\",\"project\":\"$PROJECT_NAME\"}"
+
+  # Save prd.json if requested
+  if [ "$keep_prd" = "true" ] && [ -f "$PRD_FILE" ]; then
+    cp "$PRD_FILE" /tmp/ralph-prd-backup-$$.json 2>/dev/null || true
+  fi
+
+  # Wipe state directory
+  if [ -d "$RALPH_RUNTIME_DIR/state" ]; then
+    rm -rf "$RALPH_RUNTIME_DIR/state" 2>/dev/null || true
+    mkdir -p "$RALPH_RUNTIME_DIR/state"
+  fi
+
+  # Restore prd.json if kept
+  if [ "$keep_prd" = "true" ] && [ -f /tmp/ralph-prd-backup-$$.json ]; then
+    mv /tmp/ralph-prd-backup-$$.json "$RALPH_RUNTIME_DIR/state/prd.json" 2>/dev/null || true
+  fi
+
+  # Git clean project directory
+  if [ -d "$PROJECT_DIR/.git" ]; then
+    cd "$PROJECT_DIR" 2>/dev/null || true
+    if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+      local patch_file="$RALPH_RUNTIME_DIR/diagnostics/reset-$(date +%Y%m%d-%H%M%S).patch"
+      mkdir -p "$(dirname "$patch_file")"
+      git diff > "$patch_file" 2>/dev/null || true
+      echo "  [reset] Saved uncommitted changes to $patch_file"
+    fi
+    git checkout -- . 2>/dev/null || true
+    git clean -fd 2>/dev/null || true
+  fi
+
+  rm -f "$HEARTBEAT_FILE"
+  echo "  [reset] Reset complete — session state wiped, project cleaned"
+  echo "  Run 'harness ralph start $PROJECT_NAME' to begin again"
+  exit 0
 }

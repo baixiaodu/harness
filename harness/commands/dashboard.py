@@ -199,6 +199,21 @@ def _check_resume_backoff(runtime_dir: Path) -> dict[str, Any]:
     return {"blocked": False, "reason": "", "retry_after": 0}
 
 
+def _get_lifecycle_module(templates_dir: Path | None):
+    """Lazy-load the lifecycle Python module. Returns None if unavailable."""
+    if templates_dir is None:
+        return None
+    try:
+        import sys
+        lifecycle_dir = str(templates_dir / "lib")
+        if lifecycle_dir not in sys.path:
+            sys.path.insert(0, lifecycle_dir)
+        import lifecycle  # type: ignore[import-untyped]
+        return lifecycle
+    except ImportError:
+        return None
+
+
 def _read_context_history(runtime_dir: Path, limit: int = 50) -> list[dict[str, Any]]:
     """Read context-history.jsonl and return parsed entries."""
     history_path = runtime_dir / "diagnostics" / "context-history.jsonl"
@@ -578,7 +593,7 @@ def _scan_projects(workspace: Path) -> list[dict[str, Any]]:
 def create_app(workspace: Path) -> Any:
     """Create and return a FastAPI application."""
     try:
-        from fastapi import Body, FastAPI, HTTPException
+        from fastapi import Body, FastAPI, HTTPException, Query
         from fastapi.middleware.cors import CORSMiddleware
         from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
     except ImportError as e:
@@ -959,6 +974,16 @@ def create_app(workspace: Path) -> Any:
                 status_code=409,
                 detail=f"Session is already {current_status}. Use Stop first.",
             )
+        # Allow resuming from paused_by_user and stopped_graceful
+        if current_status in ("stopped_graceful", "paused_by_user"):
+            # Clear lifecycle signals left from previous session
+            lifecycle_file = runtime_dir / "state" / ".lifecycle"
+            try:
+                lifecycle_file.unlink()
+            except OSError:
+                pass
+            # Update status to running (will be set again by ralph.sh on actual resume)
+            # Don't block; the session state is valid for resumption
 
         # Check resume backoff (prevents bypassing ralph-resume.sh protection)
         backoff = _check_resume_backoff(runtime_dir)
@@ -1086,8 +1111,8 @@ def create_app(workspace: Path) -> Any:
         return {"status": "running", "pid": pane_pid}
 
     @app.post("/api/projects/{name}/stop")
-    def stop_project(name: str) -> dict[str, str]:
-        """Stop Ralph execution gracefully (SIGTERM, then SIGKILL)."""
+    def stop_project(name: str, force: bool = Query(False, description="Force kill (SIGTERM). Default: graceful stop via lifecycle signal.")) -> dict[str, str]:
+        """Stop Ralph execution. Default: graceful stop via .lifecycle signal. force=true: SIGTERM kill."""
         proj_dir = _get_project_dir(workspace, name)
         if not proj_dir:
             raise HTTPException(status_code=404, detail="Project not found")
@@ -1096,8 +1121,20 @@ def create_app(workspace: Path) -> Any:
         templates_dir = find_templates_dir(workspace)
         pid = _get_ralph_pid(runtime_dir)
 
+        if pid is None:
+            raise HTTPException(status_code=400, detail="Ralph is not running")
+
+        # Default: graceful stop via lifecycle signal
+        if not force:
+            lifecycle_module = _get_lifecycle_module(templates_dir)
+            if lifecycle_module:
+                lifecycle_module.stop_graceful(runtime_dir, "user_requested")
+            _write_audit_log(runtime_dir, "stop_graceful", {"project": name, "pid": pid})
+            return {"status": "stopping_graceful"}
+
+        # Force: old SIGTERM/SIGKILL behavior
         # --- Plugin teardown before killing the process ---
-        if templates_dir and pid is not None:
+        if templates_dir:
             _plugin_log = runtime_dir / "logs" / "plugin-errors.log"
             _plugin_log.parent.mkdir(parents=True, exist_ok=True)
             try:
@@ -1183,7 +1220,7 @@ def create_app(workspace: Path) -> Any:
 
     @app.post("/api/projects/{name}/pause")
     def pause_project(name: str) -> dict[str, str]:
-        """Pause Ralph execution by writing a .pause marker file."""
+        """Pause Ralph execution by writing a .lifecycle PAUSE_USER signal."""
         proj_dir = _get_project_dir(workspace, name)
         if not proj_dir:
             raise HTTPException(status_code=404, detail="Project not found")
@@ -1195,6 +1232,12 @@ def create_app(workspace: Path) -> Any:
         if pid is None:
             raise HTTPException(status_code=400, detail="Ralph is not running")
 
+        # Write lifecycle signal (primary path)
+        lifecycle_module = _get_lifecycle_module(templates_dir)
+        if lifecycle_module:
+            lifecycle_module.pause_user(runtime_dir, "user_requested")
+
+        # Also write .pause as fallback for older ralph.sh versions
         pause_file = runtime_dir / "state" / ".pause"
         pause_file.parent.mkdir(parents=True, exist_ok=True)
         pause_file.write_text(
@@ -1207,11 +1250,11 @@ def create_app(workspace: Path) -> Any:
             {"project": name, "pid": pid},
         )
 
-        return {"status": "paused"}
+        return {"status": "paused_by_user"}
 
     @app.post("/api/projects/{name}/resume")
     def resume_project(name: str) -> dict[str, Any]:
-        """Resume Ralph execution by removing the .pause marker."""
+        """Resume Ralph execution by writing a .lifecycle RESUME signal."""
         proj_dir = _get_project_dir(workspace, name)
         if not proj_dir:
             raise HTTPException(status_code=404, detail="Project not found")
@@ -1222,6 +1265,11 @@ def create_app(workspace: Path) -> Any:
         was_paused = pause_file.exists()
         if was_paused:
             pause_file.unlink()
+
+        # Write lifecycle RESUME signal
+        lifecycle_module = _get_lifecycle_module(templates_dir)
+        if lifecycle_module:
+            lifecycle_module.resume(runtime_dir)
 
         pid = _get_ralph_pid(runtime_dir)
 
@@ -1253,6 +1301,64 @@ def create_app(workspace: Path) -> Any:
                 if data.get("status") == "pending":
                     return data
         return {"pending": False}
+
+    @app.post("/api/projects/{name}/retry/{story_id}")
+    def lifecycle_retry_story(name: str, story_id: str) -> dict[str, str]:
+        """Rollback story to pre-story state and re-execute from clean state."""
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+        runtime_dir = _get_ralph_runtime(proj_dir)
+
+        lifecycle_module = _get_lifecycle_module(templates_dir)
+        if lifecycle_module:
+            lifecycle_module.retry_story(runtime_dir, story_id)
+        else:
+            # Fallback: write signal directly
+            lifecycle_file = runtime_dir / "state" / ".lifecycle"
+            lifecycle_file.parent.mkdir(parents=True, exist_ok=True)
+            lifecycle_file.write_text(f"RETRY_STORY|{story_id}", encoding="utf-8")
+
+        _write_audit_log(runtime_dir, "retry_story", {"project": name, "story_id": story_id})
+        return {"status": "retrying", "story_id": story_id}
+
+    @app.post("/api/projects/{name}/rollback/{story_id}")
+    def lifecycle_rollback_story(name: str, story_id: str) -> dict[str, str]:
+        """Rollback story to pre-story state and mark pending."""
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+        runtime_dir = _get_ralph_runtime(proj_dir)
+
+        lifecycle_module = _get_lifecycle_module(templates_dir)
+        if lifecycle_module:
+            lifecycle_module.rollback_story(runtime_dir, story_id)
+        else:
+            lifecycle_file = runtime_dir / "state" / ".lifecycle"
+            lifecycle_file.parent.mkdir(parents=True, exist_ok=True)
+            lifecycle_file.write_text(f"ROLLBACK_STORY|{story_id}", encoding="utf-8")
+
+        _write_audit_log(runtime_dir, "rollback_story", {"project": name, "story_id": story_id})
+        return {"status": "rolled_back", "story_id": story_id}
+
+    @app.post("/api/projects/{name}/reset")
+    def reset_project(name: str, keep_prd: bool = Query(False, description="Preserve prd.json")) -> dict[str, str]:
+        """Reset Ralph state and restore project to pre-Ralph condition."""
+        proj_dir = _get_project_dir(workspace, name)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail="Project not found")
+        runtime_dir = _get_ralph_runtime(proj_dir)
+
+        lifecycle_module = _get_lifecycle_module(templates_dir)
+        if lifecycle_module:
+            lifecycle_module.reset_session(runtime_dir, proj_dir, keep_prd)
+        else:
+            lifecycle_file = runtime_dir / "state" / ".lifecycle"
+            lifecycle_file.parent.mkdir(parents=True, exist_ok=True)
+            lifecycle_file.write_text(f"RESET|{str(keep_prd).lower()}", encoding="utf-8")
+
+        _write_audit_log(runtime_dir, "reset", {"project": name, "keep_prd": keep_prd})
+        return {"status": "resetting", "keep_prd": keep_prd}
 
     @app.post("/api/projects/{name}/approve")
     def approve_request(name: str, payload: dict[str, str] = Body(...)) -> dict[str, str]:

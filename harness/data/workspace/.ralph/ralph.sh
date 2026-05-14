@@ -738,6 +738,21 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     fi
   fi
 
+  # --- Lifecycle command check (user-initiated control signals) ---
+  LIFECYCLE=$(_ralph_read_signal "$RALPH_RUNTIME_DIR/state/.lifecycle" 2>/dev/null || echo "")
+  if [ -n "$LIFECYCLE" ]; then
+    LIFECYCLE_TYPE="${LIFECYCLE%%|*}"
+    LIFECYCLE_ARGS="${LIFECYCLE#*|}"
+    case "$LIFECYCLE_TYPE" in
+      PAUSE_USER)    handle_lifecycle_pause_user "$LIFECYCLE_ARGS" ;;
+      RESUME)        handle_lifecycle_resume ;;
+      STOP_GRACEFUL) handle_lifecycle_stop_graceful "$LIFECYCLE_ARGS" ;;
+      RETRY_STORY)   handle_lifecycle_retry_story "$LIFECYCLE_ARGS" ;;
+      ROLLBACK_STORY) handle_lifecycle_rollback "$LIFECYCLE_ARGS" ;;
+      RESET)         handle_lifecycle_reset "$LIFECYCLE_ARGS" ;;
+    esac
+  fi
+
   # Detect concurrent ralph-spawned claude processes — hard gate to prevent OOM.
   # Tight fingerprint (both flags) avoids matching interactive Claude Code sessions.
   # Fail-open: detector errors -> empty output -> 0 count -> gate falls through.
@@ -777,6 +792,12 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   if [ -n "$CURRENT_STORY_ID" ]; then
     python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" increment_story_attempt "$STATE_FILE" \
       --input "{\"story_id\":\"$CURRENT_STORY_ID\"}" 2>/dev/null || true
+  fi
+
+  # --- Pre-story snapshot: capture clean state for retry/rollback ---
+  if [ -n "$CURRENT_STORY_ID" ] && [ "$CURRENT_STORY_ID" != "${LAST_SNAPSHOTTED_STORY:-}" ]; then
+    state_snapshot_pre_story "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" "$CURRENT_STORY_ID" 2>/dev/null || true
+    LAST_SNAPSHOTTED_STORY="$CURRENT_STORY_ID"
   fi
 
   # Capture currently completed stories before iteration (for detecting newly completed ones)
@@ -1249,6 +1270,9 @@ for i in $(seq 1 $MAX_ITERATIONS); do
           _log_event "INFO" "ralph" "story_committed" "{\"story_id\":\"$sid\",\"files_changed\":$FILES_CHANGED,\"pre_committed\":$PRE_COMMITTED}"
 
           _safe_state_op "record_story_complete($sid)" state_record_story_complete "$STATE_FILE" "$sid" "$EXIT_CODE" "$ITERATION_DURATION" || true
+
+          # Discard pre-story snapshot — story is complete, no rollback needed
+          state_discard_pre_story_snapshot "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" "$sid" 2>/dev/null || true
 
           # --- Post-commit wiki health check (via .ralph/wiki-lint.sh) ---
           if [ -n "$WORKSPACE_ROOT" ] && [ -f "$RALPH_TEMPLATES_DIR/wiki-lint.sh" ]; then

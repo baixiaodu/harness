@@ -294,6 +294,70 @@ state_restore_working_tree() {
   fi
 }
 
+# --- Pre-story snapshot (for retry/rollback) ---
+
+state_snapshot_pre_story() {
+  local script_dir="$1" project_dir="$2" story_id="$3"
+  local state_file="$script_dir/state/session-state.json"
+  [ -d "$project_dir" ] || { echo "[pre-story-snapshot] No project dir — skip" >&2; return; }
+  _python_cli snapshot_pre_story "$state_file" --input \
+    "{\"state_file\":\"$state_file\",\"project_dir\":\"$project_dir\",\"story_id\":\"$story_id\"}" \
+    > /dev/null 2>&1 || { echo "[pre-story-snapshot] WARNING: snapshot failed for $story_id" >&2; return 1; }
+  echo "[pre-story-snapshot] Captured pre-story state for $story_id" >&2
+}
+
+state_restore_pre_story() {
+  local script_dir="$1" project_dir="$2" story_id="$3"
+  local state_file="$script_dir/state/session-state.json"
+  local prd_file="$script_dir/state/prd.json"
+  [ -f "$state_file" ] || { echo "[restore-pre-story] No state file — skip" >&2; return 1; }
+  [ -d "$project_dir" ] || { echo "[restore-pre-story] No project dir — skip" >&2; return 1; }
+  local prd_path="null"
+  [ -f "$prd_file" ] && prd_path="\"$prd_file\""
+  local result
+  result=$(_python_cli restore_pre_story "$state_file" --input \
+    "{\"state_file\":\"$state_file\",\"project_dir\":\"$project_dir\",\"story_id\":\"$story_id\",\"prd_file\":$prd_path}" 2>&1)
+  local ok
+  ok=$(echo "$result" | jq -r '.ok // false')
+  if [ "$ok" = "true" ]; then
+    echo "[restore-pre-story] Restored $story_id to pre-story state" >&2
+    return 0
+  else
+    local err
+    err=$(echo "$result" | jq -r '.error // "unknown"')
+    echo "[restore-pre-story] WARNING: restore failed for $story_id: $err" >&2
+    return 1
+  fi
+}
+
+state_discard_pre_story_snapshot() {
+  local script_dir="$1" project_dir="$2" story_id="$3"
+  local state_file="$script_dir/state/session-state.json"
+  [ -f "$state_file" ] || return
+  [ -d "$project_dir" ] || return
+  _python_cli discard_pre_story_snapshot "$state_file" --input \
+    "{\"state_file\":\"$state_file\",\"project_dir\":\"$project_dir\",\"story_id\":\"$story_id\"}" \
+    > /dev/null 2>&1 || true
+  echo "[pre-story-snapshot] Discarded pre-story state for $story_id" >&2
+}
+
+# --- Story retry counter helpers ---
+
+state_story_retry_get() {
+  local state_file="$1" story_id="$2"
+  _python_cli story_retry_get "$state_file" --input "{\"story_id\":\"$story_id\"}" 2>/dev/null | jq -r '.count // 0' || echo "0"
+}
+
+state_story_retry_increment() {
+  local state_file="$1" story_id="$2"
+  _python_cli story_retry_increment "$state_file" --input "{\"story_id\":\"$story_id\"}" 2>/dev/null | jq -r '.count // 0' || echo "0"
+}
+
+state_story_retry_reset() {
+  local state_file="$1" story_id="$2"
+  _python_cli story_retry_reset "$state_file" --input "{\"story_id\":\"$story_id\"}" > /dev/null 2>&1 || true
+}
+
 # --- Recovery context ---
 
 state_build_recovery_context() {

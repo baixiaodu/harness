@@ -217,6 +217,8 @@ class SessionInfo(BaseModel):
         "timed_out",
         "crashed",
         "stopped",
+        "stopped_graceful",
+        "paused_by_user",
         "needs_review",
         "ready",
     ] = "running"

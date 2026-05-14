@@ -10,9 +10,10 @@ import {
   SettingOutlined, UserOutlined, TeamOutlined,
   PlayCircleOutlined, StopOutlined, CloseCircleOutlined,
   DownOutlined, RightOutlined, BranchesOutlined, ScheduleOutlined,
+  RedoOutlined, RollbackOutlined, ExclamationCircleOutlined,
 } from '@ant-design/icons-vue'
 import { useProjectStore } from '@/stores/project'
-import { getRunMode, setRunMode, startProject, stopProject, pauseProject, resumeProject, getPendingApproval, approveRequest, rejectRequest, getRecovery, getPhases, getContextHistory, type ApprovalRequest, type RecoveryStatus, type PhaseInfo, type ContextHistoryEntry } from '@/api/client'
+import { getRunMode, setRunMode, startProject, stopProject, pauseProject, resumeProject, getPendingApproval, approveRequest, rejectRequest, getRecovery, getPhases, getContextHistory, lifecycleRetryStory, lifecycleRollbackStory, resetProject, type ApprovalRequest, type RecoveryStatus, type PhaseInfo, type ContextHistoryEntry } from '@/api/client'
 import StatusBadge from '@/components/StatusBadge.vue'
 import ProjectCharts from '@/components/ProjectCharts.vue'
 
@@ -24,7 +25,7 @@ const name = computed(() => route.params.name as string)
 const runMode = ref('single')
 const runModeLoading = ref(false)
 
-const controlLoading = ref<'start' | 'stop' | 'pause' | 'resume' | null>(null)
+const controlLoading = ref<'start' | 'stop' | 'pause' | 'resume' | 'reset' | null>(null)
 const approvalState = ref<ApprovalRequest>({ pending: false })
 const showProgress = ref<string[]>([])
 const recoveryState = ref<RecoveryStatus>({ blocked: false, reason: '', retry_after: 0 })
@@ -218,6 +219,49 @@ async function handleResume() {
   }
 }
 
+async function handleRetryStory(storyId: string) {
+  try {
+    await lifecycleRetryStory(name.value, storyId)
+    message.success(`Story ${storyId} will retry from initial state`)
+    store.loadProject(name.value)
+  } catch (err: any) {
+    message.error(err?.response?.data?.detail || `Failed to retry ${storyId}`)
+  }
+}
+
+async function handleRollbackStory(storyId: string) {
+  try {
+    await lifecycleRollbackStory(name.value, storyId)
+    message.success(`Story ${storyId} rolled back and skipped`)
+    store.loadProject(name.value)
+  } catch (err: any) {
+    message.error(err?.response?.data?.detail || `Failed to rollback ${storyId}`)
+  }
+}
+
+async function handleReset(keepPrd: boolean = false) {
+  try {
+    await resetProject(name.value, keepPrd)
+    message.success(`Project reset (keep_prd=${keepPrd})`)
+    store.loadProject(name.value)
+  } catch (err: any) {
+    message.error(err?.response?.data?.detail || 'Failed to reset project')
+  }
+}
+
+async function handleForceStop() {
+  controlLoading.value = 'stop'
+  try {
+    await stopProject(name.value)
+    message.warning('Ralph force stopped (SIGTERM)')
+    store.loadProject(name.value)
+  } catch {
+    message.error('Failed to stop Ralph')
+  } finally {
+    controlLoading.value = null
+  }
+}
+
 async function pollApproval() {
   if (controlState.value === 'running' || controlState.value === 'approval_pending') {
     try {
@@ -316,6 +360,17 @@ onUnmounted(() => {
         <div style="display: flex; gap: 10px; align-items: center;">
           <!-- Control Buttons -->
           <template v-if="controlState === 'idle'">
+            <Popconfirm
+              title="Reset project state?"
+              ok-text="Reset"
+              ok-type="danger"
+              @confirm="handleReset(false)"
+            >
+              <Button danger>
+                <ExclamationCircleOutlined />
+                Reset
+              </Button>
+            </Popconfirm>
             <Button
               type="primary"
               :loading="controlLoading === 'start'"
@@ -335,8 +390,8 @@ onUnmounted(() => {
               Pause
             </Button>
             <Popconfirm
-              title="Stop Ralph?"
-              description="This will terminate the current session. Are you sure?"
+              title="Graceful Stop"
+              description="Stop at the next iteration boundary. Resumable later."
               ok-text="Stop"
               ok-type="danger"
               @confirm="handleStop"
@@ -347,6 +402,21 @@ onUnmounted(() => {
               >
                 <StopOutlined />
                 Stop
+              </Button>
+            </Popconfirm>
+            <Popconfirm
+              title="Force Stop"
+              description="Send SIGTERM immediately. This will kill the running process."
+              ok-text="Force Stop"
+              ok-type="danger"
+              @confirm="handleForceStop"
+            >
+              <Button
+                danger
+                type="dashed"
+                :loading="controlLoading === 'stop'"
+              >
+                <ThunderboltOutlined />
               </Button>
             </Popconfirm>
           </template>
@@ -361,8 +431,8 @@ onUnmounted(() => {
               Resume
             </Button>
             <Popconfirm
-              title="Stop Ralph?"
-              description="This will terminate the current session. Are you sure?"
+              title="Graceful Stop"
+              description="Stop the session. Resumable later."
               ok-text="Stop"
               ok-type="danger"
               @confirm="handleStop"
@@ -830,9 +900,42 @@ onUnmounted(() => {
                             {{ story.title }}
                           </span>
                         </div>
-                        <span style="font-size: 11px; color: #bfbfbf; flex-shrink: 0;">
-                          {{ story.attempts }} attempt{{ story.attempts !== 1 ? 's' : '' }}
-                        </span>
+                        <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;" @click.stop>
+                          <Popconfirm
+                            title="Retry this story?"
+                            description="Rollback to pre-story state and re-execute."
+                            ok-text="Retry"
+                            @confirm="handleRetryStory(story.id)"
+                          >
+                            <Button
+                              size="small"
+                              type="text"
+                              :title="'Retry ' + story.id"
+                              style="color: #1890ff; padding: 0 4px;"
+                            >
+                              <RedoOutlined style="font-size: 14px;" />
+                            </Button>
+                          </Popconfirm>
+                          <Popconfirm
+                            title="Rollback this story?"
+                            description="Restore pre-story state and skip this story."
+                            ok-text="Rollback"
+                            ok-type="danger"
+                            @confirm="handleRollbackStory(story.id)"
+                          >
+                            <Button
+                              size="small"
+                              type="text"
+                              :title="'Rollback ' + story.id"
+                              style="color: #ff4d4f; padding: 0 4px;"
+                            >
+                              <RollbackOutlined style="font-size: 14px;" />
+                            </Button>
+                          </Popconfirm>
+                          <span style="font-size: 11px; color: #bfbfbf;">
+                            {{ story.attempts }} attempt{{ story.attempts !== 1 ? 's' : '' }}
+                          </span>
+                        </div>
                       </div>
                     </div>
 

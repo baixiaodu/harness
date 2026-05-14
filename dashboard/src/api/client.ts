@@ -82,6 +82,21 @@ export async function retryStory(name: string, storyId: string): Promise<void> {
   await api.post(`/projects/${name}/stories/${storyId}/retry`)
 }
 
+export async function lifecycleRetryStory(name: string, storyId: string): Promise<{ status: string; story_id: string }> {
+  const res = await api.post(`/projects/${name}/retry/${storyId}`)
+  return res.data
+}
+
+export async function lifecycleRollbackStory(name: string, storyId: string): Promise<{ status: string; story_id: string }> {
+  const res = await api.post(`/projects/${name}/rollback/${storyId}`)
+  return res.data
+}
+
+export async function resetProject(name: string, keepPrd: boolean = false): Promise<{ status: string; keep_prd: boolean }> {
+  const res = await api.post(`/projects/${name}/reset?keep_prd=${keepPrd}`)
+  return res.data
+}
+
 export async function getSandbox(name: string): Promise<Record<string, unknown>> {
   const res = await api.get(`/projects/${name}/sandbox`)
   return res.data
@@ -113,8 +128,8 @@ export async function startProject(
   return res.data
 }
 
-export async function stopProject(name: string): Promise<{ status: string }> {
-  const res = await api.post(`/projects/${name}/stop`)
+export async function stopProject(name: string, force: boolean = false): Promise<{ status: string }> {
+  const res = await api.post(`/projects/${name}/stop${force ? '?force=true' : ''}`)
   return res.data
 }
 

@@ -175,6 +175,21 @@ CMD_MAP = {
     # Self-healing
     "self_heal_check",
     "self_heal_repair",
+    # Lifecycle control
+    "lifecycle_pause_user",
+    "lifecycle_resume",
+    "lifecycle_stop_graceful",
+    "lifecycle_retry_story",
+    "lifecycle_rollback_story",
+    "lifecycle_reset",
+    # Pre-story snapshots
+    "snapshot_pre_story",
+    "restore_pre_story",
+    "discard_pre_story_snapshot",
+    # Story retry counters
+    "story_retry_get",
+    "story_retry_increment",
+    "story_retry_reset",
 }
 
 # ---------------------------------------------------------------------------
@@ -962,6 +977,103 @@ def _cmd_check_concurrency(path: Path | None, data: dict) -> object:
     except (TypeError, ValueError):
         self_pid = None
     return detect(self_pid=self_pid)
+
+
+# ---------------------------------------------------------------------------
+# Lifecycle control handlers
+# ---------------------------------------------------------------------------
+
+
+@register("lifecycle_pause_user")
+def _cmd_lifecycle_pause_user(path: Path | None, data: dict) -> object:
+    from lib.lifecycle import pause_user
+    runtime_dir = Path(data.get("runtime_dir", str(path or Path.cwd())))
+    return pause_user(runtime_dir, data.get("reason", "user_requested"))
+
+
+@register("lifecycle_resume")
+def _cmd_lifecycle_resume(path: Path | None, data: dict) -> object:
+    from lib.lifecycle import resume
+    runtime_dir = Path(data.get("runtime_dir", str(path or Path.cwd())))
+    return resume(runtime_dir)
+
+
+@register("lifecycle_stop_graceful")
+def _cmd_lifecycle_stop_graceful(path: Path | None, data: dict) -> object:
+    from lib.lifecycle import stop_graceful
+    runtime_dir = Path(data.get("runtime_dir", str(path or Path.cwd())))
+    return stop_graceful(runtime_dir, data.get("reason", "user_requested"))
+
+
+@register("lifecycle_retry_story")
+def _cmd_lifecycle_retry_story(path: Path | None, data: dict) -> object:
+    from lib.lifecycle import retry_story
+    runtime_dir = Path(data.get("runtime_dir", str(path or Path.cwd())))
+    return retry_story(runtime_dir, data.get("story_id", ""))
+
+
+@register("lifecycle_rollback_story")
+def _cmd_lifecycle_rollback_story(path: Path | None, data: dict) -> object:
+    from lib.lifecycle import rollback_story
+    runtime_dir = Path(data.get("runtime_dir", str(path or Path.cwd())))
+    return rollback_story(runtime_dir, data.get("story_id", ""))
+
+
+@register("lifecycle_reset")
+def _cmd_lifecycle_reset(path: Path | None, data: dict) -> object:
+    from lib.lifecycle import reset_session
+    runtime_dir = Path(data.get("runtime_dir", str(path or Path.cwd())))
+    project_dir = Path(data.get("project_dir", str(path or Path.cwd())))
+    return reset_session(runtime_dir, project_dir, data.get("keep_prd", False))
+
+
+@register("snapshot_pre_story")
+def _cmd_snapshot_pre_story(path: Path | None, data: dict) -> object:
+    from lib.lifecycle import snapshot_pre_story
+    state_file = Path(data.get("state_file", str(path or Path.cwd() / "session-state.json")))
+    project_dir = Path(data.get("project_dir", str(path or Path.cwd())))
+    return snapshot_pre_story(state_file, project_dir, data.get("story_id", ""))
+
+
+@register("restore_pre_story")
+def _cmd_restore_pre_story(path: Path | None, data: dict) -> object:
+    from lib.lifecycle import restore_pre_story
+    state_file = Path(data.get("state_file", str(path or Path.cwd() / "session-state.json")))
+    project_dir = Path(data.get("project_dir", str(path or Path.cwd())))
+    prd_file = Path(data["prd_file"]) if data.get("prd_file") else None
+    return restore_pre_story(state_file, project_dir, data.get("story_id", ""), prd_file)
+
+
+@register("discard_pre_story_snapshot")
+def _cmd_discard_pre_story_snapshot(path: Path | None, data: dict) -> object:
+    from lib.lifecycle import discard_pre_story_snapshot
+    state_file = Path(data.get("state_file", str(path or Path.cwd() / "session-state.json")))
+    project_dir = Path(data.get("project_dir", str(path or Path.cwd())))
+    return discard_pre_story_snapshot(state_file, project_dir, data.get("story_id", ""))
+
+
+@register("story_retry_get")
+def _cmd_story_retry_get(path: Path | None, data: dict) -> object:
+    from lib.lifecycle import get_story_retry_count
+    state_file = Path(data.get("state_file", str(path or Path.cwd() / "session-state.json")))
+    return {"story_id": data.get("story_id", ""), "count": get_story_retry_count(state_file, data.get("story_id", ""))}
+
+
+@register("story_retry_increment")
+def _cmd_story_retry_increment(path: Path | None, data: dict) -> object:
+    from lib.lifecycle import increment_story_retry, get_max_story_retries
+    state_file = Path(data.get("state_file", str(path or Path.cwd() / "session-state.json")))
+    story_id = data.get("story_id", "")
+    new_count = increment_story_retry(state_file, story_id)
+    return {"story_id": story_id, "count": new_count, "max": get_max_story_retries()}
+
+
+@register("story_retry_reset")
+def _cmd_story_retry_reset(path: Path | None, data: dict) -> object:
+    from lib.lifecycle import reset_story_retry
+    state_file = Path(data.get("state_file", str(path or Path.cwd() / "session-state.json")))
+    reset_story_retry(state_file, data.get("story_id", ""))
+    return {"ok": True}
 
 
 def _dispatch(command: str, path: Path | None, data: dict) -> object:
