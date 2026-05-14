@@ -30,8 +30,23 @@ from harness.discovery import find_templates_dir, find_workspace
 
 
 def _get_project_dir(workspace: Path, project_name: str) -> Path | None:
-    """Resolve project directory from workspace + project name."""
-    candidates = [
+    """Resolve project directory from workspace + project name.
+
+    Supports namespaced names like ``subdir/project`` when scanning
+    parent directories containing multiple workspaces.
+    """
+    # Namespaced: project_name = "demo768::short-drama-app"
+    parts = project_name.split("::", 1)
+    candidates: list[Path] = []
+    if len(parts) == 2:
+        subdir, name = parts
+        base = workspace / subdir
+        candidates = [
+            base / "projects" / name,
+            base / name,
+        ]
+    # Direct: project_name = "short-drama-app"
+    candidates += [
         workspace / "projects" / project_name,
         workspace / project_name,
     ]
@@ -47,7 +62,18 @@ def _get_ralph_runtime(project_dir: Path) -> Path:
     local = project_dir / ".ralph"
     if local.is_dir():
         return local
-    # Fallback to workspace-level .ralph/projects/{name}
+    # Check .ralph/projects/<name> under the project's parent workspace
+    # (two levels up: project_dir = .../workspace/projects/<name>)
+    wp = project_dir.parent.parent
+    wp_proj = wp / ".ralph" / "projects" / project_dir.name
+    if wp_proj.is_dir():
+        return wp_proj
+    # Also try one level up (project_dir directly in workspace)
+    wp2 = project_dir.parent
+    wp_proj2 = wp2 / ".ralph" / "projects" / project_dir.name
+    if wp_proj2.is_dir():
+        return wp_proj2
+    # Fallback to find_workspace
     workspace = find_workspace(project_dir)
     if workspace:
         wp = workspace / ".ralph" / "projects" / project_dir.name
@@ -346,10 +372,12 @@ def _aggregate_state(runtime_dir: Path, project_name: str) -> ProjectState:
 
     # Build stories list from PRD + state (ensure all are shown)
     stories: list[StorySummary] = []
-    completed_map: dict[str, dict[str, Any]] = {
-        s.get("id", ""): s
-        for s in state.get("completedStories", [])
-    }
+    completed_map: dict[str, dict[str, Any]] = {}
+    for s in state.get("completedStories", []):
+        if isinstance(s, str):
+            completed_map[s] = {}
+        elif isinstance(s, dict):
+            completed_map[s.get("id", "")] = s
     failure_map: dict[str, int] = {}
     for fh in state.get("failureHistory", []):
         sid = fh.get("storyId", "")
@@ -471,59 +499,75 @@ def _aggregate_state(runtime_dir: Path, project_name: str) -> ProjectState:
 
 
 def _scan_projects(workspace: Path) -> list[dict[str, Any]]:
-    """Scan workspace for all Ralph projects."""
-    projects = []
-    # Look in workspace .ralph/projects/
+    """Scan workspace for all Ralph projects.
+
+    Checks three locations in order:
+    1. ``$WORKSPACE/.ralph/projects/`` — workspace-level project state
+    2. ``$WORKSPACE/projects/`` — project directories with local .ralph/
+    3. ``$WORKSPACE/*/.ralph/projects/`` — sub-workspace projects (namespaced)
+    """
+    projects: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def _add_project(name: str, state_file: Path, prd_file: Path) -> None:
+        if name in seen:
+            return
+        seen.add(name)
+        state = _read_json(state_file, {})
+        prd = _read_json(prd_file, {})
+        total = len(prd.get("userStories", []))
+        completed = len([s for s in prd.get("userStories", []) if s.get("passes")])
+        projects.append({
+            "name": name,
+            "status": (state.get("session") or {}).get("status", "unknown"),
+            "phase": (state.get("phase") or {}).get("current", 0),
+            "total_phases": (state.get("phase") or {}).get("total", 0),
+            "total_stories": total,
+            "completed_stories": completed,
+            "pending_stories": total - completed,
+            "last_updated": (state.get("session") or {}).get("lastIterationEnd", ""),
+            "run_mode": (state.get("session") or {}).get("runMode", "single"),
+        })
+
+    # 1. Workspace-level .ralph/projects/
     wp_dir = workspace / ".ralph" / "projects"
     if wp_dir.is_dir():
         for d in sorted(wp_dir.iterdir()):
             if d.is_dir():
                 state_file = d / "state" / "session-state.json"
-                state = _read_json(state_file, {})
                 prd_file = d / "state" / "prd.json"
                 if not prd_file.exists():
                     prd_file = d / "prd.json"
-                prd = _read_json(prd_file, {})
-                total = len(prd.get("userStories", []))
-                completed = len([s for s in prd.get("userStories", []) if s.get("passes")])
-                projects.append({
-                    "name": d.name,
-                    "status": state.get("session", {}).get("status", "unknown"),
-                    "phase": state.get("phase", {}).get("current", 0),
-                    "total_phases": state.get("phase", {}).get("total", 0),
-                    "total_stories": total,
-                    "completed_stories": completed,
-                    "pending_stories": total - completed,
-                    "last_updated": state.get("session", {}).get("lastIterationEnd", ""),
-                    "run_mode": state.get("session", {}).get("runMode", "single"),
-                })
-    # Also check direct projects/ subdirs that have .ralph/
+                _add_project(d.name, state_file, prd_file)
+
+    # 2. Workspace projects/ subdirectories with local .ralph/
     p_dir = workspace / "projects"
     if p_dir.is_dir():
         for d in sorted(p_dir.iterdir()):
             if d.is_dir() and (d / ".ralph").is_dir():
-                # Skip if already found via workspace .ralph/projects
-                if any(p["name"] == d.name for p in projects):
-                    continue
                 state_file = d / ".ralph" / "state" / "session-state.json"
-                state = _read_json(state_file, {})
                 prd_file = d / ".ralph" / "state" / "prd.json"
                 if not prd_file.exists():
                     prd_file = d / ".ralph" / "prd.json"
-                prd = _read_json(prd_file, {})
-                total = len(prd.get("userStories", []))
-                completed = len([s for s in prd.get("userStories", []) if s.get("passes")])
-                projects.append({
-                    "name": d.name,
-                    "status": state.get("session", {}).get("status", "unknown"),
-                    "phase": state.get("phase", {}).get("current", 0),
-                    "total_phases": state.get("phase", {}).get("total", 0),
-                    "total_stories": total,
-                    "completed_stories": completed,
-                    "pending_stories": total - completed,
-                    "last_updated": state.get("session", {}).get("lastIterationEnd", ""),
-                    "run_mode": state.get("session", {}).get("runMode", "single"),
-                })
+                _add_project(d.name, state_file, prd_file)
+
+    # 3. Sub-workspace scan: workspace/*/.ralph/projects/
+    for sub in sorted(workspace.iterdir()):
+        if not sub.is_dir() or sub.name.startswith("."):
+            continue
+        sw_dir = sub / ".ralph" / "projects"
+        if not sw_dir.is_dir():
+            continue
+        for d in sorted(sw_dir.iterdir()):
+            if not d.is_dir():
+                continue
+            state_file = d / "state" / "session-state.json"
+            prd_file = d / "state" / "prd.json"
+            if not prd_file.exists():
+                prd_file = d / "prd.json"
+            # Namespace: "demo768::short-drama-app"
+            _add_project(f"{sub.name}::{d.name}", state_file, prd_file)
+
     return projects
 
 
@@ -1340,6 +1384,37 @@ def create_app(workspace: Path) -> Any:
 # CLI registration
 # ---------------------------------------------------------------------------
 
+def _find_dashboard_workspace(explicit: str | None) -> Path | None:
+    """Resolve a workspace for the dashboard.
+
+    1. Explicit --workspace path (must be a directory)
+    2. Auto-detect via find_workspace from cwd
+    3. Walk up from cwd looking for a directory containing sub-workspaces
+       (any child dir with .ralph/projects/)
+    """
+    if explicit:
+        p = Path(explicit).resolve()
+        return p if p.is_dir() else None
+
+    cwd = Path.cwd().resolve()
+    ws = find_workspace(cwd)
+    if ws:
+        return ws
+
+    # Walk up looking for a parent directory that has sub-workspaces
+    candidate = cwd
+    while True:
+        for child in candidate.iterdir():
+            if child.is_dir() and not child.name.startswith("."):
+                if (child / ".ralph" / "projects").is_dir():
+                    return candidate
+        parent = candidate.parent
+        if parent == candidate:
+            break
+        candidate = parent
+    return None
+
+
 def register_dashboard(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     parser = subparsers.add_parser("dashboard", help="Launch Ralph web dashboard")
     parser.add_argument("project", nargs="?", default="", help="Project name (optional)")
@@ -1354,16 +1429,17 @@ def handle_dashboard(args: argparse.Namespace) -> int:
     try:
         from uvicorn import Config, Server
         import fastapi  # noqa: F401 — verify fastapi is available before create_app()
-    except ImportError as e:
+    except ImportError:
         print(error("Dashboard dependencies not installed."), file=sys.stderr)
         print(info("  pip install harness[dashboard]"), file=sys.stderr)
         print(info("  # or if using uv:"), file=sys.stderr)
         print(info("  uv pip install harness[dashboard]"), file=sys.stderr)
         return 1
 
-    workspace = Path(args.workspace).resolve() if args.workspace else find_workspace(Path.cwd())
+    workspace = _find_dashboard_workspace(args.workspace or None)
     if not workspace:
         print(error("No harness workspace found. Run 'harness init' first."), file=sys.stderr)
+        print(info("  Or specify a parent directory: harness dashboard --workspace <path>"), file=sys.stderr)
         return 1
 
     app = create_app(workspace)
