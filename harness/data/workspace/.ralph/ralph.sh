@@ -135,6 +135,27 @@ _log_event() {
     > /dev/null 2>&1 || true
 }
 
+# Run a critical state operation. On failure, log the error and warn to console
+# instead of silently swallowing it. The script continues regardless.
+_safe_state_op() {
+  local op_name="$1"
+  shift
+  local _stderr
+  _stderr=$(mktemp)
+  if "$@" 2>"$_stderr"; then
+    rm -f "$_stderr"
+    return 0
+  else
+    local _ec=$?
+    local _err
+    _err=$(head -5 "$_stderr")
+    rm -f "$_stderr"
+    echo "  [state] WARNING: $op_name failed (exit=$_ec): $_err" >&2
+    _log_event "WARN" "ralph" "state_op_failed" "{\"operation\":\"$op_name\",\"exit_code\":$_ec}" 2>/dev/null || true
+    return $_ec
+  fi
+}
+
 # --- Lightweight tracing helpers ---
 # Trace file path (JSON Lines, one span per line)
 TRACE_FILE="${RALPH_RUNTIME_DIR:-/tmp}/logs/traces.jsonl"
@@ -299,7 +320,7 @@ cleanup_on_exit() {
       elif [ "$exit_code" -eq 1 ]; then
         status_label="stopped"
       fi
-      state_mark_session_status "$STATE_FILE" "$status_label" 2>/dev/null || true
+      _safe_state_op "mark_session_status($status_label)" state_mark_session_status "$STATE_FILE" "$status_label" || true
     fi
   fi
   rm -f "$HEARTBEAT_PERSISTENT" "$RALPH_PID_FILE"
@@ -348,7 +369,7 @@ if [ -f "$STATE_FILE" ]; then
       local _pc_num=$(echo "$PHASE_CONTEXT" | jq -r '.current // 0')
       local _pc_total=$(echo "$PHASE_CONTEXT" | jq -r '.total // 0')
       local _pc_title=$(echo "$PHASE_CONTEXT" | jq -r '.title // ""')
-      state_set_phase "$STATE_FILE" "$_pc_num" "$_pc_total" "$_pc_title" 2>/dev/null || true
+      _safe_state_op "set_phase" state_set_phase "$STATE_FILE" "$_pc_num" "$_pc_total" "$_pc_title" || true
       echo "[state] Phase context restored: $_pc_title"
     fi
   fi
@@ -385,7 +406,7 @@ if [ -f "$STATE_FILE" ]; then
   # Reset state to running so we don't re-enter recovery checks next restart
   PREV_STATUS=$(jq -r '.session.status // ""' "$STATE_FILE" 2>/dev/null || echo "")
   if [ "$PREV_STATUS" = "recovering" ]; then
-    state_mark_session_status "$STATE_FILE" "running" 2>/dev/null || true
+    _safe_state_op "mark_session_status(running)" state_mark_session_status "$STATE_FILE" "running" || true
   fi
 fi
 
@@ -524,7 +545,7 @@ PENDING_CHECK=$(jq '[.userStories[] | select(.passes == false)] | length' "$PRD_
 if [ "$PENDING_CHECK" -eq 0 ]; then
   echo "All stories already complete — no work to do. Exiting."
   _log_event "INFO" "ralph" "session_complete" "{\"reason\":\"all_stories_done\"}"
-  state_mark_session_status "$STATE_FILE" "complete" 2>/dev/null || true
+  _safe_state_op "mark_session_status(complete)" state_mark_session_status "$STATE_FILE" "complete" || true
 
   # Generate wiki PRD source so /wiki-ingest can process it later
   _WIKI_ROOT="${PROJECT_DIR}"
@@ -1086,7 +1107,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   fi
 
   _trace_span_start "$SESSION_ID" "iter-${i}-state-update" "iter-${i}" "state_update" "{\"story_id\":\"${CURRENT_STORY_ID}\",\"iteration\":${i}}"
-  state_update_iteration "$STATE_FILE" "$i" "$EXIT_CODE" "$ITERATION_DURATION" "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$PENDING_IDS" "ralph-${PROJECT_NAME}" "$STORY_TIMEOUT" 2>/dev/null || true
+  _safe_state_op "update_iteration" state_update_iteration "$STATE_FILE" "$i" "$EXIT_CODE" "$ITERATION_DURATION" "$CURRENT_STORY_ID" "$CURRENT_STORY_TITLE" "$PENDING_IDS" "ralph-${PROJECT_NAME}" "$STORY_TIMEOUT" || true
   _trace_span_end "$SESSION_ID" "iter-${i}-state-update"
 
   # --- Persist iteration context for cross-iteration continuity ---
@@ -1197,7 +1218,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
           PRE_COMMITTED=$(echo "$COMMIT_RESULT" | jq -r '.pre_committed // false')
           _log_event "INFO" "ralph" "story_committed" "{\"story_id\":\"$sid\",\"files_changed\":$FILES_CHANGED,\"pre_committed\":$PRE_COMMITTED}"
 
-          state_record_story_complete "$STATE_FILE" "$sid" "$EXIT_CODE" "$ITERATION_DURATION" 2>/dev/null || true
+          _safe_state_op "record_story_complete($sid)" state_record_story_complete "$STATE_FILE" "$sid" "$EXIT_CODE" "$ITERATION_DURATION" || true
 
           # --- Post-commit wiki health check (via .ralph/wiki-lint.sh) ---
           if [ -n "$WORKSPACE_ROOT" ] && [ -f "$RALPH_TEMPLATES_DIR/wiki-lint.sh" ]; then
@@ -1230,7 +1251,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
 
   # Snapshot working tree at end of each iteration — preserves uncommitted changes
   # for recovery if the next iteration fails (timeout/crash/idle-loop).
-  state_snapshot_working_tree "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" "$CURRENT_STORY_ID" 2>/dev/null || true
+  _safe_state_op "snapshot_working_tree" state_snapshot_working_tree "$RALPH_RUNTIME_DIR" "$PROJECT_DIR" "$CURRENT_STORY_ID" || true
 
   # --- Self-healing: verify .ralph/ state files survived the snapshot ---
   self_heal_state
