@@ -252,7 +252,7 @@ async function handleReset(keepPrd: boolean = false) {
 async function handleForceStop() {
   controlLoading.value = 'stop'
   try {
-    await stopProject(name.value)
+    await stopProject(name.value, true)
     message.warning('Ralph force stopped (SIGTERM)')
     store.loadProject(name.value)
   } catch {
