@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from pathlib import Path
+from enum import Enum
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -404,6 +405,106 @@ class RecoveryConfig(AtomicModel):
 # ---------------------------------------------------------------------------
 # constraints.yaml
 # ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# Adaptive phase planning models (manifest.json v2)
+# ---------------------------------------------------------------------------
+
+
+class StoryComplexity(str, Enum):
+    XS = "XS"
+    S = "S"
+    M = "M"
+    L = "L"
+    XL = "XL"
+
+
+COMPLEXITY_SCORE: dict[str, float] = {
+    "XS": 0.25,
+    "S": 0.5,
+    "M": 1.0,
+    "L": 2.0,
+    "XL": 4.0,
+}
+
+
+class StoryType(str, Enum):
+    backend = "backend"
+    frontend = "frontend"
+    integration = "integration"
+    test = "test"
+    config = "config"
+    docs = "docs"
+    infra = "infra"
+
+
+class PlannedStory(BaseModel):
+    """A story with planning metadata for manifest.json v2."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    id: str
+    title: str = ""
+    type: StoryType = StoryType.backend
+    complexity: StoryComplexity = StoryComplexity.M
+    complexity_score: float = Field(
+        validation_alias="complexityScore", serialization_alias="complexityScore", default=1.0
+    )
+    depends_on: list[str] = Field(
+        validation_alias="dependsOn", serialization_alias="dependsOn", default_factory=list
+    )
+    acceptance_criteria: list[str] = Field(
+        validation_alias="acceptanceCriteria", serialization_alias="acceptanceCriteria",
+        default_factory=list,
+    )
+    description: str = ""
+
+    def __init__(self, **data):
+        super().__init__(**data)
+        if "complexity_score" not in data and "complexityScore" not in data:
+            self.complexity_score = COMPLEXITY_SCORE.get(
+                data.get("complexity", "M"), 1.0
+            )
+
+
+class ManifestPhase(BaseModel):
+    """A phase entry in manifest.json v2."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    number: int
+    title: str = ""
+    plan_file: str = Field(validation_alias="planFile", serialization_alias="planFile", default="")
+    tasks: list[str] = Field(default_factory=list)
+    branch_name: str = Field(validation_alias="branchName", serialization_alias="branchName", default="")
+    description: str = ""
+    complexity_budget_used: float = Field(
+        validation_alias="complexityBudgetUsed", serialization_alias="complexityBudgetUsed", default=0.0
+    )
+    dependency_layer: int = Field(
+        validation_alias="dependencyLayer", serialization_alias="dependencyLayer", default=0
+    )
+
+
+class AdaptiveManifest(BaseModel):
+    """Manifest v2 with adaptive phase planning metadata."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    version: Literal[2] = 2
+    project: str = ""
+    total_phases: int = Field(validation_alias="totalPhases", serialization_alias="totalPhases", default=0)
+    phases: list[ManifestPhase] = Field(default_factory=list)
+    stories: list[PlannedStory] = Field(default_factory=list)
+    dependency_graph: dict[str, list[str]] = Field(
+        validation_alias="dependencyGraph", serialization_alias="dependencyGraph",
+        default_factory=dict,
+    )
+    complexity_budget_per_phase: float = Field(
+        validation_alias="complexityBudgetPerPhase", serialization_alias="complexityBudgetPerPhase",
+        default=20.0,
+    )
 
 
 class ConstraintEntry(BaseModel):

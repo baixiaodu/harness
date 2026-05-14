@@ -169,6 +169,9 @@ CMD_MAP = {
     "prd_set_story_pass",
     "prd_add_stories",
     "manifest_update_phase",
+    # Adaptive phase generation
+    "adaptive_compute_phases",
+    "adaptive_analyze_plan",
 }
 
 # ---------------------------------------------------------------------------
@@ -536,6 +539,175 @@ def _cmd_manifest_update_phase(path: Path | None, data: dict) -> object:
         path, data["current_phase"], data["last_completed_phase"]
     )
     return {"ok": True}
+
+
+@register("adaptive_compute_phases")
+def _cmd_adaptive_compute_phases(path: Path | None, data: dict) -> object:
+    """Compute adaptive phases from manifest v2 with stories + dependency graph.
+
+    Reads manifest.json, runs compute_phase_count() + group_stories_into_phases(),
+    writes back phases + totalPhases, and generates phase-N-plan.md files with
+    YAML frontmatter per story.
+
+    Input: path to manifest.json
+    Output: {"phases": [...], "totalPhases": N, "phaseCount": N}
+    """
+    import json as _json
+
+    from lib.adaptive_phase import compute_phase_count, group_stories_into_phases
+    from lib.schemas import AdaptiveManifest, COMPLEXITY_SCORE, PlannedStory
+
+    manifest_path = path
+    if manifest_path is None:
+        raise ValueError("adaptive_compute_phases requires manifest path")
+
+    raw = _json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    # Upgrade v1 manifest to v2 if needed
+    if raw.get("version", 1) < 2:
+        raw["version"] = 2
+        if "stories" not in raw:
+            raw["stories"] = []
+        if "dependencyGraph" not in raw:
+            raw["dependencyGraph"] = {}
+
+    manifest = AdaptiveManifest.model_validate(raw)
+
+    stories = manifest.stories
+    dep_graph = manifest.dependency_graph
+    budget = manifest.complexity_budget_per_phase
+
+    if not stories:
+        manifest_path.write_text(
+            _json.dumps(
+                manifest.model_dump(by_alias=True),
+                indent=2,
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return {"phases": [], "totalPhases": 0, "phaseCount": 0}
+
+    # Compute phase count and grouping
+    total_phases = data.get("totalPhases") or compute_phase_count(stories, dep_graph)
+    if isinstance(total_phases, str):
+        total_phases = int(total_phases)
+
+    phases = group_stories_into_phases(
+        stories, dep_graph,
+        complexity_budget=float(budget),
+        project_name=manifest.project,
+    )
+
+    # If computed phases differ from requested, use computed
+    actual_phases = phases[:total_phases] if total_phases <= len(phases) else phases
+    total_phases = len(actual_phases)
+
+    # Update manifest
+    manifest.total_phases = total_phases
+    manifest.phases = actual_phases
+
+    # Phase file directory
+    phases_dir = manifest_path.parent
+
+    # Write phase plan files with YAML frontmatter
+    story_map: dict[str, PlannedStory] = {s.id: s for s in stories}
+    for phase in actual_phases:
+        plan_path = phases_dir / phase.plan_file
+        _write_phase_plan(plan_path, phase, story_map)
+
+    # Write updated manifest
+    manifest_path.write_text(
+        _json.dumps(
+            manifest.model_dump(by_alias=True),
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    return {
+        "phases": [
+            {
+                "number": p.number,
+                "title": p.title,
+                "planFile": p.plan_file,
+                "tasks": p.tasks,
+                "complexityBudgetUsed": p.complexity_budget_used,
+                "dependencyLayer": p.dependency_layer,
+            }
+            for p in actual_phases
+        ],
+        "totalPhases": total_phases,
+        "phaseCount": total_phases,
+    }
+
+
+def _write_phase_plan(
+    plan_path: Path,
+    phase: "ManifestPhase",
+    story_map: dict[str, "PlannedStory"],
+) -> None:
+    """Write a phase-N-plan.md file with YAML frontmatter per story."""
+    lines: list[str] = []
+    lines.append(f"# {phase.title}")
+    lines.append("")
+    lines.append(f"branch: {phase.branch_name}")
+    lines.append("")
+
+    for sid in phase.tasks:
+        story = story_map.get(sid)
+        if story is None:
+            lines.append(f"## {sid}")
+            lines.append("")
+            continue
+
+        # YAML frontmatter
+        lines.append("---")
+        lines.append(f"complexity: {story.complexity.value if hasattr(story.complexity, 'value') else story.complexity}")
+        lines.append(f"type: {story.type.value if hasattr(story.type, 'value') else story.type}")
+        if story.depends_on:
+            lines.append(f"depends_on: {', '.join(story.depends_on)}")
+        lines.append("---")
+        lines.append("")
+        lines.append(f"## {sid}: {story.title}")
+        lines.append("")
+
+        for ac in story.acceptance_criteria:
+            lines.append(f"- {ac}")
+
+        if story.description and story.description != story.title:
+            lines.append("")
+            lines.append(story.description)
+
+        lines.append("")
+
+    plan_path.parent.mkdir(parents=True, exist_ok=True)
+    plan_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+@register("adaptive_analyze_plan")
+def _cmd_adaptive_analyze_plan(path: Path | None, data: dict) -> object:
+    """Read a phase plan markdown, extract all stories with metadata, output JSON.
+
+    Used by universal-plan skill to validate metadata before writing.
+    """
+    from lib.project import convert_plan_to_prd
+
+    if path is None:
+        raise ValueError("adaptive_analyze_plan requires plan file path")
+
+    phase_num = data.get("phase_num", 1)
+    total_phases = data.get("total_phases", 1)
+    result = convert_plan_to_prd(path, phase_num, total_phases)
+
+    return {
+        "stories": result.get("userStories", []),
+        "storyCount": len(result.get("userStories", [])),
+        "phase": phase_num,
+    }
 
 
 @register("viability_check")

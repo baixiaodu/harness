@@ -196,13 +196,42 @@ def convert_plan_to_prd(
 
 
 def _parse_us_format(lines: list[str]) -> list[dict]:
-    """Parse ``## US-XXX`` story headings with bullet acceptance criteria."""
+    """Parse ``## US-XXX`` story headings with bullet acceptance criteria.
+
+    Supports optional YAML frontmatter between ``---`` markers before a story heading:
+        ---
+        complexity: L
+        type: frontend
+        depends_on: US-001, US-002
+        ---
+        ## US-003: Build login page
+    """
     stories: list[dict] = []
     current_story: dict | None = None
     story_priority = 0
+    i = 0
+    fm: dict = {}
 
-    for line in lines:
+    while i < len(lines):
+        line = lines[i]
         stripped = line.strip()
+
+        # Detect YAML frontmatter before a story heading
+        if stripped == "---" and i + 1 < len(lines):
+            fm, consumed = _parse_story_frontmatter(lines, i)
+            if fm:
+                i += consumed
+                # Next non-empty line should be the story heading
+                while i < len(lines) and not lines[i].strip():
+                    i += 1
+                if i < len(lines):
+                    line = lines[i]
+                    stripped = line.strip()
+                else:
+                    break
+            else:
+                i += 1
+                continue
 
         # Story heading: # US-XXX, ## US-XXX, or ### US-XXX
         if stripped.startswith("## ") or stripped.startswith("# ") or stripped.startswith("### "):
@@ -228,18 +257,27 @@ def _parse_us_format(lines: list[str]) -> list[dict]:
                     "priority": story_priority,
                     "passes": False,
                 }
+                # Attach frontmatter metadata if parsed
+                if fm:
+                    current_story["complexity"] = fm.get("complexity", "M")
+                    current_story["type"] = fm.get("type", "backend")
+                    current_story["dependsOn"] = fm.get("depends_on", [])
+                    fm = {}
+                i += 1
                 continue
 
         if current_story is None:
+            i += 1
             continue
 
-        # Acceptance criteria: bullet items (supports - [ ] / - [x] checklist format)
+        # Acceptance criteria: bullet items
         if stripped.startswith("- ") or stripped.startswith("* "):
             ac = stripped.lstrip("-* ").strip()
             if ac.startswith("[ ]") or ac.startswith("[x]") or ac.startswith("[X]"):
                 ac = ac[3:].strip()
             if ac:
                 current_story["acceptanceCriteria"].append(ac)
+            i += 1
             continue
 
         # Description: other non-heading, non-empty lines
@@ -248,11 +286,43 @@ def _parse_us_format(lines: list[str]) -> list[dict]:
                 current_story["description"] + " " + stripped
             ).strip()
 
+        i += 1
+
     if current_story is not None:
         _finalize_story(current_story)
         stories.append(current_story)
 
     return stories
+
+
+def _parse_story_frontmatter(lines: list[str], start_idx: int) -> tuple[dict, int]:
+    """Parse key: value pairs between ``---`` markers.
+
+    Returns (metadata_dict, lines_consumed).
+    Returns empty dict if no closing ``---`` found within 10 lines.
+    """
+    metadata: dict = {}
+    i = start_idx + 1  # skip opening ---
+    end = min(start_idx + 12, len(lines))
+
+    while i < end:
+        stripped = lines[i].strip()
+        if stripped == "---":
+            # Found closing marker
+            return metadata, i - start_idx + 1
+        if stripped and ":" in stripped and not stripped.startswith("#"):
+            key, _, value = stripped.partition(":")
+            key = key.strip()
+            value = value.strip()
+            if key == "depends_on":
+                # Parse comma-separated list
+                metadata[key] = [v.strip() for v in value.split(",") if v.strip()]
+            else:
+                metadata[key] = value
+        i += 1
+
+    # No closing marker found — not valid frontmatter
+    return {}, 0
 
 
 def _parse_legacy_tasks_format(lines: list[str]) -> list[dict]:

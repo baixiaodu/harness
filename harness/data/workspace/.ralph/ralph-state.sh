@@ -217,6 +217,11 @@ state_manifest_update_phase() {
     > /dev/null
 }
 
+state_adaptive_compute_phases() {
+  local manifest_file="$1"
+  _python_cli adaptive_compute_phases "$manifest_file" > /dev/null
+}
+
 # --- Diagnosis helpers (pure bash — no state mutation) ---
 
 diagnose_failure() {

@@ -1,24 +1,43 @@
 # Phase Templates
 
-Select phase template based on requirement type and complexity.
+Phase count and story grouping are now computed algorithmically by `adaptive_compute_phases`. Templates below are conceptual guides — the algorithm handles the actual assignment.
+
+**Phase count is determined by:**
+- Story count (base: ≤3→1, ≤5→2, ≤10→3, ≤15→4, else 5+(n-15)//5)
+- Total complexity score (+1 for >15, +2 for >30)
+- Longest dependency chain (≥ chain length + 1)
+- Type diversity (+1 for 4+ story types)
+
+**Story grouping uses:**
+- Topological sort (Kahn's algorithm) — respects dependency order
+- Dependency layers — same-layer stories grouped together
+- Complexity budget (default 20.0 per phase) — splits when exceeded
+- Type boundaries — backend→frontend transitions force phase splits
+- Small-phase merging — single XS/S stories merge with predecessors
 
 ## Template: Feature
 
+**Adaptive phase generation** — the algorithm produces the right number of phases:
+
 ```
-Phase 1: Foundation      → Data model, shared types, base config, necessary scaffolding
-Phase 2: Core Backend    → API endpoints, business logic, auth/middleware (each with unit tests)
-Phase 3: Core Frontend   → UI components, pages, state management (each with unit tests)
-Phase 4: Integration     → Frontend-backend wiring, E2E tests, API contract verification
-Phase 5: Polish          → Docs, cleanup, performance, edge cases
+Foundation → Core Backend → Core Frontend → Integration → Polish
 ```
 
-**Testing is embedded — NOT a separate phase.** Every backend and frontend story includes its own unit tests. Integration/E2E tests are the final story of Phase 4.
+**Story assignment rules** (used by algorithm as hints):
+- **Layer 0**: Data model, shared types, base config, scaffolding (type: backend/infra)
+- **Layer 1+**: API endpoints, business logic, auth (type: backend)
+- **Parallel (same layer)**: UI components, pages (type: frontend) — grouped with same-layer backend when budget allows
+- **Final layers**: E2E tests, integration wiring (type: integration/test)
+- **Last**: Docs, cleanup, performance (type: docs/config)
 
-**Adaptive rules:**
-- Small feature (<=5 atomic tasks): 1-2 phases (Foundation + combined Core)
-- Medium feature (6-10 tasks): 3 phases (Foundation + Backend + Frontend)
-- Large feature (11-15 tasks): 4-5 phases (+ Integration + Polish)
-- **>15 tasks: MUST split into multiple independent features** — each gets its own plan
+**Testing is embedded — NOT a separate phase.** Every backend and frontend story includes its own unit tests.
+
+**Complexity guidelines per story:**
+- XS (0.25): Simple config change, one-line fix
+- S (0.5): Single endpoint, simple component
+- M (1.0): CRUD endpoint, form component, Prisma model
+- L (2.0): Multi-endpoint feature, complex page with state
+- XL (4.0): Full subsystem, auth flow, multi-page wizard
 
 ## Template: Bug
 
@@ -66,16 +85,16 @@ Phase 3: Validate          → Test in isolated environment
 Phase 4: Rollout           → Deploy, monitor, verify
 ```
 
-## Phase Assignment Rules
+## Phase Assignment Rules (Algorithm Hints)
 
-Assign atomic tasks to phases following these rules:
+The adaptive algorithm handles actual assignment. These rules inform story metadata:
 
-1. **Foundation first**: Database schema, shared types, base utilities → Phase 1
-2. **API before UI**: Backend endpoints → Phase 2; Frontend pages/components → Phase 3
+1. **Foundation first**: Database schema, shared types, base utilities → depends_on: []
+2. **API before UI**: Backend endpoints → depends_on: [foundation-stories]; Frontend pages → depends_on: [api-stories]
 3. **Test embedded**: Every backend/frontend story MUST include its own unit test as acceptance criteria — testing is not a separate phase
-4. **Parallel maximization**: Identify tasks with no inter-dependencies and assign to same phase
-5. **Integration immediately after Core**: Phase 4 follows Phase 3 directly — no gap between UI and integration
-6. **Polish at end**: Docs, cleanup, performance tweaks, edge cases → Phase 5 only
+4. **Parallel maximization**: Stories with no inter-dependencies at the same layer are grouped together
+5. **Integration immediately after Core**: E2E stories depend on both backend and frontend stories
+6. **Polish at end**: Docs/cleanup stories depend on all prior stories
 
 ## Story Granularity Hard Constraints
 

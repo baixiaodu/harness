@@ -81,7 +81,7 @@ Input → Clear ─────────────────────�
 | **2: Context Discovery** | If wiki context available (Step 1.5), use it directly. **Fallback**: detect tech stack via package.json, tsconfig, existing source patterns. | — |
 | **3: Decomposition** | Break into `US-NNN` tasks. 1 endpoint/entity/screen = 1 task. **"and" in description → split.** Scaffold → separate tasks: project setup, toolchain, DB, migration, lint. | `output-format.md` |
 | **4: Dependency** | Directed graph. Rules: DB schema → hard dep for API; API contracts → hard for frontend; UI parallel if no shared state; E2E depends on all integration points. | — |
-| **5: Routing** | ≤5 tasks → 2 phases; 6-10 → 3; 11-15 → 4-5; >15 → split feature. Templates: feature/bug/refactor/perf/docs/infra. | `phase-templates.md` |
+| **5: Routing** | Assign complexity (S/M/L/XL) and type per story. Document dependencies. Phase count and grouping are computed algorithmically by `adaptive_compute_phases`. Templates: feature/bug/refactor/perf/docs/infra. | `phase-templates.md` |
 | **6: Deep Analysis** | Conditional. Parallel Implementer+Critic+PM when risk=high, >10 tasks, multi-stack, mixed type. Council → Unified Review Report. | `execution.md` |
 | **7: Generate** | Conversation text only. **Phase rules: (1) Foundation first. (2) API before UI. (3) Test embedded in every story — NOT a separate phase. (4) Parallel max. (5) Integration immediately after core, no gap. (6) Polish last.** | `output-format.md` |
 
