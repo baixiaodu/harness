@@ -869,3 +869,72 @@ def set_timeout_override(
     config.total_recovery_count += 1
     config.to_file(recovery_path)
     return config
+
+
+# ---------------------------------------------------------------------------
+# PRD file operations (plain JSON, not Pydantic-backed)
+# ---------------------------------------------------------------------------
+
+
+def prd_set_story_pass(prd_path: Path, story_id: str, passes: bool) -> dict:
+    """Set the passes field on a story in prd.json.
+
+    Returns the updated story dict, or {} if story not found.
+    """
+    lock_path = prd_path.with_suffix(prd_path.suffix + ".lock")
+    lfd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
+    try:
+        fcntl.flock(lfd, fcntl.LOCK_EX)
+        prd = json.loads(prd_path.read_text(encoding="utf-8"))
+        updated = {}
+        for story in prd.get("userStories", []):
+            if story.get("id") == story_id:
+                story["passes"] = passes
+                updated = story
+                break
+        atomic_write_json(prd_path, json.dumps(prd, indent=2, ensure_ascii=False))
+        return updated
+    finally:
+        fcntl.flock(lfd, fcntl.LOCK_UN)
+        os.close(lfd)
+
+
+def prd_add_stories(prd_path: Path, stories: list[dict]) -> int:
+    """Append stories to prd.json userStories array.
+
+    Returns the new total count of user stories.
+    """
+    lock_path = prd_path.with_suffix(prd_path.suffix + ".lock")
+    lfd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
+    try:
+        fcntl.flock(lfd, fcntl.LOCK_EX)
+        prd = json.loads(prd_path.read_text(encoding="utf-8"))
+        prd.setdefault("userStories", []).extend(stories)
+        atomic_write_json(prd_path, json.dumps(prd, indent=2, ensure_ascii=False))
+        return len(prd["userStories"])
+    finally:
+        fcntl.flock(lfd, fcntl.LOCK_UN)
+        os.close(lfd)
+
+
+def manifest_update_phase(
+    manifest_path: Path, current_phase: int, last_completed_phase: int
+) -> dict:
+    """Update currentPhase and lastCompletedPhase in manifest.json.
+
+    Returns the updated manifest dict.
+    """
+    lock_path = manifest_path.with_suffix(manifest_path.suffix + ".lock")
+    lfd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
+    try:
+        fcntl.flock(lfd, fcntl.LOCK_EX)
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["currentPhase"] = current_phase
+        manifest["lastCompletedPhase"] = last_completed_phase
+        atomic_write_json(
+            manifest_path, json.dumps(manifest, indent=2, ensure_ascii=False)
+        )
+        return manifest
+    finally:
+        fcntl.flock(lfd, fcntl.LOCK_UN)
+        os.close(lfd)

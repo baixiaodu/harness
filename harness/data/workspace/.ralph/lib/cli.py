@@ -165,6 +165,10 @@ CMD_MAP = {
     "overseer_predict_story_risk",
     # Concurrency gate
     "check_concurrency",
+    # PRD and manifest file operations
+    "prd_set_story_pass",
+    "prd_add_stories",
+    "manifest_update_phase",
 }
 
 # ---------------------------------------------------------------------------
@@ -512,6 +516,26 @@ def _cmd_increment_story_attempt(path: Path | None, data: dict) -> object:
 @register("get_story_attempt_count")
 def _cmd_get_story_attempt_count(path: Path | None, data: dict) -> object:
     return {"count": st.get_story_attempt_count(path, data["story_id"])}
+
+
+@register("prd_set_story_pass")
+def _cmd_prd_set_story_pass(path: Path | None, data: dict) -> object:
+    updated = st.prd_set_story_pass(path, data["story_id"], data.get("passes", False))
+    return {"updated": updated}
+
+
+@register("prd_add_stories")
+def _cmd_prd_add_stories(path: Path | None, data: dict) -> object:
+    count = st.prd_add_stories(path, data.get("stories", []))
+    return {"count": count}
+
+
+@register("manifest_update_phase")
+def _cmd_manifest_update_phase(path: Path | None, data: dict) -> object:
+    st.manifest_update_phase(
+        path, data["current_phase"], data["last_completed_phase"]
+    )
+    return {"ok": True}
 
 
 @register("viability_check")

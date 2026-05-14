@@ -1142,8 +1142,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
             _log_event "WARN" "ralph" "quality_gate_blocked" "{\"story_id\":\"$sid\",\"summary\":\"$QUALITY_SUMMARY\"}"
             echo "$QUALITY_RESULT" | jq -r '.output | to_entries[] | select(.value | length > 0) | "QUALITY FAILURE in \(.key): \(.value)"' \
               > "$RALPH_RUNTIME_DIR/state/.gate-hints"
-            TMP_PRD="${PRD_FILE}.tmp"
-            jq --arg sid "$sid" '(.userStories[] | select(.id == $sid).passes) = false' "$PRD_FILE" > "$TMP_PRD" && mv "$TMP_PRD" "$PRD_FILE"
+            state_prd_set_story_pass "$PRD_FILE" "$sid" false
             continue
           fi
         fi
@@ -1164,8 +1163,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
             > "$RALPH_RUNTIME_DIR/state/.gate-hints"
 
           # Roll back: mark story as not complete
-          TMP_PRD="${PRD_FILE}.tmp"
-          jq --arg sid "$sid" '(.userStories[] | select(.id == $sid).passes) = false' "$PRD_FILE" > "$TMP_PRD" && mv "$TMP_PRD" "$PRD_FILE"
+          state_prd_set_story_pass "$PRD_FILE" "$sid" false
           continue
         fi
 
@@ -1175,8 +1173,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
           if [ $? -ne 0 ]; then
             # Rejected — stash changes + rollback prd.json
             cd "$PROJECT_DIR" && git stash --quiet 2>/dev/null || true
-            TMP_PRD="${PRD_FILE}.tmp"
-            jq --arg sid "$sid" '(.userStories[] | select(.id == $sid).passes) = false' "$PRD_FILE" > "$TMP_PRD" && mv "$TMP_PRD" "$PRD_FILE"
+            state_prd_set_story_pass "$PRD_FILE" "$sid" false
             echo "  [approval] Commit rejected — changes stashed, story $sid rolled back"
             _log_event "INFO" "ralph" "commit_rejected" "{\"story_id\":\"$sid\"}"
             continue
@@ -1220,8 +1217,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
           echo "  [git] Story $sid completed but no code changes detected"
           _log_event "WARN" "ralph" "story_complete_no_changes" "{\"story_id\":\"$sid\"}"
           # Roll back: a story without code changes is NOT truly complete
-          TMP_PRD="${PRD_FILE}.tmp"
-          jq --arg sid "$sid" '(.userStories[] | select(.id == $sid).passes) = false' "$PRD_FILE" > "$TMP_PRD" && mv "$TMP_PRD" "$PRD_FILE"
+          state_prd_set_story_pass "$PRD_FILE" "$sid" false
           echo "  [git] Story $sid rolled back to pending (no code changes)"
           _log_event "INFO" "ralph" "story_rolled_back" "{\"story_id\":\"$sid\",\"reason\":\"no_code_changes\"}"
         fi

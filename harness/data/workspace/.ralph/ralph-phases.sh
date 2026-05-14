@@ -580,8 +580,7 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
         CARRY_RENAMED=$(echo "$CARRY_CLEAN" | jq --argjson phase "$PHASE_NUM" '
           [.[] | .id = (.id + "-P" + ($phase | tostring))]
         ')
-        TMP_PRD="${PRD_FILE}.tmp"
-        jq --argjson carry "$CARRY_RENAMED" '.userStories += $carry' "$PRD_FILE" > "$TMP_PRD" && mv "$TMP_PRD" "$PRD_FILE"
+        state_prd_add_stories "$PRD_FILE" "$CARRY_RENAMED"
         echo "  [carry-forward] Added $CARRY_COUNT stories (renamed with -P${PHASE_NUM} suffix)"
         _log_event "INFO" "ralph" "carry_forward" "{\"phase\":$PHASE_NUM,\"carried\":$CARRY_COUNT}"
       fi
@@ -789,7 +788,8 @@ PHASE_EOF
   if [ $PHASE_EXIT -ne 0 ] && { [ ! -s "$PRD_FILE" ] || ! jq -e '.userStories' "$PRD_FILE" >/dev/null 2>&1; }; then
     echo "  [manifest] Phase $PHASE_NUM failed with unreadable prd.json — halting to prevent false completion"
     _log_event "CRITICAL" "ralph" "phase_halt_corrupted_prd" "{\"phase\":$PHASE_NUM,\"exit_code\":$PHASE_EXIT}"
-    jq --argjson num "$PHASE_NUM" '.currentPhase = $num' "$MANIFEST" > "${MANIFEST}.tmp" && mv "${MANIFEST}.tmp" "$MANIFEST"
+    _last_done=$(jq -r '.lastCompletedPhase // 0' "$MANIFEST" 2>/dev/null || echo "0")
+    state_manifest_update_phase "$MANIFEST" "$PHASE_NUM" "$_last_done"
     ARCHIVE_DATE=$(date +%Y-%m-%d)
     ARCHIVE_FOLDER="$RALPH_RUNTIME_DIR/archives/$ARCHIVE_DATE/phase-${PHASE_NUM}-halted"
     mkdir -p "$ARCHIVE_FOLDER"
@@ -840,9 +840,7 @@ PHASE_EOF
 
     # Only advance manifest if merge succeeded (or no git repo)
     if [ "$MERGE_OK" = "true" ]; then
-      TMP_MANIFEST="${MANIFEST}.tmp"
-      jq --argjson num "$PHASE_NUM" '.currentPhase = ($num + 1) | .lastCompletedPhase = $num' \
-        "$MANIFEST" > "$TMP_MANIFEST" && mv "${TMP_MANIFEST}" "$MANIFEST"
+      state_manifest_update_phase "$MANIFEST" "$((PHASE_NUM + 1))" "$PHASE_NUM"
       echo "  [manifest] Phase $PHASE_NUM marked complete — advancing to phase $((PHASE_NUM + 1))"
     else
       echo "  [manifest] Phase $PHASE_NUM NOT advanced — merge blocked"
@@ -979,9 +977,7 @@ PHASE_EOF
       echo "  [archive] Failed Phase $PHASE_NUM artifacts saved to $ARCHIVE_FOLDER"
     fi
 
-    TMP_MANIFEST="${MANIFEST}.tmp"
-    jq --argjson num "$PHASE_NUM" '.currentPhase = ($num + 1) | .lastCompletedPhase = $num' \
-      "$MANIFEST" > "$TMP_MANIFEST" && mv "${TMP_MANIFEST}" "$MANIFEST"
+    state_manifest_update_phase "$MANIFEST" "$((PHASE_NUM + 1))" "$PHASE_NUM"
     echo "  [manifest] Phase $PHASE_NUM marked as $PHASE_PROGRESS — advancing to phase $((PHASE_NUM + 1))"
 
     # --- Generate wiki PRD source even for failed phases ---

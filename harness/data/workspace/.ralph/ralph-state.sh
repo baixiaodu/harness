@@ -194,6 +194,29 @@ state_mark_session_status() {
     > /dev/null
 }
 
+# --- PRD and manifest file operations ---
+
+state_prd_set_story_pass() {
+  local prd_file="$1" story_id="$2" passes="${3:-false}"
+  _python_cli prd_set_story_pass "$prd_file" --input \
+    "{\"story_id\":\"$story_id\",\"passes\":$passes}" \
+    > /dev/null
+}
+
+state_prd_add_stories() {
+  local prd_file="$1" stories_json="$2"
+  _python_cli prd_add_stories "$prd_file" --input \
+    "{\"stories\":$stories_json}" \
+    > /dev/null
+}
+
+state_manifest_update_phase() {
+  local manifest_file="$1" current_phase="$2" last_completed_phase="$3"
+  _python_cli manifest_update_phase "$manifest_file" --input \
+    "{\"current_phase\":$current_phase,\"last_completed_phase\":$last_completed_phase}" \
+    > /dev/null
+}
+
 # --- Diagnosis helpers (pure bash — no state mutation) ---
 
 diagnose_failure() {
