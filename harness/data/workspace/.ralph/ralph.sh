@@ -345,12 +345,11 @@ if [ -f "$STATE_FILE" ]; then
     state_init "$STATE_FILE" "$PROJECT_NAME" "$PROJECT_DIR" "ralph-${PROJECT_NAME}" "$TOOL" "$MAX_ITERATIONS"
     # Restore phase context if it existed (multi-phase mode)
     if [ "$PHASE_CONTEXT" != "null" ] && [ -n "$PHASE_CONTEXT" ]; then
-      TMP_STATE="${STATE_FILE}.tmp"
-      (
-        _flock_x 200
-        jq --argjson phase "$PHASE_CONTEXT" '.phase = $phase' "$STATE_FILE" > "$TMP_STATE" && mv "$TMP_STATE" "$STATE_FILE"
-      ) 200>"${STATE_FILE}.lock"
-      echo "[state] Phase context restored: $(echo "$PHASE_CONTEXT" | jq -r '.title // "unknown"')"
+      local _pc_num=$(echo "$PHASE_CONTEXT" | jq -r '.current // 0')
+      local _pc_total=$(echo "$PHASE_CONTEXT" | jq -r '.total // 0')
+      local _pc_title=$(echo "$PHASE_CONTEXT" | jq -r '.title // ""')
+      state_set_phase "$STATE_FILE" "$_pc_num" "$_pc_total" "$_pc_title" 2>/dev/null || true
+      echo "[state] Phase context restored: $_pc_title"
     fi
   fi
 else
