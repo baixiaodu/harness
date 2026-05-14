@@ -12,7 +12,7 @@ from pathlib import Path
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 # ---------------------------------------------------------------------------
@@ -317,6 +317,22 @@ class SessionState(AtomicModel):
     current_agent: str = Field(validation_alias="currentAgent", serialization_alias="currentAgent", default="coding")
     handoff_history: list[HandoffEntry] = Field(validation_alias="handoffHistory", serialization_alias="handoffHistory", default_factory=list)
     story_attempts: dict[str, int] = Field(validation_alias="storyAttempts", serialization_alias="storyAttempts", default_factory=dict)
+
+    @field_validator("completed_stories", mode="before")
+    @classmethod
+    def _normalize_completed_stories(cls, v: Any) -> Any:
+        """Auto-upgrade plain strings (corrupted state) to CompletedStory objects."""
+        if not isinstance(v, list):
+            return v
+        result: list[dict[str, Any]] = []
+        for item in v:
+            if isinstance(item, str):
+                result.append({"id": item})
+            elif isinstance(item, dict):
+                result.append(item)
+            else:
+                result.append(item)
+        return result
 
 
 # ---------------------------------------------------------------------------
