@@ -385,7 +385,8 @@ def _cmd_overseer_auto_heal(path: Path | None, data: dict) -> object:
 def _cmd_self_heal_check(path: Path | None, data: dict) -> object:
     from lib.self_heal import self_heal_check
     runtime_dir = Path(data.get("runtime_dir", str(path or Path.cwd())))
-    return self_heal_check(runtime_dir)
+    results = self_heal_check(runtime_dir)
+    return {"healed": sum(1 for r in results if r.get("repaired")), "findings": results}
 
 
 @register("self_heal_repair")

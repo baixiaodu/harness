@@ -311,6 +311,70 @@ def _check_phase_state_mismatch(state_file: Path, prd_file: Path) -> HealResult 
     return None
 
 
+VALID_SESSION_STATUSES = frozenset({
+    "running", "complete", "recovering", "stopped_max_iterations",
+    "stopped_all_skipped", "stopped_empty_run", "unrecoverable",
+    "timed_out", "crashed", "stopped", "stopped_graceful",
+    "paused_by_user", "needs_review", "ready",
+})
+
+STATUS_REPAIR_MAP: dict[str, str] = {
+    "active": "running",
+    "idle": "ready",
+    "error": "recovering",
+    "failed": "crashed",
+    "paused": "paused_by_user",
+}
+
+
+def _check_session_status_validity(state_file: Path) -> HealResult | None:
+    """Detect and repair invalid session.status values not in the allowed Literal set."""
+    if not state_file.exists():
+        return None
+
+    try:
+        raw = json.loads(state_file.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None
+
+    session = raw.get("session") or {}
+    status = session.get("status", "")
+
+    if not status or status in VALID_SESSION_STATUSES:
+        return None
+
+    # Known invalid value → repair
+    if status in STATUS_REPAIR_MAP:
+        repaired_status = STATUS_REPAIR_MAP[status]
+    else:
+        repaired_status = "running"
+
+    session["status"] = repaired_status
+    raw["session"] = session
+
+    tmp = state_file.with_suffix(state_file.suffix + ".tmp")
+    try:
+        tmp.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.rename(state_file)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        return HealResult(
+            ProblemType.STATE_CORRUPTION,
+            Severity.FATAL,
+            False,
+            f"repaired status in memory but disk write failed",
+            str(state_file),
+        )
+
+    return HealResult(
+        ProblemType.STATE_CORRUPTION,
+        Severity.WARNING,
+        True,
+        f"mapped invalid session status '{status}' → '{repaired_status}'",
+        str(state_file),
+    )
+
+
 def _check_memory_pressure() -> HealResult | None:
     """Check for critically low memory."""
     try:
@@ -366,6 +430,7 @@ def self_heal_check(runtime_dir: Path | str) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
 
     checks = [
+        _check_session_status_validity(state_file),
         _check_state_file_empty(state_file),
         _check_state_corruption(state_file),
         _check_stale_lock(state_dir),
