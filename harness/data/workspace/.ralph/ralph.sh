@@ -182,7 +182,7 @@ TRACE_FILE="${RALPH_RUNTIME_DIR:-/tmp}/logs/traces.jsonl"
 _trace_span_start() {
   local trace_id="$1" span_id="$2" parent_id="${3:-}" name="$4"
   local attrs="${5:-{}}"
-  python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" trace_start "" \
+  python3 "$RALPH_TEMPLATES_DIR/lib/cli.py" trace_start "$TRACE_FILE" \
     --input "{\"trace_id\":\"$trace_id\",\"span_id\":\"$span_id\",\"parent_id\":\"$parent_id\",\"name\":\"$name\",\"attributes\":$attrs}" \
     > /dev/null 2>&1 || true
 }

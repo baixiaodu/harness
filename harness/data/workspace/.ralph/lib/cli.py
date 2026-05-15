@@ -1774,6 +1774,7 @@ def _dispatch(command: str, path: Path | None, data: dict) -> object:
             parent_id=data.get("parent_id"),
             name=data["name"],
             attributes=data.get("attributes"),
+            trace_file=Path(path) if path else None,
         )
         return {"started": True, "span_id": span.span_id, "start_ts": span.start_ts}
 

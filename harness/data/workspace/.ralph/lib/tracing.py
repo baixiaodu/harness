@@ -71,8 +71,9 @@ def start_span(
     parent_id: str | None,
     name: str,
     attributes: dict[str, Any] | None = None,
+    trace_file: Path | None = None,
 ) -> Span:
-    """Start a new span (in-memory only until end_span is called)."""
+    """Start a new span and persist it so end_span can find it across processes."""
     span = Span(
         trace_id=trace_id,
         span_id=span_id,
@@ -82,6 +83,8 @@ def start_span(
         attributes=attributes or {},
     )
     _ACTIVE_SPANS[span_id] = span
+    if trace_file:
+        _append_trace(trace_file, span)
     return span
 
 
@@ -91,10 +94,17 @@ def end_span(
     attributes: dict[str, Any] | None = None,
     trace_file: Path | None = None,
 ) -> Span | None:
-    """End a span, compute duration, merge attributes, and persist."""
+    """End a span, compute duration, merge attributes, and persist.
+
+    Looks up the span in memory first, then falls back to the trace file
+    (span may have been started by a different Python process).
+    """
     span = _ACTIVE_SPANS.pop(span_id, None)
+
+    if span is None and trace_file:
+        span = _find_pending_span(trace_file, span_id)
+
     if span is None:
-        # Span not found — create a synthetic orphan span
         span = Span(
             trace_id=trace_id,
             span_id=span_id,
@@ -116,6 +126,34 @@ def end_span(
     return span
 
 
+def _find_pending_span(trace_file: Path, span_id: str) -> Span | None:
+    """Find a span in the trace file that was started but not yet ended."""
+    if not trace_file.exists():
+        return None
+    try:
+        with trace_file.open("r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if obj.get("span_id") == span_id and obj.get("end_ts") is None:
+                    return Span(
+                        trace_id=obj.get("trace_id", ""),
+                        span_id=obj.get("span_id", ""),
+                        parent_id=obj.get("parent_id"),
+                        name=obj.get("name", "unknown"),
+                        start_ts=obj.get("start_ts", _now_iso()),
+                        attributes=obj.get("attributes", {}),
+                    )
+    except (OSError, IOError):
+        pass
+    return None
+
+
 def _append_trace(trace_file: Path, span: Span) -> None:
     """Append a span as JSON Line."""
     trace_file.parent.mkdir(parents=True, exist_ok=True)
@@ -129,11 +167,15 @@ def _append_trace(trace_file: Path, span: Span) -> None:
 
 
 def read_spans(trace_file: Path, trace_id: str | None = None) -> list[dict[str, Any]]:
-    """Read all spans from trace file, optionally filtered by trace_id."""
+    """Read all spans from trace file, optionally filtered by trace_id.
+
+    Deduplicates: when a span_id appears both as a pending start record
+    (end_ts: null) and a completed record, keeps only the completed one.
+    """
     if not trace_file.exists():
         return []
 
-    spans: list[dict[str, Any]] = []
+    raw: list[dict[str, Any]] = []
     with trace_file.open("r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
@@ -144,8 +186,19 @@ def read_spans(trace_file: Path, trace_id: str | None = None) -> list[dict[str, 
             except json.JSONDecodeError:
                 continue
             if trace_id is None or obj.get("trace_id") == trace_id:
-                spans.append(obj)
-    return spans
+                raw.append(obj)
+
+    # Deduplicate by span_id: prefer completed (end_ts not null) over pending
+    by_id: dict[str, dict[str, Any]] = {}
+    for obj in raw:
+        sid = obj.get("span_id", "")
+        existing = by_id.get(sid)
+        if existing is None:
+            by_id[sid] = obj
+        elif obj.get("end_ts") is not None and existing.get("end_ts") is None:
+            by_id[sid] = obj
+
+    return list(by_id.values())
 
 
 def build_trace_tree(spans: list[dict[str, Any]]) -> dict[str, Any]:
