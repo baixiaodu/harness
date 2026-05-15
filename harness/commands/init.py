@@ -129,6 +129,8 @@ def register_init(subparsers: "argparse._SubParsersAction[argparse.ArgumentParse
     parser.add_argument("path", nargs="?", default=".", help="Target directory (default: current)")
     parser.add_argument("--template", help="Custom workspace template (directory path or git URL)")
     parser.add_argument("--force", action="store_true", help="Overwrite existing files")
+    parser.add_argument("--no-dashboard", action="store_true", help="Do not auto-start dashboard")
+    parser.add_argument("--dashboard-port", type=int, default=8484, help="Dashboard port (default: 8484)")
     parser.set_defaults(func=handle_init)
 
 
@@ -208,7 +210,6 @@ def handle_init(args: argparse.Namespace) -> int:
     env_example = target / ".env.harness.example"
     env_file = target / ".env.harness"
     if env_example.exists() and not env_file.exists():
-        import shutil
         shutil.copy2(env_example, env_file)
         print(info(f"Created {env_file} from template"))
 
@@ -228,9 +229,88 @@ def handle_init(args: argparse.Namespace) -> int:
     print("Next steps:")
     print(f"  cd {target}")
     print(f"  harness new my-app        # Create a new project")
-    print(f"  harness dashboard         # Start the dashboard server")
+    if args.no_dashboard:
+        print(f"  harness dashboard         # Start the dashboard server")
     print(f"  harness config            # Re-run configuration wizard")
     print(f"  harness doctor            # Check dependencies")
     print()
 
+    # --- Auto-start dashboard ---
+    if not args.no_dashboard:
+        _auto_start_dashboard(target, args.dashboard_port)
+
     return 0
+
+
+def _auto_start_dashboard(target: Path, port: int) -> None:
+    """Start the Ralph Dashboard in the background for the newly initialized workspace."""
+    try:
+        import fastapi  # noqa: F401
+        import uvicorn  # noqa: F401
+    except ImportError:
+        print(warn("Dashboard dependencies not installed. Install with: pip install harness[dashboard]"))
+        print(info("  Then run: harness dashboard"))
+        return
+
+    import subprocess
+    import os
+    import time
+
+    # Write .env.harness with dashboard port if not already set
+    env_file = target / ".env.harness"
+    if env_file.exists():
+        content = env_file.read_text()
+        if "HARNESS_DASHBOARD_PORT" not in content:
+            with open(env_file, "a") as f:
+                f.write(f"\nHARNESS_DASHBOARD_PORT={port}\nHARNESS_DASHBOARD_HOST=0.0.0.0\n")
+    else:
+        env_file.write_text(f"HARNESS_DASHBOARD_PORT={port}\nHARNESS_DASHBOARD_HOST=0.0.0.0\n")
+
+    url = f"http://127.0.0.1:{port}"
+
+    # Check if already running on this port
+    import socket
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.connect(("127.0.0.1", port))
+        sock.close()
+        print(info(f"Dashboard already running at {url}"))
+        return
+    except (ConnectionRefusedError, OSError):
+        pass
+    finally:
+        sock.close()
+
+    log_dir = target / ".ralph" / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = log_dir / "dashboard.log"
+
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(Path(__file__).parent.parent.parent)
+
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "harness", "dashboard", "--port", str(port), "--host", "0.0.0.0",
+             "--no-open", "--workspace", str(target)],
+            cwd=str(target),
+            env=env,
+            stdout=open(str(log_file), "a"),
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    except Exception as e:
+        print(warn(f"Failed to start dashboard: {e}"))
+        return
+
+    # Wait briefly for startup
+    time.sleep(2)
+    if proc.poll() is not None:
+        print(warn(f"Dashboard failed to start (exit code {proc.returncode}). Check: {log_file}"))
+        return
+
+    print(ok(f"Dashboard started at {url}"))
+    try:
+        import webbrowser
+        webbrowser.open(url)
+    except Exception:
+        pass
