@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { listProjects, getProjectState, connectEvents, type ProjectMeta, type ProjectState } from '@/api/client'
+import { listProjects, getProjectState, connectEvents, createProject, type ProjectMeta, type ProjectState } from '@/api/client'
 
 export const useProjectStore = defineStore('project', () => {
   const projects = ref<ProjectMeta[]>([])
@@ -65,6 +65,12 @@ export const useProjectStore = defineStore('project', () => {
     }
   }
 
+  async function createProjectAction(name: string): Promise<{ name: string; path: string }> {
+    const result = await createProject(name)
+    await loadProjects()
+    return result
+  }
+
   return {
     projects,
     currentState,
@@ -75,6 +81,7 @@ export const useProjectStore = defineStore('project', () => {
     skippedCount,
     loadProjects,
     loadProject,
+    createProject: createProjectAction,
     startRealtime,
     stopRealtime,
   }

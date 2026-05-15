@@ -42,7 +42,7 @@ export interface ProjectState {
   logs: Array<Record<string, unknown>>
   run_mode: string
   paused: boolean
-  approval_pending: Record<string, unknown>
+  approval_pending?: Record<string, unknown>
 }
 
 export async function listProjects(): Promise<ProjectMeta[]> {
@@ -234,6 +234,26 @@ export function connectEvents(name: string, onMessage: (data: unknown) => void):
     }
   }
   return () => es.close()
+}
+
+export async function createProject(name: string): Promise<{ name: string; path: string }> {
+  const res = await api.post('/projects', { name })
+  return res.data
+}
+
+export interface WorkspaceInfo {
+  path: string
+  project_count: number
+}
+
+export async function getWorkspaceInfo(): Promise<WorkspaceInfo> {
+  const res = await api.get('/workspace')
+  return res.data
+}
+
+export async function reinitWorkspace(): Promise<{ status: string; path: string }> {
+  const res = await api.post('/workspace/reinit')
+  return res.data
 }
 
 export default api

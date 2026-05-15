@@ -2,7 +2,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import StoryBoard from './StoryBoard.vue'
-import { useProjectStore } from '@/stores/project'
 import * as client from '@/api/client'
 import type { ProjectState } from '@/api/client'
 
@@ -66,29 +65,6 @@ describe('StoryBoard', () => {
       onmessage: null,
     }))
   })
-
-  function createMockState(): ProjectState {
-    return {
-      project: 'test-project',
-      status: 'running',
-      current_story: { id: 'US-1', title: 'Story 1' },
-      pending_stories: ['US-1', 'US-3'],
-      completed_stories: [],
-      failure_history: [],
-      stories: [
-        { id: 'US-1', title: 'Pending Story', passes: false, skipped: false, duration_seconds: 0, attempts: 1, phase: 1 },
-        { id: 'US-2', title: 'Passed Story', passes: true, skipped: false, duration_seconds: 120, attempts: 1, phase: 1 },
-        { id: 'US-3', title: 'Skipped Story', passes: false, skipped: true, duration_seconds: 0, attempts: 2, phase: 1 },
-      ],
-      phase: {},
-      overseer: {},
-      progress: '',
-      diagnostics: [],
-      logs: [],
-      run_mode: 'single',
-      paused: false,
-    }
-  }
 
   it('renders kanban columns', async () => {
     const wrapper = mount(StoryBoard)

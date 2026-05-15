@@ -13,7 +13,6 @@ describe('connectEvents', () => {
       return mockEventSource
     }) as any
     MockES.prototype = (globalThis as any).EventSource?.prototype || {}
-    ;(global as any).EventSource = MockES
     ;(globalThis as any).EventSource = MockES
   })
 

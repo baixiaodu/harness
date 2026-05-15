@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Card, Row, Col, Progress, Spin, Tag } from 'ant-design-vue'
+import { Card, Row, Col, Progress, Spin, Tag, Modal, Input, message } from 'ant-design-vue'
 import {
   CheckCircleOutlined,
   ClockCircleOutlined,
   CloseCircleOutlined,
   FolderOpenOutlined,
+  PlusOutlined,
 } from '@ant-design/icons-vue'
 import { useProjectStore } from '@/stores/project'
 
@@ -16,6 +17,11 @@ const router = useRouter()
 onMounted(() => {
   store.loadProjects()
 })
+
+const showNewProject = ref(false)
+const newProjectName = ref('')
+const creating = ref(false)
+const createError = ref('')
 
 function statusIcon(status: string) {
   if (status === 'complete') return CheckCircleOutlined
@@ -29,19 +35,74 @@ function statusColor(status: string) {
   if (status === 'recovering') return '#fa8c16'
   return '#ff4d4f'
 }
+
+function openNewProject() {
+  newProjectName.value = ''
+  createError.value = ''
+  showNewProject.value = true
+}
+
+async function handleCreateProject() {
+  const name = newProjectName.value.trim()
+  if (!name) return
+  if (!/^[a-zA-Z0-9_-]+$/.test(name)) {
+    createError.value = 'Only letters, numbers, hyphens, and underscores allowed'
+    return
+  }
+  creating.value = true
+  createError.value = ''
+  try {
+    await store.createProject(name)
+    showNewProject.value = false
+    message.success(`Project '${name}' created`)
+    router.push({ name: 'project', params: { name } })
+  } catch (e: any) {
+    const detail = e?.response?.data?.detail || e?.message || 'Unknown error'
+    createError.value = typeof detail === 'string' ? detail : JSON.stringify(detail)
+  } finally {
+    creating.value = false
+  }
+}
 </script>
 
 <template>
   <div>
-    <div style="margin-bottom: 32px;">
-      <h2 style="margin: 0; font-size: 24px; font-weight: 600; color: #1f1f1f;">
-        <FolderOpenOutlined style="margin-right: 10px; color: #1890ff;" />
-        Projects
-      </h2>
-      <p style="margin: 8px 0 0; color: #888; font-size: 14px;">
-        {{ store.projects.length }} project(s) in workspace
-      </p>
+    <div style="margin-bottom: 32px; display: flex; justify-content: space-between; align-items: flex-start;">
+      <div>
+        <h2 style="margin: 0; font-size: 24px; font-weight: 600; color: #1f1f1f;">
+          <FolderOpenOutlined style="margin-right: 10px; color: #1890ff;" />
+          Projects
+        </h2>
+        <p style="margin: 8px 0 0; color: #888; font-size: 14px;">
+          {{ store.projects.length }} project(s) in workspace
+        </p>
+      </div>
+      <a-button type="primary" size="large" @click="openNewProject">
+        <template #icon><PlusOutlined /></template>
+        New Project
+      </a-button>
     </div>
+
+    <!-- New Project Modal -->
+    <Modal
+      v-model:open="showNewProject"
+      title="Create New Project"
+      :confirm-loading="creating"
+      :closable="!creating"
+      @ok="handleCreateProject"
+    >
+      <div style="margin-bottom: 12px;">
+        <label style="display: block; margin-bottom: 6px; font-weight: 500;">Project Name</label>
+        <Input
+          v-model:value="newProjectName"
+          placeholder="e.g. my-app"
+          :disabled="creating"
+          :maxlength="64"
+          @press-enter="handleCreateProject"
+        />
+      </div>
+      <p v-if="createError" style="color: #ff4d4f; margin: 8px 0 0;">{{ createError }}</p>
+    </Modal>
 
     <Spin :spinning="store.projects.length === 0" size="large">
       <Row :gutter="[20, 20]">

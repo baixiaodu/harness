@@ -616,6 +616,82 @@ def create_app(workspace: Path) -> Any:
     def list_projects() -> list[dict[str, Any]]:
         return _scan_projects(workspace)
 
+    @app.post("/api/projects")
+    def create_project(payload: dict[str, str] = Body(...)) -> dict[str, Any]:
+        """Create a new project in the workspace (harness new equivalent)."""
+        import re
+        import shutil
+
+        name = payload.get("name", "").strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Project name is required")
+        if not re.match(r'^[a-zA-Z0-9_-]+$', name):
+            raise HTTPException(status_code=400, detail="Invalid project name. Use letters, numbers, hyphens, underscores.")
+        if len(name) > 64:
+            raise HTTPException(status_code=400, detail="Project name too long (max 64 characters)")
+
+        projects_dir = workspace / "projects"
+        projects_dir.mkdir(parents=True, exist_ok=True)
+        project_path = projects_dir / name
+        if project_path.exists():
+            raise HTTPException(status_code=409, detail=f"Project '{name}' already exists")
+
+        _GITIGNORE = """\
+node_modules/
+**/node_modules/
+dist/
+.env
+.env.local
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.idea/
+.vscode/
+coverage/
+.DS_Store
+"""
+
+        project_path.mkdir(parents=True, exist_ok=True)
+        (project_path / ".gitignore").write_text(_GITIGNORE, encoding="utf-8")
+        (project_path / "README.md").write_text(
+            f"# {name}\n\nProject scaffold created by Harness.\n",
+            encoding="utf-8",
+        )
+        (project_path / "IDENTITY.md").write_text(
+            f"# {name} — Identity\n\n## Tech Stack\n- Backend: (detect from package.json)\n- Frontend: (detect from package.json)\n",
+            encoding="utf-8",
+        )
+        (project_path / "MEMORY.md").write_text(
+            f"# {name} — Memory\n\nLearned decisions, lessons, and triage history for this project.\n\n",
+            encoding="utf-8",
+        )
+
+        # Wiki directories
+        wiki_dir = project_path / "wiki"
+        for subdir in ("sources", "pages"):
+            d = wiki_dir / subdir
+            d.mkdir(parents=True, exist_ok=True)
+            if not (d / ".gitkeep").exists():
+                (d / ".gitkeep").touch()
+
+        # Runtime state directory
+        runtime_dir = workspace / ".ralph" / "projects" / name
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+
+        # git init
+        branch_name = f"agent/{name}"
+        for cmd in [
+            ["git", "init", "-b", branch_name],
+            ["git", "config", "user.email", "harness@local"],
+            ["git", "config", "user.name", "Harness"],
+            ["git", "add", "."],
+            ["git", "commit", "-m", "feat: initial project scaffold"],
+        ]:
+            subprocess.run(cmd, cwd=project_path, capture_output=True)
+
+        return {"name": name, "path": str(project_path)}
+
     @app.get("/api/projects/{name}/state")
     def get_state(name: str) -> dict[str, Any]:
         proj_dir = _get_project_dir(workspace, name)
@@ -1489,6 +1565,45 @@ def create_app(workspace: Path) -> Any:
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
         )
+
+    @app.get("/api/workspace")
+    def workspace_info() -> dict[str, Any]:
+        """Return workspace-level info."""
+        proj_dir = workspace / "projects"
+        count = 0
+        if proj_dir.is_dir():
+            count = sum(1 for p in proj_dir.iterdir() if p.is_dir() and not p.name.startswith("."))
+        return {"path": str(workspace), "project_count": count}
+
+    @app.post("/api/workspace/reinit")
+    def reinit_workspace() -> dict[str, Any]:
+        """Re-initialize the workspace template (harness init --force equivalent)."""
+        import shutil
+        template = Path(__file__).parent.parent / "data" / "workspace"
+        if not template.is_dir():
+            raise HTTPException(status_code=500, detail="Built-in workspace template not found")
+
+        for item in template.iterdir():
+            dest = workspace / item.name
+            try:
+                if item.is_dir():
+                    if dest.exists():
+                        shutil.rmtree(dest)
+                    shutil.copytree(item, dest, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
+                else:
+                    shutil.copy2(item, dest)
+            except Exception as e:
+                raise HTTPException(status_code=500, detail=f"Failed to copy {item.name}: {e}")
+
+        # Re-deploy dashboard SPA
+        dash_src = Path(__file__).parent.parent / "data" / "dashboard" / "dist"
+        dash_dst = workspace / "dashboard"
+        if dash_src.is_dir():
+            if dash_dst.exists():
+                shutil.rmtree(dash_dst)
+            shutil.copytree(dash_src, dash_dst)
+
+        return {"status": "reinitialized", "path": str(workspace)}
 
     # Static SPA — prefer workspace copy, fallback to package built-in
     static_dir = workspace / "dashboard"
