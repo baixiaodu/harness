@@ -1490,9 +1490,11 @@ def create_app(workspace: Path) -> Any:
             headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
         )
 
-    # Static SPA fallback
-    static_dir = Path(__file__).parent.parent / "data" / "dashboard" / "dist"
-    if static_dir.is_dir():
+    # Static SPA — prefer workspace copy, fallback to package built-in
+    static_dir = workspace / "dashboard"
+    if not (static_dir / "index.html").is_file():
+        static_dir = Path(__file__).parent.parent / "data" / "dashboard" / "dist"
+    if (static_dir / "index.html").is_file():
         @app.get("/")
         def index() -> FileResponse:
             return FileResponse(static_dir / "index.html")

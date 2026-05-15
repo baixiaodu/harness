@@ -192,6 +192,18 @@ def handle_init(args: argparse.Namespace) -> int:
     else:
         print(ok("No skill conflicts detected."))
 
+    # --- Deploy dashboard SPA into workspace ---
+    dashboard_src = Path(__file__).parent.parent / "data" / "dashboard" / "dist"
+    dashboard_dst = target / "dashboard"
+    if dashboard_src.is_dir():
+        if dashboard_dst.exists() and force:
+            shutil.rmtree(dashboard_dst)
+        if not dashboard_dst.exists():
+            shutil.copytree(dashboard_src, dashboard_dst)
+            print(ok(f"Dashboard deployed to {dashboard_dst}"))
+    else:
+        print(warn(f"Dashboard dist not found at {dashboard_src} — skipping"))
+
     # --- Copy .env.harness.example to .env.harness if not exists ---
     env_example = target / ".env.harness.example"
     env_file = target / ".env.harness"
