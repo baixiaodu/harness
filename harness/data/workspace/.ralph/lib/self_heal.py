@@ -313,9 +313,9 @@ def _check_phase_state_mismatch(state_file: Path, prd_file: Path) -> HealResult 
 
 VALID_SESSION_STATUSES = frozenset({
     "running", "complete", "recovering", "stopped_max_iterations",
-    "stopped_all_skipped", "stopped_empty_run", "unrecoverable",
-    "timed_out", "crashed", "stopped", "stopped_graceful",
-    "paused_by_user", "needs_review", "ready",
+    "stopped_all_skipped", "stopped_empty_run", "stopped_memory_starvation",
+    "stopped_death_loop", "unrecoverable", "timed_out", "crashed",
+    "stopped", "stopped_graceful", "paused_by_user", "needs_review", "ready",
 })
 
 STATUS_REPAIR_MAP: dict[str, str] = {

@@ -19,6 +19,7 @@ from lib.state import load_state
 # ---------------------------------------------------------------------------
 
 _VALID_TRANSITIONS: dict[str, set[str]] = {
+    "ready": {"running"},
     "running": {
         "complete",
         "recovering",
@@ -27,17 +28,26 @@ _VALID_TRANSITIONS: dict[str, set[str]] = {
         "stopped_all_skipped",
         "stopped_empty_run",
         "stopped_memory_starvation",
+        "stopped_death_loop",
         "timed_out",
         "crashed",
         "needs_review",
+        "paused_by_user",
+        "stopped_graceful",
     },
-    "recovering": {"running", "complete", "needs_review", "stopped_max_iterations", "stopped"},
+    "recovering": {
+        "running", "complete", "needs_review", "stopped_max_iterations",
+        "stopped", "paused_by_user", "stopped_graceful",
+    },
+    "paused_by_user": {"running", "stopped_graceful", "unrecoverable"},
+    "stopped_graceful": set(),
     "complete": set(),
     "needs_review": set(),
     "stopped_max_iterations": set(),
     "stopped_all_skipped": set(),
     "stopped_empty_run": set(),
     "stopped_memory_starvation": set(),
+    "stopped_death_loop": set(),
     "timed_out": set(),
     "crashed": set(),
     "stopped": set(),

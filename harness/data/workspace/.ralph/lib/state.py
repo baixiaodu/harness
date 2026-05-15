@@ -183,15 +183,24 @@ def update_iteration(
     state.session.last_exit_code = exit_code
 
     # Determine session status based on exit code
+    from . import workflow_guard as _wg
+
     if exit_code == 0:
-        # Normal iteration — still running unless all stories done
-        state.session.status = "running"
+        new_status = "running"
     elif exit_code == 124:
-        # Timeout — agent needs recovery (longer timeout or simpler prompt)
-        state.session.status = "recovering"
+        new_status = "recovering"
     else:
-        # Crash (non-zero, non-timeout) — needs recovery
-        state.session.status = "recovering"
+        new_status = "recovering"
+
+    ok, reason = _wg.validate_state_transition(state.session.status, new_status)
+    if not ok:
+        import logging
+        logging.getLogger("ralph").warning(
+            "update_iteration: blocked invalid transition %s → %s: %s",
+            state.session.status, new_status, reason,
+        )
+    else:
+        state.session.status = new_status
 
     state.session.tmux_session = session_name
 
@@ -481,7 +490,18 @@ def reset_for_phase(
         timeout_seconds=story_timeout,
     )
     state.pending_stories = pending_ids
-    state.session.status = "running"
+
+    from . import workflow_guard as _wg2
+    ok, reason = _wg2.validate_state_transition(state.session.status, "running")
+    if not ok:
+        import logging
+        logging.getLogger("ralph").warning(
+            "wake_up_session: blocked invalid transition %s → running: %s",
+            state.session.status, reason,
+        )
+        state.session.status = "ready"
+    else:
+        state.session.status = "running"
     state.session.last_iteration_end = _dt
 
     save_state(path, state)
@@ -838,7 +858,16 @@ def skip_story(
         state.skipped_stories.append(story_id)
     # Only downgrade status if still running (not already terminal)
     if state.session.status == "running":
-        state.session.status = "needs_review"
+        from . import workflow_guard as _wg3
+        ok, reason = _wg3.validate_state_transition(state.session.status, "needs_review")
+        if not ok:
+            import logging
+            logging.getLogger("ralph").warning(
+                "skip_story: blocked invalid transition %s → needs_review: %s",
+                state.session.status, reason,
+            )
+        else:
+            state.session.status = "needs_review"
     save_state(state_path, state)
     return state
 

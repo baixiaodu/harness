@@ -730,13 +730,20 @@ def resolve_resume_status(
 
     status = state.session.status
 
-    if status in ("running", "recovering"):
+    if status in ("running", "recovering", "paused_by_user"):
         return {"action": "resume", "detail": status}
 
     if status == "complete":
         return {"action": "complete", "detail": status}
 
-    if status.startswith("stopped_") or status == "unrecoverable":
+    if status in ("ready",):
+        return {"action": "skip", "detail": status}
+
+    if status == "needs_review":
+        return {"action": "stopped", "detail": "session needs review before resume"}
+
+    if status.startswith("stopped_") or status in ("unrecoverable", "timed_out", "crashed"):
         return {"action": "stopped", "detail": status}
 
-    return {"action": "resume", "detail": f"unknown status: {status}"}
+    # Unknown/corrupted status — stop, do not resume
+    return {"action": "stopped", "detail": f"unknown status: {status}"}

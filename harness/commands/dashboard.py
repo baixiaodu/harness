@@ -960,30 +960,51 @@ def create_app(workspace: Path) -> Any:
         if existing_pid is not None:
             raise HTTPException(status_code=409, detail="Ralph is already running")
 
-        # Validate current state — disallow start from unrecoverable / running
+        # Validate current state
         state_file = runtime_dir / "state" / "session-state.json"
         current_state = _read_json(state_file, {})
         current_status = current_state.get("session", {}).get("status", "")
+        force = payload.get("force", False)
+
+        _TERMINAL_STATUSES = frozenset({
+            "complete", "stopped", "stopped_max_iterations",
+            "stopped_all_skipped", "stopped_empty_run",
+            "stopped_memory_starvation", "stopped_death_loop",
+            "timed_out", "crashed", "needs_review",
+        })
+        _RESUMABLE_STATUSES = frozenset({"stopped_graceful", "paused_by_user"})
+        _BLOCKED_STATUSES = frozenset({"running", "recovering"})
+        _ALLOWED_STATUSES = frozenset({"ready", ""}) | _RESUMABLE_STATUSES | _TERMINAL_STATUSES
+
         if current_status == "unrecoverable":
             raise HTTPException(
                 status_code=423,
                 detail="Session is unrecoverable. Manual intervention required before restart.",
             )
-        if current_status in ("running", "recovering"):
+        if current_status in _BLOCKED_STATUSES:
             raise HTTPException(
                 status_code=409,
                 detail=f"Session is already {current_status}. Use Stop first.",
             )
-        # Allow resuming from paused_by_user and stopped_graceful
-        if current_status in ("stopped_graceful", "paused_by_user"):
+        if current_status not in _ALLOWED_STATUSES:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Unknown session status '{current_status}'. "
+                       f"Check state file or reset before starting.",
+            )
+        if current_status in _TERMINAL_STATUSES and not force:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Session is in terminal state '{current_status}'. "
+                       f"Use ?force=true to start a fresh session (this will overwrite state).",
+            )
+        if current_status in _RESUMABLE_STATUSES:
             # Clear lifecycle signals left from previous session
             lifecycle_file = runtime_dir / "state" / ".lifecycle"
             try:
                 lifecycle_file.unlink()
             except OSError:
                 pass
-            # Update status to running (will be set again by ralph.sh on actual resume)
-            # Don't block; the session state is valid for resumption
 
         # Check resume backoff (prevents bypassing ralph-resume.sh protection)
         backoff = _check_resume_backoff(runtime_dir)

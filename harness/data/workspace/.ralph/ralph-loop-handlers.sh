@@ -172,10 +172,10 @@ handle_timeout() {
     fi
   fi
 
-  # --- Story retry with rollback: rollback to pre-story state and retry (max 3) ---
+  # --- Story retry with rollback: rollback to pre-story state and retry ---
   local story_retries
   story_retries=$(state_story_retry_increment "$STATE_FILE" "$CURRENT_STORY_ID" 2>/dev/null || echo "1")
-  local max_story_retries=3
+  local max_story_retries="${RALPH_MAX_STORY_RETRIES:-3}"
   if [ "$story_retries" -le "$max_story_retries" ] 2>/dev/null; then
     echo "  [retry] Story $CURRENT_STORY_ID timeout — retry $story_retries/$max_story_retries with rollback to pre-story state"
     _log_event "INFO" "ralph" "story_retry_timeout" "{\"story_id\":\"$CURRENT_STORY_ID\",\"retry\":$story_retries,\"max\":$max_story_retries,\"iteration\":$iter}"
@@ -186,6 +186,10 @@ handle_timeout() {
     COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_timeouts = 0 | .consecutive_idle = 0 | .consecutive_no_changes = 0')
     return 0
   fi
+
+  # Retries exhausted — restart in a fresh tmux session
+  handle_restart_session "timeout"
+  # handle_restart_session calls exit; should not reach here
 
   # --- Adaptive timeout: double on repeat timeouts (cap at 4x original) ---
   local original_timeout="${STORY_TIMEOUT:-900}"
@@ -305,10 +309,10 @@ handle_crash() {
     return 0
   fi
 
-  # --- Story retry with rollback on crash (max 3) ---
+  # --- Story retry with rollback on crash ---
   local story_retries
   story_retries=$(state_story_retry_increment "$STATE_FILE" "$CURRENT_STORY_ID" 2>/dev/null || echo "1")
-  local max_story_retries=3
+  local max_story_retries="${RALPH_MAX_STORY_RETRIES:-3}"
   if [ "$story_retries" -le "$max_story_retries" ] 2>/dev/null; then
     echo "  [retry] Story $CURRENT_STORY_ID crashed — retry $story_retries/$max_story_retries with rollback to pre-story state"
     _log_event "INFO" "ralph" "story_retry_crash" "{\"story_id\":\"$CURRENT_STORY_ID\",\"retry\":$story_retries,\"max\":$max_story_retries,\"exit_code\":$exit_code,\"iteration\":$iter}"
@@ -318,6 +322,10 @@ handle_crash() {
     COUNTERS_JSON=$(echo "$COUNTERS_JSON" | jq '.consecutive_timeouts = 0 | .consecutive_idle = 0 | .consecutive_no_changes = 0')
     return 0
   fi
+
+  # Retries exhausted — restart in a fresh tmux session
+  handle_restart_session "crash"
+  # handle_restart_session calls exit; should not reach here
 
   echo ""
   echo "CRITICAL: Iteration $iter crashed with exit code $exit_code"
@@ -971,4 +979,77 @@ handle_lifecycle_reset() {
   echo "  [reset] Reset complete — session state wiped, project cleaned"
   echo "  Run 'harness ralph start $PROJECT_NAME' to begin again"
   exit 0
+}
+
+# ---------------------------------------------------------------------------
+# handle_restart_session — restart task in a fresh tmux session
+# Called when story retries are exhausted. Kills the current tmux session
+# and spawns a new one with a clean Claude process + memory state.
+# Args: $1=reason ("timeout"|"crash")
+# ---------------------------------------------------------------------------
+handle_restart_session() {
+  local reason="$1"
+
+  echo ""
+  echo "==============================================================="
+  echo "  Ralph Session Restart"
+  echo "  Story: $CURRENT_STORY_ID"
+  echo "  Reason: $reason retries exhausted"
+  echo "==============================================================="
+  _log_event "WARN" "ralph" "session_restart" "{\"reason\":\"$reason\",\"story_id\":\"$CURRENT_STORY_ID\",\"project\":\"$PROJECT_NAME\"}"
+
+  # Write restart context marker
+  local restart_file="$RALPH_RUNTIME_DIR/state/.restart"
+  printf 'story_id=%s\nreason=%s\ntimestamp=%s\n' \
+    "$CURRENT_STORY_ID" "$reason" "$(date -u +%Y-%m-%dT%H:%M:%S+08:00)" \
+    > "$restart_file"
+
+  # Mark session as ready so the new session picks up cleanly
+  state_mark_session_status "$STATE_FILE" "ready" || true
+
+  local session_name="ralph-${PROJECT_NAME}"
+  local wrapper="$RALPH_RUNTIME_DIR/logs/.dashboard-start-wrapper.sh"
+
+  # Regenerate wrapper script if missing (covers non-dashboard launches)
+  if [ ! -f "$wrapper" ]; then
+    local max_iter="${MAX_ITERATIONS:-10}"
+    cat > "$wrapper" << WRAPPER_EOF
+#!/bin/bash
+export RALPH_TEMPLATES_DIR="${RALPH_TEMPLATES_DIR}"
+export RALPH_RUNTIME_DIR="${RALPH_RUNTIME_DIR}"
+export PROJECT_DIR="${PROJECT_DIR}"
+export WORKSPACE_ROOT="${WORKSPACE_ROOT}"
+export TOOL="${TOOL:-claude}"
+cd "${PROJECT_DIR}"
+exec bash "${RALPH_TEMPLATES_DIR}/ralph.sh" --tool "${TOOL:-claude}" "${max_iter}"
+WRAPPER_EOF
+    chmod +x "$wrapper"
+  fi
+
+  # Spawn a detached process to handle the tmux kill + restart.
+  # nohup ignores SIGHUP so the child survives when tmux kills this session.
+  # disown removes it from shell job control so the shell won't wait for it.
+  nohup bash -c "
+    sleep 2
+    # Kill old tmux session (may already be dying)
+    tmux kill-session -t '${session_name}' 2>/dev/null || true
+    sleep 1
+    # Create fresh tmux session
+    tmux new-session -d -s '${session_name}' -c '${PROJECT_DIR}' 'bash ${wrapper}'
+    echo \"\$(date -u +%Y-%m-%dT%H:%M:%S+08:00) Restarted ${session_name} (reason: ${reason})\" \
+      >> '${RALPH_RUNTIME_DIR}/logs/restart.log'
+  " </dev/null >/dev/null 2>&1 &
+  disown 2>/dev/null || true
+
+  sleep 0.5
+
+  # Kill current tmux session — this terminates ralph.sh.
+  # The nohup child above survives and creates the replacement session.
+  local current_session
+  current_session=$(tmux display-message -p '#S' 2>/dev/null || echo "${session_name}")
+  echo "  → Killing tmux session: $current_session"
+  tmux kill-session -t "$current_session" 2>/dev/null || true
+
+  # In case tmux kill-session fails (non-tmux mode), exit to trigger cleanup
+  exit 75
 }

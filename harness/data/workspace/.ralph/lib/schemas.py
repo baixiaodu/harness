@@ -213,6 +213,8 @@ class SessionInfo(BaseModel):
         "stopped_max_iterations",
         "stopped_all_skipped",
         "stopped_empty_run",
+        "stopped_memory_starvation",
+        "stopped_death_loop",
         "unrecoverable",
         "timed_out",
         "crashed",

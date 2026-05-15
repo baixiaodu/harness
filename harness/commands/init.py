@@ -216,6 +216,7 @@ def handle_init(args: argparse.Namespace) -> int:
     print("Next steps:")
     print(f"  cd {target}")
     print(f"  harness new my-app        # Create a new project")
+    print(f"  harness dashboard         # Start the dashboard server")
     print(f"  harness config            # Re-run configuration wizard")
     print(f"  harness doctor            # Check dependencies")
     print()

@@ -328,23 +328,33 @@ cleanup_on_exit() {
   fi
   _cleanup_children
   if [ -f "$STATE_FILE" ]; then
-    # Only update if still "running" — don't overwrite explicit terminal states
-    CURRENT_STATUS=$(jq -r '.session.status // "running"' "$STATE_FILE" 2>/dev/null || echo "running")
-    if [ "$CURRENT_STATUS" = "running" ]; then
-      local status_label="crashed"
-      if [ "$exit_code" -eq 0 ]; then
-        status_label="complete"
-      elif [ "$exit_code" -eq 124 ]; then
-        status_label="timed_out"
-      elif [ "$exit_code" -eq 1 ]; then
-        status_label="stopped"
+    # Skip status update if restart signal exists (handle_restart_session already
+    # set status to "ready" for the new session to pick up)
+    if [ -f "$RALPH_RUNTIME_DIR/state/.restart" ]; then
+      echo "  [restart] Session restart signal active — preserving ready state"
+    else
+      # Update if in an active non-terminal state — don't overwrite explicit terminal states
+      CURRENT_STATUS=$(jq -r '.session.status // "running"' "$STATE_FILE" 2>/dev/null || echo "running")
+      case "$CURRENT_STATUS" in
+        running|recovering|paused_by_user|ready) ;;  # active → update
+        *) CURRENT_STATUS="" ;;                        # terminal → skip
+      esac
+      if [ -n "$CURRENT_STATUS" ]; then
+        local status_label="crashed"
+        if [ "$exit_code" -eq 0 ]; then
+          status_label="complete"
+        elif [ "$exit_code" -eq 124 ]; then
+          status_label="timed_out"
+        elif [ "$exit_code" -eq 1 ]; then
+          status_label="stopped"
+        fi
+        _safe_state_op "mark_session_status($status_label)" state_mark_session_status "$STATE_FILE" "$status_label" || true
       fi
-      _safe_state_op "mark_session_status($status_label)" state_mark_session_status "$STATE_FILE" "$status_label" || true
     fi
   fi
   rm -f "$HEARTBEAT_PERSISTENT" "$RALPH_PID_FILE"
 }
-trap cleanup_on_exit EXIT SIGTERM SIGINT
+trap cleanup_on_exit EXIT SIGTERM SIGINT SIGHUP
 
 # Stale PID file cleanup — handle crashed previous instance.
 # If file holds a live PID, refuse to start. If dead, clear and continue.
