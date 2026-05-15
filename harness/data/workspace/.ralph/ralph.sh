@@ -395,9 +395,9 @@ if [ -f "$STATE_FILE" ]; then
     state_init "$STATE_FILE" "$PROJECT_NAME" "$PROJECT_DIR" "ralph-${PROJECT_NAME}" "$TOOL" "$MAX_ITERATIONS"
     # Restore phase context if it existed (multi-phase mode)
     if [ "$PHASE_CONTEXT" != "null" ] && [ -n "$PHASE_CONTEXT" ]; then
-      local _pc_num=$(echo "$PHASE_CONTEXT" | jq -r '.current // 0')
-      local _pc_total=$(echo "$PHASE_CONTEXT" | jq -r '.total // 0')
-      local _pc_title=$(echo "$PHASE_CONTEXT" | jq -r '.title // ""')
+      _pc_num=$(echo "$PHASE_CONTEXT" | jq -r '.current // 0')
+      _pc_total=$(echo "$PHASE_CONTEXT" | jq -r '.total // 0')
+      _pc_title=$(echo "$PHASE_CONTEXT" | jq -r '.title // ""')
       _safe_state_op "set_phase" state_set_phase "$STATE_FILE" "$_pc_num" "$_pc_total" "$_pc_title" || true
       echo "[state] Phase context restored: $_pc_title"
     fi
