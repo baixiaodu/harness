@@ -108,6 +108,7 @@ fi
 PRD_FILE="$RALPH_RUNTIME_DIR/state/prd.json"
 PROGRESS_FILE="$RALPH_RUNTIME_DIR/state/progress.txt"
 STATE_FILE="$RALPH_RUNTIME_DIR/state/session-state.json"
+LAST_BRANCH_FILE="$RALPH_RUNTIME_DIR/state/.last-branch"
 OVERSEER_PID=""
 
 # Derive project name: prefer env var, then PROJECT_DIR, then basename of RALPH_RUNTIME_DIR
@@ -551,6 +552,17 @@ while [ "$PHASE_NUM" -le "$TOTAL_PHASES" ]; do
     _log_event "CRITICAL" "ralph" "prd_copy_failed" "{\"phase\":$PHASE_NUM,\"source\":\"$PHASE_PRD\",\"dest\":\"$PRD_FILE\"}"
     PHASE_NUM=$((PHASE_NUM + 1))
     continue
+  fi
+
+  # Mark the new branch as the active last-branch BEFORE invoking ralph.sh.
+  # Without this, ralph.sh's archive_on_branch_change sees a stale OLD branch in
+  # LAST_BRANCH_FILE and treats the freshly-copied NEW PRD as cross-branch
+  # leftover — moving it to archives/<OLD-branch>/ and leaving prd.json missing.
+  # PENDING_CHECK then jq-fails silently, returning 0, and the phase exits with
+  # the false claim "All stories already complete". Writing LAST_BRANCH_FILE
+  # here makes the archive a no-op for intentional phase transitions.
+  if [ -n "$PHASE_BRANCH" ]; then
+    echo "$PHASE_BRANCH" > "$LAST_BRANCH_FILE"
   fi
 
   # --- Carry forward deferred stories from previous phase ---

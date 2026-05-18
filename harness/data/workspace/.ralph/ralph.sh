@@ -570,7 +570,22 @@ echo "Working Directory: $(pwd)"
 echo ""
 
 # --- Pre-flight: verify there's actually work to do ---
-PENDING_CHECK=$(jq '[.userStories[] | select(.passes == false)] | length' "$PRD_FILE" 2>/dev/null || echo "0")
+# Read PRD pending count. A missing/invalid PRD must NOT silently equate to
+# "0 pending" — that masked a bug where archive_on_branch_change moved the
+# active prd.json mid-flight and Ralph then falsely declared the phase complete.
+if [ ! -f "$PRD_FILE" ]; then
+  echo "CRITICAL: $PRD_FILE missing — cannot compute pending work"
+  _log_event "CRITICAL" "ralph" "prd_missing" "{\"prd_file\":\"$PRD_FILE\"}"
+  rm -f "$HEARTBEAT_PERSISTENT"
+  exit 2
+fi
+PENDING_CHECK=$(jq '[.userStories[] | select(.passes == false)] | length' "$PRD_FILE" 2>/dev/null)
+if [ -z "$PENDING_CHECK" ]; then
+  echo "CRITICAL: failed to read userStories from $PRD_FILE — refusing to exit as 'done'"
+  _log_event "CRITICAL" "ralph" "prd_unreadable" "{\"prd_file\":\"$PRD_FILE\"}"
+  rm -f "$HEARTBEAT_PERSISTENT"
+  exit 2
+fi
 if [ "$PENDING_CHECK" -eq 0 ]; then
   echo "All stories already complete — no work to do. Exiting."
   _log_event "INFO" "ralph" "session_complete" "{\"reason\":\"all_stories_done\"}"
