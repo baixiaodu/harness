@@ -544,7 +544,7 @@ def check_post_recovery(
     if status != "recovering":
         return {"should_skip": False, "story_id": "", "failure_count": 0}
 
-    story_id = data.get("currentStory", {}).get("id", "")
+    story_id = (data.get("currentStory") or {}).get("id", "")
     if not story_id:
         return {"should_skip": False, "story_id": "", "failure_count": 0}
 

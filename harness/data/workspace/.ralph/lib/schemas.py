@@ -310,7 +310,7 @@ class SessionState(AtomicModel):
     project: str = ""
     project_dir: str = Field(validation_alias="projectDir", serialization_alias="projectDir", default="")
     session: SessionInfo
-    current_story: CurrentStory = Field(validation_alias="currentStory", serialization_alias="currentStory", default_factory=CurrentStory)
+    current_story: CurrentStory | None = Field(validation_alias="currentStory", serialization_alias="currentStory", default=None)
     pending_stories: list[str] = Field(validation_alias="pendingStories", serialization_alias="pendingStories", default_factory=list)
     completed_stories: list[CompletedStory] = Field(validation_alias="completedStories", serialization_alias="completedStories", default_factory=list)
     failure_history: list[FailureEntry] = Field(validation_alias="failureHistory", serialization_alias="failureHistory", default_factory=list)

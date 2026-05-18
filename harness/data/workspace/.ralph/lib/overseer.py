@@ -68,7 +68,7 @@ def detect_stuck_story(state: schemas.SessionState, prd: dict | None,
         max_story_attempts = int(os.environ.get("RALPH_MAX_STORY_ATTEMPTS", "5"))
     if max_timeout_per_story is None:
         max_timeout_per_story = int(os.environ.get("RALPH_MAX_TIMEOUT_PER_STORY", "3"))
-    story_id = state.current_story.id
+    story_id = state.current_story.id if state.current_story else ""
     if not story_id:
         return None
 
@@ -136,7 +136,7 @@ def detect_spinning(state: schemas.SessionState,
             return (
                 AlertEntry(
                     type="spinning",
-                    target=state.current_story.id,
+                    target=state.current_story.id if state.current_story else "",
                     detail=f"{spin_count} idle iterations",
                     value=str(spin_count),
                     suggested_action=_suggested_for_alert(
@@ -159,7 +159,7 @@ def detect_timeout_escalation(state: schemas.SessionState) -> AlertEntry | None:
     - 1st timeout: extend timeout by 50% (story may just need more time)
     - 2nd+ timeout: recommend SKIP (story is too large/broken, retrying wastes time)
     """
-    story_id = state.current_story.id
+    story_id = state.current_story.id if state.current_story else ""
     if not story_id:
         return None
 
@@ -169,7 +169,7 @@ def detect_timeout_escalation(state: schemas.SessionState) -> AlertEntry | None:
     )
 
     if timeout_count == 1:
-        current_timeout = state.current_story.timeout_seconds or 900
+        current_timeout = state.current_story.timeout_seconds if state.current_story else 900
         new_timeout = current_timeout + (current_timeout // 2)
         if new_timeout > 3600:
             new_timeout = 3600

@@ -70,7 +70,7 @@ def handle_status(args: argparse.Namespace) -> int:
 
 def _show_status(data: dict, project_name: str) -> int:
     session = data.get("session", {})
-    current_story = data.get("currentStory", {})
+    current_story = data.get("currentStory") or {}
     phase = data.get("phase", {})
     current_agent = data.get("currentAgent", "coding")
 

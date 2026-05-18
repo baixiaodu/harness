@@ -497,7 +497,7 @@ def _aggregate_state(runtime_dir: Path, project_name: str) -> ProjectState:
     return ProjectState(
         project=project_name,
         status=state.get("session", {}).get("status", "unknown"),
-        current_story=state.get("currentStory", {}),
+        current_story=state.get("currentStory") or {},
         pending_stories=state.get("pendingStories", []),
         completed_stories=state.get("completedStories", []),
         failure_history=state.get("failureHistory", []),
@@ -1547,7 +1547,7 @@ coverage/
                         last_state_hash = state_hash
                         state = _read_json(state_file, {})
                         session = state.get("session", {})
-                        current_story = state.get("currentStory", {})
+                        current_story = state.get("currentStory") or {}
                         # Send lightweight state_changed event instead of full state
                         yield f"data: {json.dumps({'type': 'state_changed', 'status': session.get('status', 'unknown'), 'iteration': session.get('currentIteration', 0), 'current_story_id': current_story.get('id', ''), 'current_story_title': current_story.get('title', ''), 'timestamp': datetime.now().isoformat()})}\n\n"
 

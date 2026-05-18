@@ -166,8 +166,8 @@ def update_iteration(
     _dt = now_dt()
 
     # Compute attempt number
-    old_story = state.current_story.id
-    old_attempt = state.current_story.attempt_number
+    old_story = state.current_story.id if state.current_story else ""
+    old_attempt = state.current_story.attempt_number if state.current_story else 0
     if exit_code != 0 and old_story == story_id:
         new_attempt = old_attempt + 1
     elif old_story != story_id:
@@ -176,7 +176,7 @@ def update_iteration(
         new_attempt = old_attempt
 
     # Compute startedAt: keep existing if same story
-    started_at = state.current_story.started_at if old_story == story_id else _dt
+    started_at = state.current_story.started_at if state.current_story and old_story == story_id else _dt
 
     state.session.current_iteration = iteration
     state.session.last_iteration_end = _dt
@@ -520,8 +520,8 @@ def build_recovery_context(
     state = load_state(state_path)
 
     completed_ids = [s.id for s in state.completed_stories]
-    current_id = state.current_story.id
-    current_attempt = state.current_story.attempt_number
+    current_id = state.current_story.id if state.current_story else ""
+    current_attempt = state.current_story.attempt_number if state.current_story else 0
 
     failure_type = "none"
     if state.failure_history:
