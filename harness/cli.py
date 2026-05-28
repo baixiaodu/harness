@@ -12,6 +12,7 @@ from harness.commands import (
     register_bootstrap,
     register_config,
     register_context,
+    register_daemon,
     register_dashboard,
     register_doctor,
     register_implement,
@@ -81,6 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_dashboard(subparsers)
     register_config(subparsers)
     register_lifecycle(subparsers)
+    register_daemon(subparsers)
 
     return parser
 

@@ -49,7 +49,7 @@ Auto-start: `harness run` automatically launches the dashboard alongside the Ral
 
 ## Status
 
-- Version: 0.1.69
+- Version: 0.1.120
 - Active development
 - Logging system: JSONL structured logs across all Ralph scripts (`harness logs` CLI)
 - Dashboard: full-stack web UI with FastAPI + Vue3 SPA

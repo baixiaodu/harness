@@ -1,0 +1,72 @@
+version: "3.8"
+
+services:
+  db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: harness_platform
+      POSTGRES_USER: harness
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    secrets:
+      - db_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U harness"]
+      interval: 5s
+      retries: 5
+    ports:
+      - "5432:5432"
+
+  migrator:
+    build:
+      context: ../..
+      dockerfile: platform/docker/Dockerfile
+    command: alembic -c platform/alembic.ini upgrade head
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PLATFORM_DATABASE_URL: postgresql+asyncpg://harness:$(cat /run/secrets/db_password)@db/harness_platform
+    secrets:
+      - db_password
+
+  server:
+    build:
+      context: ../..
+      dockerfile: platform/docker/Dockerfile
+    command: >
+      uvicorn platform.main:app
+      --host 0.0.0.0
+      --port 8000
+      --workers 4
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+    environment:
+      PLATFORM_DATABASE_URL: postgresql+asyncpg://harness:$(cat /run/secrets/db_password)@db/harness_platform
+      PLATFORM_JWT_SECRET_FILE: /run/secrets/jwt_secret
+      PLATFORM_CORS_ORIGINS: '["http://localhost","http://localhost:80"]'
+    ports:
+      - "8000:8000"
+    secrets:
+      - db_password
+      - jwt_secret
+
+  web:
+    build:
+      context: ../..
+      dockerfile: platform/docker/Dockerfile.web
+    depends_on:
+      - server
+    ports:
+      - "80:80"
+
+secrets:
+  db_password:
+    file: ./secrets/db_password.txt
+  jwt_secret:
+    file: ./secrets/jwt_secret.txt
+
+volumes:
+  pgdata:

@@ -23,6 +23,16 @@ dashboard = [
     "uvicorn[standard]>=0.23",
     "watchdog>=3.0",
 ]
+platform = [
+    "fastapi>=0.100",
+    "uvicorn[standard]>=0.23",
+    "sqlalchemy[asyncio]>=2.0",
+    "asyncpg>=0.29",
+    "pydantic-settings>=2.0",
+    "PyJWT>=2.8",
+    "alembic>=1.13",
+    "psycopg2-binary>=2.9",
+]
 dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
@@ -34,7 +44,7 @@ harness = "harness.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["harness*"]
+include = ["harness*", "harness_platform*", "agent_sdk*"]
 
 [tool.setuptools.package-data]
 harness = ["data/**/*", "data/compiled/**/*"]

@@ -21,6 +21,7 @@ from harness.commands.wiki import register_wiki
 from harness.commands.dashboard import register_dashboard
 from harness.commands.config import register_config
 from harness.commands.lifecycle import register_lifecycle
+from harness.commands.daemon import register_daemon
 
 __all__ = [
     "register_init",
@@ -41,4 +42,5 @@ __all__ = [
     "register_dashboard",
     "register_config",
     "register_lifecycle",
+    "register_daemon",
 ]
